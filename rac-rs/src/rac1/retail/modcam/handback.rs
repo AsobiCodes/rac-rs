@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Below this length a mixed row has no usable direction.
+const DEGENERATE: f32 = 1e-3;
+
 /// One field of the blend-out (`st.blend` > 0): the pose written is the last modern one mixed towards retail's by a smoothstep.
 pub(super) fn blend_back(c: &mut Cpu, rec: u32, st: &mut St) {
 	// Blend from the last modern pose to retail's.
@@ -22,11 +25,14 @@ pub(super) fn blend_back(c: &mut Cpu, rec: u32, st: &mut St) {
 		// A rolled view (magnetic wall) on either end: blend the rows themselves and keep them orthonormal.
 		let l = st.last_rows;
 		let mix = |i: usize| [l[i][0] + (rr[i][0] - l[i][0]) * t, l[i][1] + (rr[i][1] - l[i][1]) * t, l[i][2] + (rr[i][2] - l[i][2]) * t];
-		let f = unit3(mix(0));
-		let m2 = mix(2);
+		let (f0, m2) = (mix(0), mix(2));
+		let f = unit3(f0);
 		let d = dot3(m2, f);
-		let u = unit3([m2[0] - f[0] * d, m2[1] - f[1] * d, m2[2] - f[2] * d]);
-		let rows3 = [f, cross3(u, f), u];
+		let u0 = [m2[0] - f[0] * d, m2[1] - f[1] * d, m2[2] - f[2] * d];
+		// Near-opposite ends (a 180 degree hand-back) pass the mixed rows through ~0: retail's own rows are written for that
+		// field instead of a matrix with a zero forward / left row (b106 review RVX2-B3).
+		let rows3 = if len3(f0) < DEGENERATE || len3(u0) < DEGENERATE { rr } else { let u = unit3(u0); [f, cross3(u, f), u] };
+		let f = rows3[0];
 		write_rows(c, rec, e, &rows3);
 		st.last_rows = rows3;
 		st.last = (e, f[1].fatan2(f[0]), (-f[2]).clamp(-1.0, 1.0).fasin());

@@ -10,7 +10,7 @@ use crate::omni::funcs::{candidates, find_in, find_spec, parse_funcs, CODE_LO};
 use crate::omni::json::parse;
 use crate::omni::layout::{disc_string, pal_as_ntsc};
 use crate::omni::load::{find_mods, is_native_manifest};
-use crate::omni::native_host::{loaded_level_of, place_args, relocate_in, stack_alloc, Placement};
+use crate::omni::native_host::{loaded_level_of, place_args, relocate_from, relocate_in, stack_alloc, Placement};
 use ee_oracle::hs_reloc::Reloc;
 
 const BINDING: &str = crate::omni_bind::BINDING;
@@ -18,7 +18,8 @@ const BINDING: &str = crate::omni_bind::BINDING;
 #[test]
 fn the_abi_1_1_host_has_the_seven_native_entries_after_capture_mouse() {
 	crate::omni_bind::for_tests();
-	assert_eq!(std::mem::size_of::<Host>(), crate::omni::cabi::HOST_SIZE_V1_6);
+	assert_eq!(std::mem::size_of::<Host>(), crate::omni::cabi::HOST_SIZE_V1_8);
+	assert_eq!(std::mem::offset_of!(Host, moby_spawn_like), crate::omni::cabi::HOST_SIZE_V1_7);
 	assert_eq!(HOST_SIZE_V1_1, 256);
 	assert_eq!(HOST_SIZE_V1_2, 296);
 	assert_eq!(HOST_SIZE_V1_3, 312);
@@ -72,19 +73,64 @@ fn executable_globals_stay_and_overlay_data_goes_through_the_level_map() {
 }
 
 #[test]
+fn a_level_program_global_is_answered_for_the_level_loaded_now() {
+	crate::omni_bind::for_tests();
+	// [b84] lock-strafe asks relocate_level(0, a): `a` is level 0's program's global (NTSC numbers), wanted in the program loaded now.
+	assert_eq!(relocate_from(false, 0, 3, 0x16_6DD8), Some(0x16_6E58));
+	assert_eq!(relocate_from(false, 0, 3, 0x15_F5C4), relocate_in(false, 3, 0x15_F5C4));
+	assert_eq!(relocate_from(false, 0, 3, 0x13_C940), Some(0x13_C940));
+	assert_eq!(relocate_from(false, 0, -1, 0x16_6DD8), None);
+	// another level's number goes back to the reference through that level's USA runs, then to the loaded program
+	let in3 = relocate_in(true, 3, 0x16_6DD8).expect("mapped");
+	assert_eq!(relocate_from(false, 3, 3, in3), Some(0x16_6E58));
+}
+
+#[test]
 fn the_pal_disc_tells_native_mods_ntsc_and_script_mods_pal() {
 	crate::omni_bind::for_tests();
-	assert_eq!(disc_string(false, None, false), ("pal", None));
-	let (d, note) = disc_string(false, None, true);
+	let n = &crate::omni_bind::RAC1.discs;
+	assert_eq!(disc_string(n, false, None, false), ("pal", None));
+	let (d, note) = disc_string(n, false, None, true);
 	assert_eq!(d, "ntsc");
 	assert_eq!(note, Some("PAL v1.00 disc: native mods get the ntsc address layout (same data layout)"));
-	assert_eq!(disc_string(true, None, false), ("ntsc", None));
-	assert_eq!(disc_string(true, None, true).0, "ntsc");
+	assert_eq!(disc_string(n, true, None, false), ("ntsc", None));
+	assert_eq!(disc_string(n, true, None, true).0, "ntsc");
 	// The override wins, any case; anything else is ignored.
-	assert_eq!(disc_string(false, Some("NTSC"), false).0, "ntsc");
-	assert_eq!(disc_string(false, Some("pal"), true).0, "pal");
-	assert_eq!(disc_string(true, Some("pal"), false).0, "pal");
-	assert_eq!(disc_string(false, Some("bogus"), true).0, "ntsc");
+	assert_eq!(disc_string(n, false, Some("NTSC"), false).0, "ntsc");
+	assert_eq!(disc_string(n, false, Some("pal"), true).0, "pal");
+	assert_eq!(disc_string(n, true, Some("pal"), false).0, "pal");
+	assert_eq!(disc_string(n, false, Some(" Ntsc2 "), false).0, "ntsc2");
+	assert_eq!(disc_string(n, false, Some("bogus"), true).0, "ntsc");
+}
+
+/// [b84 I] R&C2's names (OpenRAC: rac2 "pal" = our PAL disc, "ntsc2" = our USA v2.00 disc): PAL stays "pal" with a native mod.
+#[test]
+fn rac2_disc_names_are_pal_and_ntsc2() {
+	let n = crate::omni::game::DiscNames { pal: "pal", pal_native: "pal", usa: "ntsc2" };
+	assert_eq!(disc_string(&n, false, None, false), ("pal", None));
+	assert_eq!(disc_string(&n, false, None, true), ("pal", None));
+	assert_eq!(disc_string(&n, true, None, false), ("ntsc2", None));
+	assert_eq!(disc_string(&n, true, None, true), ("ntsc2", None));
+	assert_eq!(disc_string(&n, true, Some("ntsc"), true).0, "ntsc");
+}
+
+/// [b84 I] A loader told "ntsc2" finds every "ntsc" value under that name too; "discs" gains it; other values stay.
+#[test]
+fn the_ntsc2_binding_copies_the_ntsc_column() {
+	let t = r#"{"discs":["pal","ntsc"],"bases":{"b":{"pal":"0x10","ntsc":"0x20"}},"fields":[{"name":"f","address":{"pal":"0x30","ntsc":"0x40"}},{"name":"g","address":{"pal":"0x50","ntsc":"0x60","ntsc2":"0x70"}}],"hooks":[{"id":"h","symbols":{"pal":"a","ntsc":"b"}}]}"#;
+	let j = crate::omni::json::parse(&crate::omni::layout::ntsc2_as_ntsc(t).unwrap()).unwrap();
+	let s = |v: Option<&crate::omni::json::Json>| v.and_then(|x| x.str()).map(str::to_string);
+	assert_eq!(s(j.get("bases").and_then(|b| b.get("b")).and_then(|b| b.get("ntsc2"))), Some("0x20".into()));
+	let f = j.get("fields").unwrap().arr();
+	assert_eq!(s(f[0].get("address").unwrap().get("ntsc2")), Some("0x40".into()));
+	assert_eq!(s(f[0].get("address").unwrap().get("pal")), Some("0x30".into()));
+	assert_eq!(s(f[1].get("address").unwrap().get("ntsc2")), Some("0x70".into()), "an own ntsc2 value is kept");
+	assert_eq!(s(j.get("hooks").unwrap().arr()[0].get("symbols").unwrap().get("ntsc2")), Some("b".into()));
+	let d: Vec<_> = j.get("discs").unwrap().arr().iter().filter_map(|x| x.str()).collect();
+	assert_eq!(d, ["pal", "ntsc", "ntsc2"]);
+	// The loader's binding parser sees the field on "ntsc2".
+	let b = Binding::parse(&crate::omni::layout::ntsc2_as_ntsc(BINDING).unwrap()).unwrap();
+	assert!(!b.fields.is_empty());
 }
 
 #[test]

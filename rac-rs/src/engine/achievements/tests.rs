@@ -16,15 +16,19 @@ fn met(a: bool, b: u32, c: bool) -> Vec<Reading> {
 	vec![Reading { met: a, ..Reading::default() }, Reading { met: b >= 10, progress: b, epoch: None }, Reading { met: c, ..Reading::default() }, Reading::default()]
 }
 
+/// [b98] The folder of a test file: one folder per test name AND per test process run (pid + start stamp). Build 97's full run failed
+/// two tests once; the folders were named by the pid alone, so a recycled pid met the previous run's `.broken` copies and tmp files.
 fn tmp(name: &str) -> std::path::PathBuf {
-	let p = std::env::temp_dir().join(format!("rac_ach_test_{}_{name}", std::process::id()));
+	static RUN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+	let stamp = *RUN.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+	let p = std::env::temp_dir().join(format!("rac_ach_test_{}_{stamp}_{name}", std::process::id()));
 	let _ = std::fs::create_dir_all(&p);
 	p.join("achievements.json")
 }
 
-/// Waits for the writer thread to drain (true = it did within 10 s).
+/// Waits for the writer thread to drain (true = it did within 60 s: the writer thread is shared by every test of the run, which may run on a loaded machine).
 fn settle() -> bool {
-	super::writer::wait_idle(std::time::Duration::from_secs(10))
+	super::writer::wait_idle(std::time::Duration::from_secs(60))
 }
 
 fn run(s: &mut Store, r: &[Reading], fields: u16, now: u64) -> Vec<usize> {
@@ -131,7 +135,8 @@ fn file_round_trip() {
 #[test]
 fn broken_and_foreign_files_are_safe() {
 	let path = tmp("broken");
-	for bad in ["", "{", "[1,2]", "{\"version\":2,\"game\":\"test\",\"achievements\":[]}", "{\"version\":1,\"game\":\"other\",\"achievements\":[]}", "\u{0}\u{1}garbage"] {
+	// (`"version": 2` = a newer game's file: kept untouched, see `a_newer_version_file_is_kept`.)
+	for bad in ["", "{", "[1,2]", "{\"version\":1,\"game\":\"other\",\"achievements\":[]}", "\u{0}\u{1}garbage"] {
 		std::fs::write(&path, bad).unwrap();
 		let mut s = Store::new(&pack());
 		s.load(&path);
@@ -382,14 +387,34 @@ fn the_cheat_latch_stays_on_and_f6_follows_the_switch() {
 	let t = Latch::new();
 	t.note(true, false);
 	assert!(t.cheated() && !t.owns_f6());
+	// [b60 S] R7: one cause value; the strongest wins and never goes back (own latch, no global state).
+	use super::CheatCause as C;
+	let c = Latch::new();
+	assert_eq!(c.cause(), C::None);
+	c.note_why(false, false, C::Debug);
+	assert_eq!(c.cause(), C::None, "off = no cause");
+	c.note_why(true, false, C::OldSave);
+	assert_eq!(c.cause(), C::OldSave);
+	c.note_why(true, true, C::Other);
+	assert_eq!(c.cause(), C::OldSave, "a weaker cause does not replace it");
+	c.note_why(true, true, C::Debug);
+	assert_eq!(c.cause(), C::Debug, "Debug mode wins over the old save");
+	c.note_why(true, false, C::OldSave);
+	assert_eq!(c.cause(), C::Debug);
+	assert_eq!(t.cause(), C::Debug, "note() = Debug");
 }
 
 #[test]
 fn the_hint_names_f6_only_while_it_opens_the_list_and_says_when_cheated() {
 	use super::screen::{hint_text, CHEAT_LINE};
-	assert_eq!(hint_text(3, 35, false, false), "F6  ACHIEVEMENTS  3/35");
-	assert_eq!(hint_text(3, 35, true, false), "ACHIEVEMENTS  3/35");
-	assert!(hint_text(3, 35, false, true).ends_with("OFF: DEBUG MODE"));
+	use super::CheatCause as C;
+	assert_eq!(hint_text(3, 35, false, C::None), "F6  ACHIEVEMENTS  3/35");
+	assert_eq!(hint_text(3, 35, true, C::None), "ACHIEVEMENTS  3/35");
+	assert!(hint_text(3, 35, false, C::Debug).ends_with("OFF: DEBUG MODE"));
+	assert!(hint_text(3, 35, false, C::OldSave).ends_with("OFF: OLD QUICK SAVE"));
+	assert!(hint_text(3, 35, false, C::Other).ends_with("OFF: STATE START"));
+	assert!(super::screen::cheat_line(C::OldSave).contains("OWN-PLAY") && !super::screen::cheat_line(C::OldSave).contains("DEBUG"));
+	assert_eq!(super::screen::cheat_line(C::Debug), CHEAT_LINE);
 	assert!(CHEAT_LINE.is_ascii() && CHEAT_LINE.contains("OFF") && CHEAT_LINE.contains("DEBUG"));
 }
 
@@ -579,4 +604,31 @@ fn a_cheated_field_loads_the_hub_and_writes_nothing() {
 	assert!(field_in(p, &hub, || dir.join("achievements.json"), false, &ram) && settle());
 	assert!(dir.join("achievements.json").exists());
 	let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// [b104 RV4-B3] A file a newer game wrote (`"version": 2`) is kept: `Loaded::Unreadable` (nothing written this session), no `.broken`
+/// copy, the bytes stay; version 1 and a broken file keep their old paths.
+#[test]
+fn a_newer_version_file_is_kept() {
+	use super::store::newer_version;
+	assert!(newer_version("{\"version\":2,\"game\":\"test\",\"achievements\":[]}"));
+	assert!(!newer_version("{\"version\":1,\"game\":\"test\",\"achievements\":[]}"));
+	assert!(!newer_version("not json {\"version\":2"));
+	assert!(!newer_version("{\"version\":\"2\"}"));
+	let path = tmp("newer");
+	let text = "\u{feff}{\"version\": 2, \"game\": \"test\", \"achievements\": [{\"id\": \"x\", \"unlocked\": true}]}";
+	std::fs::write(&path, text).unwrap();
+	let mut s = Store::new(&pack());
+	assert_eq!(s.load(&path), Loaded::Unreadable);
+	assert_eq!(s.counts().0, 0);
+	assert!(!path.with_extension("json.broken").exists(), "a newer file is not copied aside as broken");
+	assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "the file keeps its bytes");
+	let mut s = Store::new(&pack());
+	assert_eq!(s.peek(&path), Loaded::Unreadable);
+	// A broken file still takes the broken path (Read + a .broken copy).
+	std::fs::write(&path, "{\"version\": 1, \"achievements\": ").unwrap();
+	let mut s = Store::new(&pack());
+	assert_eq!(s.load(&path), Loaded::Read);
+	assert!(path.with_extension("json.broken").exists());
+	let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

@@ -34,6 +34,8 @@ pub fn build(m: &Model) -> (Screen, ScreenMap) {
 		items.push(Item::Banner(BannerData { text: t(&rule.banner), button }));
 		map.item_row.push(None);
 	}
+	let v2 = super::skin::v2();
+	let mut tags = Vec::new();
 	let mut sec = usize::MAX;
 	for i in m.cur_shown() {
 		let r = m.rows[i];
@@ -42,8 +44,11 @@ pub fn build(m: &Model) -> (Screen, ScreenMap) {
 			items.push(Item::Section(t(&m.menu.tabs[r.tab].sections[r.sec].title)));
 			map.item_row.push(None);
 		}
-		items.push(Item::Row(RowData { label: t(&r.row.label), dim: false, control: control(m, i) })); // hidden rows are not here
+		items.push(Item::Row(RowData { label: t(&r.row.label), dim: super::live::dim(r.row.id) || m.dead(i), control: control(m, i) })); // hidden rows are not here
 		map.item_row.push(Some(i));
+		if let Some(tag) = v2.then(|| dead_tag(m, i)).flatten() {
+			tags.push((items.len() - 1, tag));
+		}
 	}
 	let s = Screen {
 		title: t(if m.front { &c.title_front } else { &c.title }),
@@ -61,8 +66,41 @@ pub fn build(m: &Model) -> (Screen, ScreenMap) {
 		peek: m.peek,
 		peek_text: t(&c.back_to_menu),
 		accent: theme::ACCENT,
+		tags,
+		values: if v2 { values(m) } else { Vec::new() },
 	};
 	(s, map)
+}
+
+/// [b100] Modern 2.0: the reason tag of a greyed row = the name of the row whose value greys it (rows.rs `Dead::by`).
+fn dead_tag(m: &Model, i: usize) -> Option<String> {
+	let by = m.dead_rule_of(i)?.by;
+	let j = m.row_index(by)?;
+	Some(pick(&m.rows.get(j)?.row.label, m.lang).to_string())
+}
+
+/// The most values the Modern 2.0 detail panel shows as chips (more = none: the row's own pips say where it is).
+const MAX_VALUE_CHIPS: usize = 5;
+
+/// [b100] Modern 2.0: the focused row's offered values as chips (Choice rows with 2..=5 of them, toggles Off / On), the current one
+/// selected. Display only: the row's arrows and the keys change the value.
+fn values(m: &Model) -> Vec<Chip> {
+	let i = m.focus;
+	let Some(r) = m.rows.get(i).map(|r| r.row) else { return Vec::new() };
+	let cur = m.value(i);
+	let chip = |v: i32| Chip { text: m.text_of(i, v), selected: v == cur, disabled: false };
+	match r.kind {
+		RowKind::Toggle => vec![chip(0), chip(1)],
+		RowKind::Choice => {
+			let offered: Vec<i32> = (0..r.values.len() as i32).filter(|&v| super::live::offered(r.id, v)).collect();
+			if (2..=MAX_VALUE_CHIPS).contains(&offered.len()) {
+				offered.into_iter().map(chip).collect()
+			} else {
+				Vec::new()
+			}
+		}
+		_ => Vec::new(),
+	}
 }
 
 fn control(m: &Model, i: usize) -> Control {
@@ -74,6 +112,8 @@ fn control(m: &Model, i: usize) -> Control {
 			Control::Choice { value: m.value_text(i), index, count }
 		}
 		RowKind::Toggle => Control::Toggle { value: m.value_text(i), on: v != 0 },
+		// [PC] A key-binding row: the binding as text, no arrows (one value).
+		RowKind::Bind => Control::Choice { value: m.value_text(i), index: 0, count: 1 },
 		RowKind::Slider { .. } => Control::Slider { value: m.value_text(i), t: m.slider_pos(i) },
 		RowKind::Preset => {
 			let cur = m.preset_index();
@@ -106,7 +146,8 @@ fn detail(m: &Model) -> Option<Detail> {
 		now: Some((t(&c.now), m.value_text(i))),
 		default: Some((t(&c.default), m.default_text(i))),
 		body: t(&r.row.desc),
-		note: super::live::note(r.row.id).or(r.row.note.as_ref()).map(t),
+		// [PC] A greyed row says why first (rows.rs `Dead`), then the run-time note, then the row's own.
+		note: m.dead_rule_of(i).map(|d| &d.why).or_else(|| super::live::note(r.row.id)).or(r.row.note.as_ref()).map(t),
 		boxed,
 		meter,
 		footer: Some(Footer { note: t(&c.peek_note), button: t(&c.view_game), lead: HintKind::Peek }),

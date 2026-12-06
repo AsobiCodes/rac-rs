@@ -7,7 +7,7 @@
 //! are cleared so the game never sees the press (no retail Camera / Graphics page, no cursor step), and an open request is queued
 //! for the main thread (`take_open`, polled by the display-frame step in `modern_menu::host`).
 //!
-//! Off (the Classic menu style, the UI pipes refused, the UI already up, a snapshot that is not the idle Options list): the pad
+//! Off (the Classic menu style (open with Modern and [b87 N] Original), the UI pipes refused, the UI already up, a snapshot that is not the idle Options list): the pad
 //! is returned unchanged, bit for bit. `decide` is the pure core (no Machine) so the tests below need no game.
 use super::mouse_menu::{Kind, MenuSnap, CROSS, MENU_BTNS};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,7 +63,7 @@ pub fn take_open() -> Option<Open> {
 }
 
 /// Whether the press `pad` on this snapshot is one the modern menu takes: the idle Options page, its list item current, the
-/// cursor on the Graphics row (any list) or the Camera, Display or Game row (the pause Options list), Cross down. `modern` = the menu style and
+/// cursor on the Graphics row (any list) or the Camera, Display or Game row (the pause Options list), Cross down. `modern` = the menu style's door (`style::door`) and
 /// `gpu_ok` = the UI pipes work; either false = never.
 pub fn decide(menu: Option<&MenuSnap>, pad: u16, modern: bool, gpu_ok: bool) -> Option<Open> {
 	if !modern || !gpu_ok || pad & CROSS == 0 {
@@ -96,7 +96,7 @@ pub fn filter(m: &ee_oracle::Machine, front: bool, pad: u16) -> u16 {
 	if pad & CROSS == 0 || rac_engine::ui::is_open() {
 		return pad;
 	}
-	let modern = crate::modern_menu::style::modern();
+	let modern = crate::modern_menu::style::door(); // [b87 N] Modern and Original (Original: retail screens, PC options here)
 	let gpu_ok = !GPU_REFUSED.load(Ordering::Relaxed);
 	// The pack has no modern menu bound (pack_bind.rs `ui: None` until the host is wired): the game keeps its own pages.
 	if !modern || !gpu_ok || rac_engine::pack::get().ui.is_none() {

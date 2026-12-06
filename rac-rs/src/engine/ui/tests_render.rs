@@ -136,6 +136,14 @@ fn blur_kernel_weights_sum_to_one() {
 }
 
 #[test]
+fn the_peek_backdrop_is_clear_and_the_menu_one_is_not() {
+	use super::backdrop::is_clear;
+	assert!(is_clear(super::theme::BLUR_PEEK * 2.0, super::theme::SCRIM_PEEK.a as f32 / 255.0));
+	assert!(!is_clear(super::theme::BLUR_MENU, super::theme::SCRIM_MENU.a as f32 / 255.0));
+	assert!(!is_clear(2.0 * 1.5, 0.0), "a 3 px blur is a blur");
+}
+
+#[test]
 fn ease_moves_smoothly_and_the_first_target_is_immediate() {
 	let mut e = Ease::default();
 	e.target([16.0, 0.42], 0.0, 0.3);
@@ -257,4 +265,19 @@ fn the_ellipsis_cut_equals_cutting_one_character_at_a_time() {
 	let start = std::time::Instant::now();
 	let cut = fonts.ellipsis_cut(super::prim::FontRole::Regular, 14.0, 0.0, &long, 120.0);
 	assert!(cut.chars().count() < 40 && start.elapsed().as_millis() < 200, "one walk, not one placement per character: {cut:?} {:?}", start.elapsed());
+}
+
+#[test]
+fn scrim_strips_get_whole_pixel_edges_and_other_rects_stay() {
+	let a = instances::snap_strip(Rect::new(10.4, -7500.0, 9.0, 15000.0), 10000.0, 9.0, true, 0.0, false);
+	let b = instances::snap_strip(Rect::new(19.4, -7500.0, 9.0, 15000.0), 10000.0, 9.0, true, 0.0, false);
+	assert_eq!((a.x, a.w), (10.0, 9.0));
+	assert_eq!(a.x + a.w, b.x, "neighbours tile with no gap");
+	let r = Rect::new(10.4, 3.2, 9.0, 40.0);
+	assert_eq!(instances::snap_strip(r, 40.0, 9.0, false, 0.0, false), r, "a normal rect is not snapped");
+	// a piece the Load page cuts out of a scrim strip (short, narrow, scrim colour) tiles with its neighbour too
+	let p = instances::snap_strip(Rect::new(10.4, 100.0, 9.0, 300.0), 300.0, 6.0, true, 0.0, false);
+	let q = instances::snap_strip(Rect::new(19.4, 100.0, 9.0, 300.0), 300.0, 6.0, true, 0.0, false);
+	assert_eq!((p.x, p.x + p.w), (10.0, q.x));
+	assert_eq!(instances::snap_strip(Rect::new(10.4, 100.0, 9.0, 300.0), 300.0, 6.0, false, 0.0, false).x, 10.4, "another colour is left alone");
 }

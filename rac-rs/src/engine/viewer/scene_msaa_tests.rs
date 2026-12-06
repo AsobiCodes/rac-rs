@@ -152,3 +152,20 @@ fn every_multisampled_shader_is_listed() {
 	let missing: Vec<_> = found.iter().filter(|f| !listed.contains(&f.as_str())).collect();
 	assert!(missing.is_empty(), "add these to ms_sources: {missing:?}");
 }
+
+/// J2: the gap between the running count and what the Upscaler choice wants.
+#[test]
+fn gap_names_the_mid_run_mismatch() {
+	assert_eq!(gap(4, 4), Gap::None);
+	assert_eq!(gap(1, 1), Gap::None);
+	assert_eq!(gap(4, 1), Gap::UpscalerOn4x, "upscaler switched on mid-run: still 4x");
+	assert_eq!(gap(1, 4), Gap::UpscalerOffNoAa, "upscaler switched off mid-run: no anti-aliasing");
+	assert_eq!(gap(4, decide(None, 1, true, true)), Gap::UpscalerOn4x);
+	assert_eq!(gap(1, decide(None, 1, false, true)), Gap::UpscalerOffNoAa);
+	assert_eq!(gap(4, decide(Some("4"), 1, true, true)), Gap::None);
+	assert_eq!(gap(4, decide(None, 1, true, false)), Gap::None);
+	assert_eq!(gap(4, decide(None, 0, true, true)), Gap::None, "mode 4x: the upscaler changes nothing");
+	for t in NOTE_ON.iter().chain(NOTE_OFF.iter()) {
+		assert!(!t.is_empty() && t.chars().count() <= 70, "{t}");
+	}
+}

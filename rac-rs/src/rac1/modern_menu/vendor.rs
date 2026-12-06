@@ -20,12 +20,12 @@ use rac_engine::ui::theme::*;
 
 pub const LIST: Rect = Rect::new(48.0, 116.0, 520.0, 540.0);
 pub const DETAIL: Rect = Rect::new(852.0, 116.0, 380.0, 540.0);
-const ROW_H: f32 = 60.0;
-const ROW_GAP: f32 = 4.0;
+pub(super) const ROW_H: f32 = 60.0;
+pub(super) const ROW_GAP: f32 = 4.0;
 /// Stock rows the list shows at once under Buy all ammo (the retail list has at most 7; more scroll to keep the selection in view).
-const VISIBLE: usize = 7;
-const RED: Rgba = SYMBOL_CIRCLE;
-const TEAL: Rgba = SYMBOL_TRIANGLE;
+pub(super) const VISIBLE: usize = 7;
+pub(super) const RED: Rgba = SYMBOL_CIRCLE;
+pub(super) const TEAL: Rgba = SYMBOL_TRIANGLE;
 
 /// Everything `build` reads.
 pub struct Facts<'a> {
@@ -149,7 +149,7 @@ pub fn holds(g: &Gate) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn text(out: &mut Vec<Prim>, x: f32, y: f32, role: FontRole, px: f32, colour: Rgba, align: Align, max_w: f32, track: f32, s: &str) {
-	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: s.to_string() }));
+	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: if rac_engine::ui::skin::v2() { rac_engine::ui::inline::modern2(s) } else { s.to_string() } }));
 }
 
 pub(super) fn rrect(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba, border: Option<(f32, Rgba)>) {
@@ -166,12 +166,12 @@ pub(super) fn key_name(sym: Symbol) -> &'static str {
 }
 
 /// The width of a button's lead (a pad glyph or a keycap).
-fn lead_w(f: &Facts, sym: Symbol, m: &dyn TextMeasure) -> f32 {
+pub(super) fn lead_w(f: &Facts, sym: Symbol, m: &dyn TextMeasure) -> f32 {
 	if f.device == Device::Keyboard { (run_width(m, FontRole::SemiBold, 13.0, key_name(sym), 0.0) + 14.0).max(24.0) } else { 24.0 }
 }
 
 /// A pad glyph or a keycap of `sym` with its left edge at `x`, centred on `cy`.
-fn lead(out: &mut Vec<Prim>, f: &Facts, sym: Symbol, x: f32, cy: f32, m: &dyn TextMeasure) -> f32 {
+pub(super) fn lead(out: &mut Vec<Prim>, f: &Facts, sym: Symbol, x: f32, cy: f32, m: &dyn TextMeasure) -> f32 {
 	let w = lead_w(f, sym, m);
 	let rect = Rect::new(x, cy - 12.0, w, 24.0);
 	if f.device == Device::Keyboard {
@@ -183,12 +183,12 @@ fn lead(out: &mut Vec<Prim>, f: &Facts, sym: Symbol, x: f32, cy: f32, m: &dyn Te
 	w
 }
 
-fn name_of<'a>(f: &'a Facts, i: usize) -> &'a str {
+pub(super) fn name_of<'a>(f: &'a Facts, i: usize) -> &'a str {
 	f.names.get(i).map_or("", |s| s.as_str())
 }
 
 /// "Bolts", or "Bolt" for exactly one (per language).
-fn bolts_word(f: &Facts, n: u32) -> &'static str {
+pub(super) fn bolts_word(f: &Facts, n: u32) -> &'static str {
 	if n == 1 { word(&t::BOLT, f.lang) } else { word(&BOLTS, f.lang) }
 }
 
@@ -205,7 +205,7 @@ fn header(out: &mut Vec<Prim>, f: &Facts, m: &dyn TextMeasure) {
 }
 
 /// A chip: its word, text colour and background.
-fn chip_of(f: &Facts, r: &ShopRow) -> (&'static str, Rgba, Rgba) {
+pub(super) fn chip_of(f: &Facts, r: &ShopRow) -> (&'static str, Rgba, Rgba) {
 	let bolts = f.view.bolts;
 	if r.ammo {
 		if r.full() {
@@ -222,7 +222,7 @@ fn chip_of(f: &Facts, r: &ShopRow) -> (&'static str, Rgba, Rgba) {
 	}
 }
 
-fn sub_of(f: &Facts, r: &ShopRow) -> String {
+pub(super) fn sub_of(f: &Facts, r: &ShopRow) -> String {
 	let (bolts, each) = (bolts_word(f, r.price), word(&t::EACH, f.lang));
 	if r.ammo {
 		format!("{} {} / {} \u{b7} {} {} {}", word(&t::AMMO, f.lang), r.owned, r.max, commas(r.price), bolts, each)
@@ -232,7 +232,7 @@ fn sub_of(f: &Facts, r: &ShopRow) -> String {
 }
 
 /// The Buy all ammo row can be chosen like a stock row (user 2026-11-03): the list browses, the page lists it, the exit is not pending.
-fn choosable(v: &ShopView) -> bool {
+pub(super) fn choosable(v: &ShopView) -> bool {
 	!v.prompt() && v.refill_on && !v.leaving
 }
 
@@ -271,7 +271,7 @@ fn buy_all_row(b: &mut Built, f: &Facts, m: &dyn TextMeasure) -> f32 {
 
 /// A stock row's picture (v5i): the item's own menu icon from the level's HUD sheets (a blue weapon, a green gadget); the generic
 /// ring when the level holds none.
-fn row_icon(out: &mut Vec<Prim>, r: &ShopRow, icon: Rect, ink: Rgba) {
+pub(super) fn row_icon(out: &mut Vec<Prim>, r: &ShopRow, icon: Rect, ink: Rgba) {
 	let frame = if r.ammo { icons::FRAME_AMMO_ROW } else { icons::FRAME_MENU };
 	if r.item < 0x100 && icons::draw(out, icons::item(r.item as u8, frame), icon, WHITE) {
 		return;
@@ -392,7 +392,7 @@ fn two_lines(m: &dyn TextMeasure, s: &str, w: f32) -> Vec<String> {
 
 /// The "Refills:" lines of the Buy all ammo card in two lines of `w` (Regular 14, no renderer squeeze or cut): every name when they
 /// fit, else the first names and "+N more", at worst the count alone (a shop has up to 7 rows; R23 m2).
-fn refill_lines(m: &dyn TextMeasure, lang: usize, names: &[&str], w: f32) -> Vec<String> {
+pub(super) fn refill_lines(m: &dyn TextMeasure, lang: usize, names: &[&str], w: f32) -> Vec<String> {
 	let n = names.len();
 	let fits = |l: &[String]| l.iter().all(|s| run_width(m, FontRole::Regular, 14.0, s, 0.0) <= w);
 	for k in (1..=n).rev() {
@@ -531,6 +531,9 @@ pub fn build(f: &Facts, m: &dyn TextMeasure) -> Option<Built> {
 	let v = f.view;
 	if v.rows.is_empty() {
 		return None;
+	}
+	if rac_engine::ui::skin::v2() {
+		return super::vendor2::build(f, m);
 	}
 	// The prompt names the game's own item (a mouse focus could be a moment old and the keys move the game's cursor).
 	let sel = if v.prompt() { v.sel } else { f.focus.unwrap_or(v.sel) }.min(v.rows.len() - 1);

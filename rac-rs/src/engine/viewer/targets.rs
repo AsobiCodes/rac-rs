@@ -104,7 +104,7 @@ pub(crate) fn depth_view(device: &wgpu::Device, w: u32, h: u32, format: wgpu::Te
 pub(crate) fn buffer(device: &wgpu::Device, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
 	let buf = device.create_buffer(&wgpu::BufferDescriptor {
 		label: Some(label),
-		size: (data.len() as u64).max(4).next_multiple_of(4),
+		size: super::gpu::buffer_fit::clamp_size(device, label, (data.len() as u64).max(4).next_multiple_of(4)),
 		usage: usage | wgpu::BufferUsages::COPY_DST,
 		mapped_at_creation: false,
 	});

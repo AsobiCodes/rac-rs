@@ -28,7 +28,7 @@ pub(super) fn lib_name() -> &'static str {
 }
 
 /// RAC_OMNI_DLL=path, else the loader library next to the exe.
-fn dll_path() -> Option<PathBuf> {
+pub(super) fn dll_path() -> Option<PathBuf> {
 	if let Some(p) = std::env::var_os("RAC_OMNI_DLL") {
 		return Some(PathBuf::from(p));
 	}
@@ -141,7 +141,7 @@ pub fn start(ntsc: bool, c: &mut ee_oracle::cpu::Cpu) -> Option<Omni> {
 		return None;
 	}
 	let native = found.iter().any(|m| m.native && plan.enabled.contains(&m.id));
-	let (disc, note) = layout::disc_string(ntsc, std::env::var("RAC_OMNI_DISC").ok().as_deref(), native);
+	let (disc, note) = layout::disc_string(&super::game::get().discs, ntsc, std::env::var("RAC_OMNI_DISC").ok().as_deref(), native);
 	if let Some(n) = note {
 		eprintln!("omni: {n}");
 	}
@@ -153,8 +153,13 @@ pub fn start(ntsc: bool, c: &mut ee_oracle::cpu::Cpu) -> Option<Omni> {
 		let state: &'static HostState = Box::leak(Box::new(HostState { binding, ntsc, disc }));
 		let h = host::make(state);
 		let cfg = host::config(&dir.join("status.json"));
-		// The loader picks absolute field addresses by the disc string; our data layout is the "ntsc" column on both discs (layout.rs).
-		let for_loader = if disc == "pal" { layout::pal_as_ntsc(&text)? } else { text };
+		// The loader picks absolute field addresses by the disc string; our data layout is the "ntsc" column on both discs (layout.rs; R&C2's
+		// PAL binding has the same address in both columns). [b84 I] A loader told "ntsc2" (R&C2 USA) finds the "ntsc" column under that name.
+		let for_loader = match disc {
+			"pal" => layout::pal_as_ntsc(&text)?,
+			"ntsc2" => layout::ntsc2_as_ntsc(&text)?,
+			_ => text,
+		};
 		super::native_host::set_ram(c);
 		let loader = Loader::create(dll, &for_loader, &h, &cfg)?;
 		// The mods' main scripts run now (the format: "at the game's start"): the machine exists, so `omni.read` / `write` in a main script see its RAM.

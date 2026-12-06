@@ -1577,7 +1577,7 @@ crate::loadlog::say(|| "host: t lighting".into());
 				drop_later(old);
 crate::loadlog::say(|| "host: t fields assigned".into());
 crate::loadlog::say(|| "host: pre set_hud_art/fx upload".into());
-				gpu.set_hud_art(&art_textures); publish_omni(&art);
+				gpu.set_hud_art_smooth(&art_textures, crate::omni_pc::smooth_from(art.game_tex, art.mod_end, art_textures.len())); publish_omni(&art); // [b83 PA] mod images filtered when shrunk
 crate::loadlog::say(|| "host: t set_hud_art".into());
 				gpu.fx_tex = fx_textures.iter().map(|(k, t)| (*k, gpu.upload_texture(Some(t)))).collect();
 				gpu.partfx.set_tints(&fx_textures); gpu.set_fx_originals(&crate::texpack::extra_hd::take_fx_originals()); // [PC] split view with a pack

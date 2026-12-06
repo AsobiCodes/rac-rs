@@ -52,9 +52,9 @@ pub fn symbol_colour(s: Symbol) -> Rgba {
 
 /// Backdrop: blur radius (design units) and scrim while the menu is up / while peeking at the game.
 pub const BLUR_MENU: f32 = 16.0;
-pub const BLUR_PEEK: f32 = 2.0;
+pub const BLUR_PEEK: f32 = 0.0;
 pub const SCRIM_MENU: Rgba = Rgba::rgba(5, 8, 15, 0.42);
-pub const SCRIM_PEEK: Rgba = Rgba::rgba(5, 8, 15, 0.05);
+pub const SCRIM_PEEK: Rgba = Rgba::rgba(5, 8, 15, 0.0);
 
 /// Seconds the backdrop eases between the two (wall clock; the renderer does it).
 pub const EASE_S: f32 = 0.3;

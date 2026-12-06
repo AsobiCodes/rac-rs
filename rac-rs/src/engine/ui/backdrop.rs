@@ -47,6 +47,12 @@ pub fn plan(sigma_win: f32) -> (u32, f32) {
 	(k, rest.sqrt() / d)
 }
 
+/// True when the backdrop has eased down to nothing (the peek at the game): no halving, no blur, no scrim. `plan` always halves at
+/// least once, so even a 2 px blur turned the peeked picture into a soft half-size copy (R&C2 report rac-rs2#22, "View game").
+pub fn is_clear(sigma_win: f32, alpha: f32) -> bool {
+	sigma_win < 0.75 && alpha < 0.004
+}
+
 /// `[blur in design units, scrim alpha]` eased over time. The target changes when the menu goes to the peek and back; the first
 /// target after a reset is taken at once (the menu appears with its backdrop, like its panels).
 #[derive(Clone, Copy, Debug, Default)]

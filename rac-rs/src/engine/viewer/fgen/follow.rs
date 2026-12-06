@@ -236,6 +236,31 @@ pub(crate) fn generates() -> bool {
 	forced() || in_force(choice::chosen_raw(), upscaler(), &cap, running()) != 0
 }
 
+/// Frames shown per frame the game renders for the in-force row value `v` (pure): Off 1, FSR 2, DLSS 2x..4x as the value.
+pub(crate) fn factor_of(v: u8) -> u32 {
+	match v {
+		0 => 1,
+		1 => 2,
+		n => (n as u32).min(4),
+	}
+}
+
+/// Render thread: the displayed frames per real frame right now (1 = no generation running or paused). pace.rs divides the fps cap by it:
+/// the cap is on what the screen shows, and every real frame is followed by factor - 1 generated ones (GitHub #102).
+pub(crate) fn factor_now() -> u32 {
+	if super::frame::paused_now() {
+		return 1;
+	}
+	if forced() {
+		return match super::mode() {
+			super::Mode::Fsr => 2,
+			super::Mode::Dlss(n) => (n + 1).clamp(2, 4),
+			_ => 1,
+		};
+	}
+	factor_of(in_force(choice::chosen_raw(), upscaler(), &cap, running()))
+}
+
 /// Whether row value `v` is on offer now (rule A on this PC): the menus step over the others.
 pub fn offered_now(v: i32) -> bool {
 	offered_with(v, upscaler(), &cap)

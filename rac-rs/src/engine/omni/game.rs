@@ -68,6 +68,8 @@ pub struct Game {
 	/// HUD icons by item id (draw_art.rs): (id, name, is a weapon) for the named ones, and the first and last id that has a sheet.
 	pub icons: &'static [(u8, &'static str, bool)],
 	pub icon_ids: (u8, u8),
+	/// [b84 I] The disc names mods are told (OpenRAC's names: native mods pick their raw addresses by it; layout.rs `disc_string`).
+	pub discs: DiscNames,
 	/// The USA disc runs.
 	pub usa: fn() -> bool,
 	/// The disc map: the address of a PAL address on the disc that runs.
@@ -78,6 +80,19 @@ pub struct Game {
 	pub camera: fn(ram: &[u8], level: u32) -> Option<([f32; 3], [f32; 3], [f32; 3], f32)>,
 	/// This field's memory-card events (`saving`, `save_loaded`), read once per field after the EE ran it; `tick` for RAC_OMNI_TRACE.
 	pub card: fn(c: &Cpu, tick: u64) -> Vec<Event>,
+}
+
+/// [b84 I] Which OpenRAC disc name each of our discs is (`host.disc`, `mod.version()`). R&C1: PAL v1.00 has the data layout of OpenRAC's
+/// "ntsc" tables, so native mods are told "ntsc" there; our USA disc is "ntsc". R&C2: our PAL disc is OpenRAC's "pal", our USA disc (v2.00)
+/// is OpenRAC's "ntsc2" ("ntsc" there is v1.01, other addresses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscNames {
+	/// The PAL disc while no native mod is switched on (script mods' `games` lists).
+	pub pal: &'static str,
+	/// The PAL disc while a native mod is switched on.
+	pub pal_native: &'static str,
+	/// The USA disc.
+	pub usa: &'static str,
 }
 
 impl Game {

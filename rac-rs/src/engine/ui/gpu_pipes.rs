@@ -37,6 +37,8 @@ pub fn source() -> Cow<'static, str> {
 pub struct Pipes {
 	pub layout: wgpu::BindGroupLayout,
 	pub sampler: wgpu::Sampler,
+	/// [b100 E1] Trilinear sampler of the skin art (`skin_art.rs`: textures with mip chains).
+	pub art_sampler: wgpu::Sampler,
 	pub down: wgpu::RenderPipeline,
 	pub blur: wgpu::RenderPipeline,
 	pub comp: wgpu::RenderPipeline,
@@ -60,12 +62,21 @@ pub fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 /// Binds `view`, the sampler and `buf` (a `Params`).
 pub fn bind(device: &wgpu::Device, p: &Pipes, view: &wgpu::TextureView, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+	bind_with(device, p, view, &p.sampler, buf)
+}
+
+/// [b100 E1] Binds a skin-art texture with the trilinear sampler.
+pub fn bind_art(device: &wgpu::Device, p: &Pipes, view: &wgpu::TextureView, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+	bind_with(device, p, view, &p.art_sampler, buf)
+}
+
+fn bind_with(device: &wgpu::Device, p: &Pipes, view: &wgpu::TextureView, sampler: &wgpu::Sampler, buf: &wgpu::Buffer) -> wgpu::BindGroup {
 	device.create_bind_group(&wgpu::BindGroupDescriptor {
 		label: Some("ui"),
 		layout: &p.layout,
 		entries: &[
 			wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-			wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&p.sampler) },
+			wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
 			wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
 		],
 	})
@@ -100,6 +111,15 @@ pub fn make(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipes {
 		min_filter: wgpu::FilterMode::Linear,
 		..Default::default()
 	});
+	let art_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+		label: Some("ui skin art"),
+		address_mode_u: wgpu::AddressMode::ClampToEdge,
+		address_mode_v: wgpu::AddressMode::ClampToEdge,
+		mag_filter: wgpu::FilterMode::Linear,
+		min_filter: wgpu::FilterMode::Linear,
+		mipmap_filter: wgpu::MipmapFilterMode::Linear,
+		..Default::default()
+	});
 	Pipes {
 		down: make("ui down", "vs_full", "fs_down", &[], None),
 		blur: make("ui blur", "vs_full", "fs_blur", &[], None),
@@ -107,5 +127,6 @@ pub fn make(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipes {
 		inst: make("ui prims", "vs_inst", "fs_inst", &[Some(inst_buf)], Some(wgpu::BlendState { color: PREMULT, alpha: PREMULT })),
 		layout,
 		sampler,
+		art_sampler,
 	}
 }

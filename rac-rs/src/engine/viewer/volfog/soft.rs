@@ -9,6 +9,8 @@
 //! Split view: the Classic pass gets the Classic lighting uniforms (`u.sun_texel.w` = 0), so it writes nothing, and the fog
 //! apply that reads the buffer only runs for the Enhanced pass.
 
+use crate::viewer::presenter::GatedQueue;
+
 /// Group 0 binding 3 of the level shader: the per-pixel buffer, read-write from the fragment stage.
 pub(in crate::viewer) const LAYOUT_ENTRY: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
 	binding: 3,
@@ -101,7 +103,8 @@ pub(in crate::viewer) fn buffer_limit(l: &wgpu::Limits) -> u64 {
 /// The level pass's buffer at the picture size, with the group-0 layout to rebind it.
 pub(in crate::viewer) struct Soft {
 	layout: wgpu::BindGroupLayout,
-	buf: Option<(wgpu::Buffer, (u32, u32))>,
+	/// The buffer, its picture size and whether its header holds that size (false = header zeroed: `soft_mark` writes nothing).
+	buf: Option<(wgpu::Buffer, (u32, u32), bool)>,
 }
 
 impl Soft {
@@ -120,31 +123,90 @@ impl Soft {
 
 	/// Every Enhanced frame before the level pass: the buffer for the picture size, emptied. True = the buffer changed (the caller
 	/// rebinds group 0: with `buffer()` through sunshadow.rs `entries_soft`, or the off buffer when that is None). A picture too large
-	/// for the device's storage binding limit gets no buffer (`fits`).
-	pub(in crate::viewer) fn prepare(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, size: (u32, u32)) -> bool {
+	/// for the device's storage binding limit gets no buffer (`fits`). `fog` = the volumetric fog runs this frame (its `Plan`; the
+	/// only reader of the buffer): when it does not (Fog Off, no volume, under water, warp, ship fights) the buffer is not emptied and
+	/// its header is zeroed once on the on -> off edge, so every no-Z fragment's `soft_mark` returns before its atomic (RV2c-F1);
+	/// the header gets the size back on the off -> on edge.
+	pub(in crate::viewer) fn prepare(&mut self, device: &wgpu::Device, queue: &GatedQueue, enc: &mut wgpu::CommandEncoder, size: (u32, u32), fog: bool) -> bool {
 		let size = (size.0.max(1), size.1.max(1));
 		if !fits(size, buffer_limit(&device.limits())) {
 			return self.buf.take().is_some();
 		}
-		if let Some((b, s)) = &self.buf
-			&& *s == size
-		{
-			enc.clear_buffer(b, HEADER, None);
-			return false;
+		if let Some((b, s, live)) = &mut self.buf {
+			match header_step(*live, fog, *s == size) {
+				Header::Keep => return false,
+				Header::Zero => {
+					// [b105 M, review A-n1] a queue write, not a clear in `enc`: if this frame's encoder is never submitted the header is
+					// still zeroed at the next submit, so `live = false` and the header cannot disagree.
+					queue.write_buffer(b, 0, bytemuck::cast_slice(&[0u32; (HEADER / 4) as usize]));
+					*live = false;
+					return false;
+				}
+				Header::Clear => {
+					enc.clear_buffer(b, HEADER, None);
+					return false;
+				}
+				Header::Restore => {
+					queue.write_buffer(b, 0, bytemuck::cast_slice(&[size.0, size.1, 0u32, 0u32]));
+					*live = true;
+					enc.clear_buffer(b, HEADER, None);
+					return false;
+				}
+				Header::Remake => {}
+			}
+		} else if !fog {
+			return false; // no buffer yet and nothing reads one: the off buffer stays bound
 		}
 		let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("volfog soft"), size: HEADER + size.0 as u64 * size.1 as u64 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true });
 		if let Ok(mut head) = b.slice(..HEADER).get_mapped_range_mut() {
 			head.copy_from_slice(bytemuck::cast_slice(&[size.0, size.1, 0, 0]));
 		}
 		b.unmap();
-		self.buf = Some((b, size));
+		self.buf = Some((b, size, true));
 		true
+	}
+}
+
+/// What `prepare` does with a kept buffer this frame.
+#[derive(Debug, PartialEq)]
+enum Header {
+	/// Fog off and the header already zeroed: nothing.
+	Keep,
+	/// Fog off, header live: zero it (the on -> off edge).
+	Zero,
+	/// Fog on, header live, same size: empty the pixels.
+	Clear,
+	/// Fog on, header zeroed, same size: the size back into the header, pixels emptied.
+	Restore,
+	/// Fog on at another picture size: a new buffer.
+	Remake,
+}
+
+fn header_step(live: bool, fog: bool, same_size: bool) -> Header {
+	match (fog, live, same_size) {
+		(false, false, _) => Header::Keep,
+		(false, true, _) => Header::Zero,
+		(true, _, false) => Header::Remake,
+		(true, true, true) => Header::Clear,
+		(true, false, true) => Header::Restore,
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	/// The buffer is made only when it can be bound: the 128 MiB default limit holds 4K at 200 % but not 5K at 200 %.
+	#[test]
+	fn header_follows_the_fog_edges() {
+		use super::{header_step, Header};
+		assert_eq!(header_step(true, true, true), Header::Clear, "fog on every frame: emptied as before");
+		assert_eq!(header_step(true, false, true), Header::Zero, "on -> off: header zeroed once");
+		assert_eq!(header_step(false, false, true), Header::Keep, "off: no clear, no write");
+		assert_eq!(header_step(false, false, false), Header::Keep, "off at another size: the old buffer stays, zeroed");
+		assert_eq!(header_step(false, true, true), Header::Restore, "off -> on: size back, emptied");
+		assert_eq!(header_step(true, true, false), Header::Remake);
+		assert_eq!(header_step(false, true, false), Header::Remake);
+	}
+
 	#[test]
 	fn fits_the_binding_limit() {
 		let limit = 128 << 20;

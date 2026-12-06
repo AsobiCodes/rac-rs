@@ -72,6 +72,8 @@ impl Retail {
 		crate::omni::game::set(&crate::omni_bind::RAC1);
 		let (dir, cold, mut m) = open_machine()?;
 		let level = register_hooks(&mut m, cold);
+		rac_engine::omni::host::set_dyn_value(crate::omni_pc::read); // [b83 PA] rac1.pc.* host-computed words
+		crate::omni_spawn::register(); // [b105 AMR1] omni.spawn_like (ABI 1.8)
 		crate::omni::init(&crate::omni_bind::RAC1, &mut m.cpu);
 		let replay = begin_rec(&mut m, dir, level);
 		let (first, swap_lag, layers_used) = first_snapshot(&m, cold);

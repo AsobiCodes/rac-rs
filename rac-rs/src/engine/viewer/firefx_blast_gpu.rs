@@ -194,7 +194,15 @@ pub(super) fn draw(blast: &BlastFire, now: f64, shown: f64, pass: &mut wgpu::Ren
 		return;
 	}
 	let (look, life) = (look(), Life::tuned());
-	let lit = lit_patches(blast.patches(), now, &life, &env.view_proj, &look);
+	// [b116 C] No scorch decal on a shown sand crater (the crater is the mark; its flames stay, firefx_blast.rs `on_crater`).
+	let kept: Vec<GroundFirePatch>;
+	let patches = if blast.has_craters() {
+		kept = blast.patches().iter().filter(|p| !blast.on_crater(p)).copied().collect();
+		&kept[..]
+	} else {
+		blast.patches()
+	};
+	let lit = lit_patches(patches, now, &life, &env.view_proj, &look);
 	let Some(inv) = inverse_rows(&env.view_proj).filter(|_| !lit.is_empty()) else { return };
 	warm(blast, env);
 	let Some(res) = blast.res.get() else { return };

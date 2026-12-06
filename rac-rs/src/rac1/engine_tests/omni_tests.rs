@@ -14,7 +14,8 @@ const BINDING: &str = crate::omni_bind::BINDING;
 #[test]
 fn abi_struct_sizes_match_the_header() {
 	crate::omni_bind::for_tests();
-	assert_eq!(std::mem::size_of::<Host>(), HOST_SIZE_V1_6);
+	assert_eq!(std::mem::size_of::<Host>(), crate::omni::cabi::HOST_SIZE_V1_8);
+	assert_eq!(std::mem::offset_of!(Host, moby_spawn_like), crate::omni::cabi::HOST_SIZE_V1_7);
 	assert_eq!((HOST_SIZE_V1_2, HOST_SIZE_V1_3, HOST_SIZE_V1_4, HOST_SIZE_V1_6), (296, 312, 352, 360));
 	assert_eq!(std::mem::offset_of!(Host, pose_follow), HOST_SIZE_V1_4);
 	assert_eq!(std::mem::size_of::<OmniMobyQuery>(), 104);
@@ -48,7 +49,10 @@ fn the_host_size_follows_the_dlls_minor_abi_step() {
 	assert_eq!(host_size_for(4), 352);
 	assert_eq!(host_size_for(5), 352);
 	assert_eq!(host_size_for(6), HOST_SIZE_V1_6);
-	assert_eq!(host_size_for(9), 360);
+	assert_eq!(host_size_for(6), 360);
+	assert_eq!(host_size_for(7), 384);
+	assert_eq!(host_size_for(8), 392);
+	assert_eq!(host_size_for(9), 392);
 }
 
 #[test]
@@ -83,10 +87,10 @@ fn symbols_give_addresses() {
 }
 
 #[test]
-fn the_built_in_binding_has_210_hooks_and_the_hero_base() {
+fn the_built_in_binding_has_247_hooks_and_the_hero_base() {
 	crate::omni_bind::for_tests();
 	let b = Binding::parse(BINDING).unwrap();
-	assert_eq!(b.hooks.len(), 210);
+	assert_eq!(b.hooks.len(), 247);
 	assert!(b.hooks.len() <= crate::omni::hooks::MAX_HOOKS);
 	let take = b.hook("rac1.weapon.take_ammo").unwrap();
 	assert_eq!((take.entry(false), take.entry(true)), (Some(0x234638), Some(0x233db8)));
@@ -100,12 +104,34 @@ fn the_built_in_binding_has_210_hooks_and_the_hero_base() {
 	// (damage.resolve, flame.create, 6 projectile creators `.fire`) follow them.
 	assert!(b.hooks.iter().take(17).all(|h| h.entry(false).is_some() && h.entry(true).is_some()));
 	assert!(b.hooks.iter().skip(17).take(135).all(|h| h.id.starts_with("rac1.moby.") && h.id.ends_with(".update")));
-	assert_eq!(b.hooks.iter().skip(152).count(), 58);
-	assert!(b.hooks.iter().skip(152).all(|h| h.id.starts_with("rac1.omni.") || h.id == "rac1.gold_bolt.count_spare"));
+	assert_eq!(b.hooks.iter().skip(152).take(59).count(), 59);
+	assert!(b.hooks.iter().skip(152).take(59).all(|h| h.id.starts_with("rac1.omni.") || h.id == "rac1.gold_bolt.count_spare"));
 	let mut ids: Vec<&str> = b.hooks.iter().map(|h| h.id.as_str()).collect();
 	ids.sort_unstable();
 	ids.dedup();
 	assert_eq!(ids.len(), b.hooks.len(), "hook ids are unique");
+}
+
+#[test]
+fn the_menu_sound_hook_is_the_moby_cue_player() {
+	// [b83 PB] rac1.omni.ui.menu_sound = the code of the game function moby_cue (same spec), (cue, flags 0x11 for menus, moby).
+	crate::omni_bind::for_tests();
+	let b = Binding::parse(BINDING).unwrap();
+	let h = b.hook("rac1.omni.ui.menu_sound").expect("menu sound hook");
+	assert_eq!(h.signature, "i32(i32,u32,u32)");
+	// [b84 D1] review A M1: the symbol columns name the entry (pal = PAL image, ntsc = USA image), the same as the reloc spec and the about
+	assert_eq!(h.entry(false), Some(0x28d590));
+	assert_eq!(h.entry(true), Some(0x28dbe8));
+	assert!(crate::omni::hooks::sig_supported(&Sig::parse(&h.signature).unwrap()));
+	let specs = crate::omni::hooks::parse_specs(crate::omni_bind::RELOC);
+	assert!(specs.contains_key("rac1.omni.ui.menu_sound"));
+	let funcs = crate::omni_bind::FUNCS;
+	let cue = funcs.split("fn 0x28d590 0x28eec0 moby_cue").nth(1).expect("moby_cue spec");
+	assert!(cue.contains("mhash 0x9242d41f8f497e7f"), "the hook uses moby_cue's spec");
+	assert!(crate::omni_bind::RELOC.contains("hook rac1.omni.ui.menu_sound
+reloc omni_rac1_omni_ui_menu_sound entry 0x28d590 len 0xa4
+mhash 0x9242d41f8f497e7f
+mask 0x60 0x3ffffff"));
 }
 
 #[test]
@@ -354,4 +380,28 @@ fn a_failed_load_switches_every_installed_hook_back_to_the_game() {
 	crate::omni::hooks::slot(249).active.store(true, Ordering::SeqCst);
 	crate::omni::hooks::deactivate_all();
 	assert!(!crate::omni::hooks::slot(249).active.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_tier_two_hook_points_of_build_86_have_a_spec_and_a_supported_signature_each() {
+	crate::omni_bind::for_tests();
+	// [b86 T1] The 36 hook points the bigger OpenRAC mods (archipelago, item-randomizer) need and that have a function row on the USA disc
+	// (the SDK's FUN_* numbers are USA addresses). They follow the 211 older ones; each binds one function per level that has it on both
+	// discs (checked by b86/t1/mk86.py against the disc images, not here: no disc in unit tests). The 8 save / text hooks wait for row splits.
+	let specs = crate::omni::hooks::parse_specs(crate::omni_bind::RELOC);
+	let b = Binding::parse(BINDING).unwrap();
+	let added: Vec<_> = b.hooks.iter().skip(211).collect();
+	assert_eq!(added.len(), 36);
+	for h in &added {
+		let s = specs.get(&h.id).unwrap_or_else(|| panic!("{} has no spec", h.id));
+		assert!(s.len >= 0x28 && s.len % 4 == 0 && s.len < 0x2000, "{}: {}", h.id, s.len);
+		assert!(crate::omni::hooks::sig_supported(&Sig::parse(&h.signature).unwrap()), "{}", h.id);
+		assert!(h.id.starts_with("rac1.") && !h.signature.is_empty(), "{}", h.id);
+	}
+	for id in ["rac1.ammo.choose_drop", "rac1.help.request", "rac1.moby.collect_bolt", "rac1.ship.travel_to", "rac1.vendor.open_menu", "rac1.player.update"] {
+		assert!(added.iter().any(|h| h.id == id), "{id}");
+	}
+	assert!(added.iter().all(|h| !h.id.starts_with("rac1.save.") && h.id != "rac1.text.msg_string"));
+	assert_eq!(specs["rac1.moby.moby743.update"].len, 0x170);
+	assert_eq!(specs["rac1.ammo.choose_drop"].len, 0x254);
 }

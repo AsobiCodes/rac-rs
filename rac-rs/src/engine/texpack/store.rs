@@ -62,7 +62,7 @@ fn read_omni_manifest(text: &str, folder: &str) -> Option<(Installed, bool)> {
 	let id = Some(text_field(&j, "id")).filter(|n| !n.is_empty()).unwrap_or_else(|| folder.to_string());
 	let name = Some(text_field(&j, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
 	let game_ok = listable_id(&id) && match j.get("games") {
-		Some(g @ Json::Obj(_)) => g.get("rac1").is_some(),
+		Some(g @ Json::Obj(_)) => g.get(crate::pack::get().mods.game).is_some(), // [b58 A] the pack's game id (R&C1 "rac1": unchanged)
 		_ => true,
 	};
 	Some((Installed { id, folder: folder.to_string(), name, kind: if native { "native" } else { "script" }.to_string() }, game_ok))

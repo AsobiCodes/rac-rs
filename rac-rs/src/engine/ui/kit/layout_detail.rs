@@ -2,6 +2,7 @@
 //! with the meter row and the footer row anchored to the bottom, as in the mockup (padding 28, gap 16).
 use super::data::{BoxData, Detail, Footer, Meter};
 use super::layout::{leads, place_leads, Line, Lead};
+use super::layout::screen2::detail as s2;
 use super::text::{run_width, upper, wrap, TextMeasure};
 use crate::ui::input::{Device, GlyphSet};
 use crate::ui::prim::{FontRole, Rect};
@@ -82,17 +83,25 @@ impl DetailLayout {
 	/// The lowest a body / note line or the box may reach: above the meter's separator, else the footer's, else the panel's inner
 	/// bottom (as `layout` cuts them, R1-8).
 	pub fn floor(&self) -> f32 {
+		// [b100] A Modern 2.0 column (screen2/detail.rs) has its own gap and bottom.
+		let (gap, bottom) = if self.is_v2() { (s2::GAP, s2::BOTTOM) } else { (GAP, BOTTOM) };
 		match (&self.meter, &self.footer) {
-			(Some(mt), _) => mt.sep.y - GAP,
-			(None, Some(f)) => f.sep.y - GAP,
-			(None, None) => BOTTOM,
+			(Some(mt), _) => mt.sep.y - gap,
+			(None, Some(f)) => f.sep.y - gap,
+			(None, None) => bottom,
 		}
+	}
+
+	/// [b100] Laid out by Modern 2.0 (its panel is the 9-slice side panel).
+	fn is_v2(&self) -> bool {
+		self.panel == super::layout::screen2::PANEL
 	}
 
 	/// The bottom of the lowest body / note line or of the box (None = the column has none of them).
 	pub fn text_bottom(&self) -> Option<f32> {
-		let body = self.body.last().map(|l| l.y + BODY_LH * 0.5);
-		let note = self.note.last().map(|l| l.y + NOTE_LH * 0.5);
+		let (body_lh, note_lh) = if self.is_v2() { (s2::BODY_LH, s2::NOTE_LH) } else { (BODY_LH, NOTE_LH) };
+		let body = self.body.last().map(|l| l.y + body_lh * 0.5);
+		let note = self.note.last().map(|l| l.y + note_lh * 0.5);
 		let boxed = self.boxed.as_ref().map(|b| b.rect.y + b.rect.h);
 		[body, note, boxed].into_iter().flatten().reduce(f32::max)
 	}

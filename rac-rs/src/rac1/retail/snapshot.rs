@@ -43,6 +43,11 @@ pub struct Snap {
 	pub ship_fight: bool,
 	/// The hero's body form byte 0x1413f4: 0 Ratchet, 1 Clank, 2 Giant Clank, 3 Hologuise (`live_pad`, R2 for the pad).
 	pub form: u8,
+	/// [PC] GitHub #91: the hero is in the hoverboard's state group (word 0x1413dc = 0x15 / 0x16, `board_group`): R2 is retail's there
+	/// (`live_board`, present.rs `pad_ratchet`, prompts.rs `route_r2`).
+	pub board: bool,
+	/// [PC] GitHub #96: the Trespasser lock puzzle is on screen (`puzzle_state`): HUD position / scale leave the picture as retail draws it.
+	pub puzzle: bool,
 	/// Retail's own occlusion mask of this field (128 bytes at 0x174100 + the level shift; None while loading / outside a level).
 	pub occ_mask: Option<[u8; 128]>,
 	pub front: bool,
@@ -121,6 +126,10 @@ pub struct Snap {
 	pub dialog: Option<menu_keys::Screen>,
 	/// Retail's held moby (`HELD_MOBY`) while it is in the table: (address, class +0xa6, clock +0x50..+0x5f).
 	pub held: Option<(u32, u32, Clock)>,
+	/// #97: the held moby's snapshot FROM frame (+0x68 while +0x52 == 0xff, `snapshot_frame`); empty otherwise. A held
+	/// updater that re-requests its idle sequence each tick (Walloper FUN_002d0af0: seq 1, blend 10) re-snapshots every tick,
+	/// so the fade source moves on although the read clock stays at p = 0: the held rigs pose from this frame.
+	pub held_from: Vec<u8>,
 	/// The held moby is hidden (+0x34 & 0x81, the moby draw's hidden test): retail sets +0x34 |= 0x41 on it while the hero-hidden
 	/// flag 0x1413ff is set (the gold bolt pose, `props_sync::mirror_held_moby`); a hidden moby is not drawn.
 	pub held_off: bool,
@@ -172,6 +181,7 @@ fn native_delay_with(s: Snap, forced: Option<usize>) -> Snap {
 			nd.mode = s.mode;
 		}
 		nd.form = s.form;
+		nd.board = s.board;
 		if forced == Some(0) {
 			return s;
 		}
@@ -196,7 +206,7 @@ fn native_delay_with(s: Snap, forced: Option<usize>) -> Snap {
 		// Shrink: drop the oldest queued snaps while the delay is above the wanted one and nobody would see them.
 		while nd.q.len() > want + 1 && (unseen(&nd.q[0]) || nd.late > 25) {
 			let x = nd.q.pop_front().unwrap();
-			if std::env::var_os("RAC_SCENE_LOG").is_some() {
+			if scene_log() {
 				eprintln!("retail: native delay drop field {} (unseen {}) -> delay {}", x.field, unseen(&x), nd.q.len() - 1);
 			}
 			if nd.late > 25 {
@@ -230,13 +240,34 @@ fn native_delay_with(s: Snap, forced: Option<usize>) -> Snap {
 			out.ammo = s.ammo.clone();
 		}
 		let d = nd.q.len();
-		if d != nd.shown_d && std::env::var_os("RAC_SCENE_LOG").is_some() {
+		if d != nd.shown_d && scene_log() {
 			eprintln!("retail: native delay field {} mode {} fade {f} want {want} -> delay {d}{}", out.field, out.mode, if out.hold { " (hold)" } else { "" });
 		}
 		nd.shown_d = d;
 		nd.last = Some((out.mode, out.level, out.ship, out.scene, out.frozen, out.hero_shown));
 		out
 	})
+}
+
+/// [PC] GitHub #91: retail's hero state group word (0x1413dc) says the hero rides the hoverboard: 0x16 (seen in the Rilgar race state,
+/// weapons stowed) and 0x15 (the same weapon-stowing family, decomp/notes camera.md `FUN_00230d30`). With the weapons away there is
+/// no strafe aim, so the pad's R2 must reach the game (the board's air tricks read it).
+pub(super) fn board_group(group: u32) -> bool {
+	matches!(group, 0x15 | 0x16)
+}
+
+/// [PC] GitHub #96: the Trespasser lock puzzle is up: on Aridia (level byte 4, where the pad and the gadget are) the hero stands in
+/// state 0x72 (word 0x1413d4), the freeze the pad sets with FUN_0022b290(0x72, 0) when the puzzle starts and releases when it ends
+/// (decomp/notes/aridia_gadgets.md "Held Trespasser and pad"). The puzzle's strips are HUD-layer art that spans the whole picture and
+/// must stay where retail puts them: HUD position Corners would split them across the window's corners. The same state word is the
+/// hidden-hero freeze elsewhere (gold bolt scenes on other levels), hence the level test.
+pub(super) fn puzzle_state(level: u32, hero_state: u32) -> bool {
+	level == 4 && hero_state == 0x72
+}
+
+/// The newest snapshot's hero rides the hoverboard (same thread rule as `live_pad`).
+pub(super) fn live_board() -> bool {
+	NATIVE_Q.with(|q| q.borrow().board)
 }
 
 /// The game mode and the hero's body form of the newest snapshot taken (before the delay): what the next field's pad is decided in
@@ -264,6 +295,8 @@ struct NativeDelay {
 	pub(super) mode: u32,
 	/// The newest snap's hero body form.
 	pub(super) form: u8,
+	/// The newest snap's hero is on the hoverboard (`Snap::board`).
+	pub(super) board: bool,
 }
 
 /// The scene sequence moby `a` plays, copied out of RAM: scene_chunk_parse appends each actor's sequence to its class
@@ -338,6 +371,8 @@ fn read_words(m: &ee_oracle::Machine, mode: u32, level: u32) -> Snap {
 		ammo: (0..crate::inventory::GADGETS as u32).map(|i| m.rd32(0x13d428 + 4 * i).min(0xffff) as u16).collect(),
 		equipped: m.rd32(0x140408) as u8,
 		form: m.rd8(0x1413f4),
+		board: board_group(m.rd32(0x1413dc)),
+		puzzle: puzzle_state(level, m.rd32(0x1413d4)),
 		last: m.rd32(0x141660) as u8,
 		pad: [m.rd32(0x13cae0), m.rd32(0x13cae4), m.rd32(0x13cb00), m.rd32(0x13cb04)],
 		wheel_up: super::wheel_mouse::enabled() && super::wheel_mouse::open_in(level, |a| m.rd8(a)),
@@ -371,7 +406,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 		if LEVEL_SHIFT.get(level as usize).is_some() {
 			let cl = crate::game::transit::warp_ship_class((m.rd8(0x13e056) as usize).min(2));
 			out.ship_gloss = queue_story::gloss_for(m, level, cl, 0x15);
-			if std::env::var_os("RAC_SCENE_LOG").is_some() {
+			if scene_log() {
 				let n = out.ship_gloss.len() as f32 * 4.0;
 				let c = out.ship_gloss.iter().flat_map(|q| q.pos).fold([0.0f32; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
 				eprintln!("retail: ship gloss level {level} ship {ship} class {cl} quads {} centroid {c:?} colour {:?}", out.ship_gloss.len(), out.ship_gloss.first().map(|q| q.colour[0]));
@@ -465,6 +500,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 					rgb: [m.rd8(a + 0x3c), m.rd8(a + 0x3d), m.rd8(a + 0x3e)],
 					light: m.rd32(a + 0x38),
 					clock: Clock::read(m, a),
+					from: snapshot_frame(m, a),
 					fx: joint_records(m, a),
 					alpha: m.rd8(a + 0x23),
 					draw: m.rd16(a + 0x32) as i16,
@@ -501,6 +537,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 			rgb: [m.rd8(a + 0x3c), m.rd8(a + 0x3d), m.rd8(a + 0x3e)],
 			light: m.rd32(a + 0x38),
 			clock: Clock::read(m, a),
+			from: snapshot_frame(m, a),
 			fx: joint_records(m, a),
 			alpha: m.rd8(a + 0x23),
 			draw: m.rd16(a + 0x32) as i16,
@@ -510,16 +547,12 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 	// In a scene with actors the held item belongs to the hidden placed hero, not to the scene's Ratchet.
 	if out.scene_seqs.is_empty() && hp >= s && hp < e && (hp - s) % 0x100 == 0 && m.rd32(hp + 0x24) != 0 && m.rd8(hp + 0x20) < 0xfd {
 		(out.held, out.held_off) = (Some((hp, m.rd16(hp + 0xa6) as u32, Clock::read(m, hp))), m.rd16(hp + 0x34) & 0x81 != 0);
+		out.held_from = snapshot_frame(m, hp);
 	}
 	if let Some((hp, crate::mobies::WRENCH_CLASS, clock)) = out.held {
 		out.parts.wrench = Some(HeldItem { addr: hp, clock, attached: m.rd16(hp + 0x34) & 4 != 0 && m.rd8(0x1403fa) == 0 });
 	}
-	let back = |p: u32| Some(m.rd32(p) & 0x01ff_ffff).filter(|&b| b >= s && b < e && (b - s) % 0x100 == 0 && m.rd32(b + 0x24) != 0 && m.rd8(b + 0x20) < 0xfd);
-	out.parts.d0 = back(0x1404d0).map(|b| Clock::read(m, b));
-	if let Some(b) = back(0x1404d4) {
-		out.parts.d4 = Some(Clock::read(m, b));
-		out.parts.clank_fx = joint_records(m, b);
-	}
+	back_parts(&mut out, m, s, e);
 	let in_hand = out.parts.wrench.filter(|w| w.attached).map(|w| w.addr);
 	out.parts.loose = out
 		.mobys
@@ -536,6 +569,18 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 		moby_fx(fx, &out.mobys, m);
 	}
 	out
+}
+
+/// The back-slot objects' state (Clank's clock and joint records, the parts' own fade sources); `s`..`e` is the moby table.
+fn back_parts(out: &mut Snap, m: &ee_oracle::Machine, s: u32, e: u32) {
+	let back = |p: u32| Some(m.rd32(p) & 0x01ff_ffff).filter(|&b| b >= s && b < e && (b - s) % 0x100 == 0 && m.rd32(b + 0x24) != 0 && m.rd8(b + 0x20) < 0xfd);
+	out.parts.d0 = back(0x1404d0).map(|b| Clock::read(m, b));
+	// #97: the parts' own fade sources (`PropAnim::mirror_from`).
+	out.parts.parts_from = [out.held_from.clone(), back(0x1404d0).map_or_else(Vec::new, |b| snapshot_frame(m, b)), back(0x1404d4).map_or_else(Vec::new, |b| snapshot_frame(m, b))];
+	if let Some(b) = back(0x1404d4) {
+		out.parts.d4 = Some(Clock::read(m, b));
+		out.parts.clank_fx = joint_records(m, b);
+	}
 }
 
 /// [PC] What the effects passes take from this field's mobys: Water Enhanced's wakes (viewer/waterfx.rs `Wakes`: where the drawn
@@ -588,6 +633,7 @@ mod live_mode_tests {
 	/// the aim from the first gameplay field and retail gets no crouch from it (`Retail::pad_gameplay`, `prompts::route_r2`).
 	#[test]
 	fn the_pad_sees_the_newest_mode_not_the_delayed_one() {
+		assert!(board_group(0x16) && board_group(0x15) && !board_group(0x11) && !board_group(0));
 		let snap = |mode| Snap { mode, form: 1, ..Default::default() };
 		assert_eq!(live_pad(), (0, 0));
 		// In the pause menu (mode 3): `native_delay` queues 2 fields, the shown snapshot lags, the live mode is 3 at once.
@@ -602,4 +648,18 @@ mod live_mode_tests {
 		assert_eq!(live_pad().0, 0);
 		assert_eq!(shown.mode, 3, "the delayed picture still shows the pause menu: the old gameplay() would still have said no");
 	}
+	/// GitHub #96: only the hero frozen in state 0x72 on Aridia is the Trespasser puzzle.
+	#[test]
+	fn the_trespasser_puzzle_is_state_0x72_on_aridia() {
+		assert!(puzzle_state(4, 0x72));
+		assert!(!puzzle_state(4, 0), "the pad before the puzzle");
+		assert!(!puzzle_state(1, 0x72), "the hidden-hero freeze on another level");
+		assert!(!puzzle_state(4, 0x73));
+	}
+}
+
+/// RAC_SCENE_LOG set, read once (RV6-F2: no env lookup per field).
+fn scene_log() -> bool {
+	static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var_os("RAC_SCENE_LOG").is_some())
 }

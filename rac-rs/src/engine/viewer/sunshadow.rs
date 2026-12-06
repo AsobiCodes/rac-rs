@@ -30,6 +30,7 @@ use super::*;
 mod diag;
 mod props;
 mod propcut;
+mod small;
 pub(super) mod bounds;
 mod view;
 mod grow;
@@ -319,6 +320,14 @@ pub(super) struct SunFrame {
 	pub q: Quality,
 	/// RAC_SUN_FRUSTUM: the view pyramid casters are tested against (view.rs); None = off.
 	pub view: Option<view::View>,
+	/// None: everything casts. Some: `Looks::sun_mobys_only`, only these prop slots (retail's shadow casters this field,
+	/// shadowvol.rs `ShadowPipes::casters`) and the marker cast; no terrain, ties, shrubs, world batch, clipped props or debris.
+	pub casters: Option<props::SlotSet>, // [PC] b106 FPS1 (RV1-F1): a bit set (props.rs `SlotSet`), built once per frame
+	/// [PC] b103 W: with `casters`, the ties and mobys up to these radii cast too (`Looks::sun_small_casters`).
+	pub small: Option<crate::looks::SmallCasters>,
+	/// [PC] b103 W6: with `small`, a tie whose box bottom lies above this height casts nothing (small.rs `tie_over`): the eased
+	/// camera height + `SmallCasters::roof`. None: no such rule.
+	pub roof_z: Option<f32>,
 }
 
 /// Writes this frame's shadow uniforms (`Uniforms::sun_*`): cascade matrices, (dir, strength), per cascade the receiver depth
@@ -360,13 +369,19 @@ pub(super) fn strength(dir: [f32; 3], luma: f32) -> f32 {
 /// A light travelling along `d` raised to at least `MIN_RISE` above the horizon, compass heading kept (a light from below the
 /// horizon, or straight down, is left as it is).
 pub(super) fn raise(d: [f32; 3]) -> [f32; 3] {
+	raise_to(d, MIN_RISE)
+}
+
+/// [PC] b103 W2: `raise` to at least `min` (sine of the elevation; never under `MIN_RISE`, never over 0.999): `Looks::sun_min_rise`.
+pub(super) fn raise_to(d: [f32; 3], min: f32) -> [f32; 3] {
+	let min = if min.is_finite() { min.clamp(MIN_RISE, 0.999) } else { MIN_RISE };
 	let down = -d[2];
 	let h = (d[0] * d[0] + d[1] * d[1]).sqrt();
-	if down <= 0.0 || down >= MIN_RISE || h < 1e-6 {
+	if down <= 0.0 || down >= min || h < 1e-6 {
 		return d;
 	}
-	let k = (1.0 - MIN_RISE * MIN_RISE).sqrt() / h;
-	[d[0] * k, d[1] * k, -MIN_RISE]
+	let k = (1.0 - min * min).sqrt() / h;
+	[d[0] * k, d[1] * k, -min]
 }
 
 /// Turns unit vector `a` towards unit vector `b` by the fraction `k` of the angle between them (along the great circle; through
@@ -485,6 +500,10 @@ pub struct SunShadow {
 	/// was last eased.
 	dir: Option<([f32; 3], f32)>,
 	scene_id: usize,
+	/// [PC] b103 W2: the light's lowest elevation (sine) of the last `frame` (`Looks::sun_min_rise`), for `settled_cascades`.
+	rise: f32,
+	/// [PC] b103 W6: the eased camera height of the overhead rule (small.rs `ease_ref`) and the scene it belongs to.
+	roof_ref: Option<(f32, usize)>,
 	last: Option<std::time::Instant>,
 	/// [PC] Group 0 binding 3 of the mirrors, previews and bed: the fog's no-Z texel buffer of size 0 (volfog/soft.rs `off_buffer`).
 	soft_off: wgpu::Buffer,
@@ -596,7 +615,7 @@ impl SunShadow {
 		let pipeline_props_cut = skin_layout.zip(array_layout).map(|(sl, al)| propcut::pipeline(device, &ulayout, sl, al));
 		let omni = omni::Omni::new(device, &ulayout, atlas);
 		let arr_fill = array_layout.map(|al| array_fill(device, al));
-		SunShadow { omni, tex, layers, array, cmp, ubuf, ubind, pipeline, pipeline_props, pipeline_shrub, pipeline_tfrag, pipeline_tie, pipeline_plain, pipeline_plain_grow, pipeline_moby_tcut, pipeline_props_cut, arr_fill, scratch: Scratch::default(), indirect: None, cap: 0, dir: None, scene_id: 0, last: None, soft_off: super::volfog::soft::off_buffer(device) }
+		SunShadow { omni, tex, layers, array, cmp, ubuf, ubind, pipeline, pipeline_props, pipeline_shrub, pipeline_tfrag, pipeline_tie, pipeline_plain, pipeline_plain_grow, pipeline_moby_tcut, pipeline_props_cut, arr_fill, scratch: Scratch::default(), indirect: None, cap: 0, dir: None, scene_id: 0, rise: MIN_RISE, roof_ref: None, last: None, soft_off: super::volfog::soft::off_buffer(device) }
 	}
 
 	/// The level's group-0 entries: `ubuf` at binding 0, the cascades and their compare sampler at 1 and 2, at 3 the fog's no-Z
@@ -627,7 +646,9 @@ impl SunShadow {
 
 	/// This frame's light and cascades, or None when nothing casts (no lit key light). `rows` are the level's light rows;
 	/// `scene_id` tells a new level (the light snaps instead of easing).
-	pub(super) fn frame(&mut self, cam: &Camera, aspect: f32, rows: &[[[f32; 4]; 4]; 16], scene_id: usize, q: Quality) -> Option<SunFrame> {
+	/// `casters`: `SunFrame::casters` and `SunFrame::small`. `rise`: `Looks::sun_min_rise` of the level (0 = `MIN_RISE`).
+	pub(super) fn frame(&mut self, cam: &Camera, aspect: f32, rows: &[[[f32; 4]; 4]; 16], scene_id: usize, q: Quality, casters: Option<(&[usize], Option<crate::looks::SmallCasters>)>, rise: f32) -> Option<SunFrame> {
+		self.rise = rise;
 		let now = std::time::Instant::now();
 		let dt = self.last.map_or(0.0, |t| crate::viewer::test_clock::dt(crate::viewer::test_clock::Site::Sun, || now.duration_since(t).as_secs_f32())).min(0.1);
 		self.last = Some(now);
@@ -650,14 +671,18 @@ impl SunShadow {
 			None => (target, want),
 		};
 		self.dir = Some((key, st));
+		// [PC] b103 W6: the overhead rule's height, eased from the camera's (a new level snaps).
+		let roof = casters.as_ref().and_then(|c| c.1).map(|s| s.roof).filter(|r| r.is_finite());
+		self.roof_ref = roof.and_then(|_| small::ease_ref(self.roof_ref.filter(|r| r.1 == scene_id).map(|r| r.0), cam.pos[2], small::REF_RATE * dt)).map(|z| (z, scene_id));
+		let roof_z = roof.zip(self.roof_ref).map(|(r, z)| z.0 + r);
 		self.scene_id = scene_id;
-		let dir = raise(key);
+		let dir = raise_to(key, rise);
 		// While a big turn is under way the shadows soften (half strength at a right angle).
 		let s = st * (0.5 + 0.5 * dot3(key, target).clamp(0.0, 1.0));
 		if s <= 0.0 {
 			return None;
 		}
-		let f = SunFrame { dir, strength: s, cascades: fit_all(cam, aspect, dir, q), q, view: super::gfxq::sun_frustum().then(|| view::View::new(cam, aspect, dir)).flatten() };
+		let f = SunFrame { dir, strength: s, cascades: fit_all(cam, aspect, dir, q), q, view: super::gfxq::sun_frustum().then(|| view::View::new(cam, aspect, dir)).flatten(), small: casters.as_ref().and_then(|c| c.1), roof_z, casters: casters.map(|c| props::SlotSet::of(c.0)) };
 		diag::begin(cam, aspect, &f); // [PC] lane nsun: RAC_SUN_LOG (sunshadow/diag.rs)
 		Some(f)
 	}
@@ -668,7 +693,7 @@ impl SunShadow {
 	pub fn settled_cascades(&self, cam: &Camera, aspect: f32, rows: &[[[f32; 4]; 4]; 16], scene_id: usize, q: Quality) -> Option<[Cascade; CASCADES]> {
 		let (target, _) = key_light(rows, 0, 0, 0.0)?;
 		let (key, _) = self.dir.filter(|_| self.scene_id == scene_id)?;
-		(key == target).then(|| fit_all(cam, aspect, raise(key), q))
+		(key == target).then(|| fit_all(cam, aspect, raise_to(key, self.rise), q))
 	}
 
 	/// Whether terrain and ties cast by texel alpha (their texture slot in the first instance) this frame.
@@ -735,45 +760,54 @@ impl SunShadow {
 		// either; while the cell mask falls back to all on (`passes`), the main pass draws it and it casts (RAC_SUN_UNSEEN=1: always).
 		let unseen = super::gfxq::sun_unseen();
 		let hidden = |occ: (u8, u8)| !unseen && !scene.occ.passes(occ) && !scene.occ.ever_visible(occ);
+		let casters = f.and_then(|f| f.casters.as_ref()); // [R&C2] Looks::sun_mobys_only: the world casts unless the pack says only the mobys do (rac2/looks.rs)
+		let small = f.and_then(|f| f.casters.as_ref().and(f.small)); // [PC] b103 W: with `casters`, the ties / mobys up to these radii too
+		let roof_z = f.and_then(|f| f.small.and(f.roof_z)).filter(|_| casters.is_some()); // [PC] b103 W6: overhead ties cast nothing (small.rs `tie_over`)
 		for (k, c) in cs.iter().enumerate() {
-			// tfrag_ranges[i]: 0 far, 1 mid, 2 near. A fragment casts with the LOD `Gpu::cull_tfrags` drew it with this frame (its
-			// receiving surface: a coarser mesh lying above the drawn one shadowed it in dots and jagged bands that came and went as
-			// the camera moved); an undrawn one (off screen) with the near mesh.
-			let tlod = |i: usize| match scene.tfrag_lod.get(i).copied() {
-				Some(l) if l < 3 => l as usize,
-				_ => 2,
-			};
-			if let Some(f) = f {
-				diag::near_ray(scene, f, k, c);
-			}
 			let pr = pre.map(|p| &p[k / omni::FACES]);
-			let tf = omni::ix(scene.tfrag_set.len(), pr.map(|r| &r.tf[..])).map(|i| (i, &scene.tfrag_set[i])).filter(|(_, t)| c.touches(t.cull.centre, t.cull.radius) && !seen_out(t.cull.centre, t.cull.radius) && !hidden(t.cull.occ)).flat_map(|(i, _)| {
-				let lod = tlod(i);
-				scene.tfrag_draws[scene.tfrag_ranges[i][lod].start as usize..scene.tfrag_ranges[i][lod].end as usize].iter()
-			});
-			split(&mut { tf }, TFRAG_OPAQUE, cut, cut_l, plain_l);
-			push(args, runs, k, Src::Tfrags, cut_l);
-			push(args, runs, k, Src::TfragsPlain, plain_l);
-			// Ties likewise: the LOD `Gpu::cull_ties` drew, LOD 0 when undrawn.
-			let ilod = |i: usize| match scene.tie_lod.get(i).copied() {
-				Some(l) if l < 3 => l as usize,
-				_ => 0,
-			};
-			let tie_in = |i: usize, t: &crate::ties::TieCull| c.touches(t.centre, t.radius) && !seen_out(t.centre, t.radius) && !hidden(t.occ) && !box_out(c, scene.sun_bb.ties.get(i).and_then(|b| b[ilod(i)].as_ref()));
-			let ties = omni::ix(scene.tie_cull.len(), pr.map(|r| &r.tie[..])).map(|i| (i, &scene.tie_cull[i])).filter(|(i, t)| tie_in(*i, t)).flat_map(|(i, _)| {
-				let lod = ilod(i);
-				scene.tie_draws[scene.tie_ranges[i][lod].start as usize..scene.tie_ranges[i][lod].end as usize].iter()
-			});
-			split(&mut { ties }, TIE_OPAQUE, cut, cut_l, plain_l);
-			push(args, runs, k, Src::Ties, cut_l);
-			push(args, runs, k, Src::TiesPlain, plain_l);
-			whole(cut_l, &scene.world.draws, &|_| true);
-			push(args, runs, k, Src::World, cut_l);
-			if self.pipeline_shrub.is_some() && scene.sun_tex().is_some() && grow::shrubs_cast(k) {
-				let sh = omni::ix(scene.shrub_cull.len(), pr.map(|r| &r.shrub[..])).map(|i| (i, &scene.shrub_cull[i])).filter(|(i, s)| c.touches(s.centre, s.radius) && !seen_out(s.centre, s.radius) && !box_out(c, scene.sun_bb.shrubs.get(*i).and_then(|b| b.as_ref()))).flat_map(|(i, _)| scene.shrubs.draws[scene.shrub_ranges[i].0.clone()].iter());
-				split(&mut { sh }, SHRUB_OPAQUE, true, cut_l, plain_l);
-				push(args, runs, k, Src::Shrubs, cut_l);
-				push(args, runs, k, Src::ShrubsPlain, plain_l);
+			if casters.is_none() {
+				// tfrag_ranges[i]: 0 far, 1 mid, 2 near. A fragment casts with the LOD `Gpu::cull_tfrags` drew it with this frame (its
+				// receiving surface: a coarser mesh lying above the drawn one shadowed it in dots and jagged bands that came and went as
+				// the camera moved); an undrawn one (off screen) with the near mesh.
+				let tlod = |i: usize| match scene.tfrag_lod.get(i).copied() {
+					Some(l) if l < 3 => l as usize,
+					_ => 2,
+				};
+				if let Some(f) = f {
+					diag::near_ray(scene, f, k, c);
+				}
+				let tf = omni::ix(scene.tfrag_set.len(), pr.map(|r| &r.tf[..])).map(|i| (i, &scene.tfrag_set[i])).filter(|(_, t)| c.touches(t.cull.centre, t.cull.radius) && !seen_out(t.cull.centre, t.cull.radius) && !hidden(t.cull.occ)).flat_map(|(i, _)| {
+					let lod = tlod(i);
+					scene.tfrag_draws[scene.tfrag_ranges[i][lod].start as usize..scene.tfrag_ranges[i][lod].end as usize].iter()
+				});
+				split(&mut { tf }, TFRAG_OPAQUE, cut, cut_l, plain_l);
+				push(args, runs, k, Src::Tfrags, cut_l);
+				push(args, runs, k, Src::TfragsPlain, plain_l);
+			}
+			if casters.is_none() || small.is_some() {
+				// Ties likewise: the LOD `Gpu::cull_ties` drew, LOD 0 when undrawn.
+				let ilod = |i: usize| match scene.tie_lod.get(i).copied() {
+					Some(l) if l < 3 => l as usize,
+					_ => 0,
+				};
+				let tie_in = |i: usize, t: &crate::ties::TieCull| small::tie_casts(casters.is_none(), small, t.radius) && scene.tie_hid.get(i) != Some(&true) /* [PC] b77 K: hidden by the game */ && c.touches(t.centre, t.radius) && !seen_out(t.centre, t.radius) && !hidden(t.occ) && !box_out(c, scene.sun_bb.ties.get(i).and_then(|b| b[ilod(i)].as_ref())) && !small::tie_over(scene.sun_bb.ties.get(i).and_then(|b| b[ilod(i)]).map_or(t.centre[2] - t.radius, |b| b.lo[2]), roof_z);
+				let ties = omni::ix(scene.tie_cull.len(), pr.map(|r| &r.tie[..])).map(|i| (i, &scene.tie_cull[i])).filter(|(i, t)| tie_in(*i, t)).flat_map(|(i, _)| {
+					let lod = ilod(i);
+					scene.tie_draws[scene.tie_ranges[i][lod].start as usize..scene.tie_ranges[i][lod].end as usize].iter()
+				});
+				split(&mut { ties }, TIE_OPAQUE, cut, cut_l, plain_l);
+				push(args, runs, k, Src::Ties, cut_l);
+				push(args, runs, k, Src::TiesPlain, plain_l);
+			}
+			if casters.is_none() {
+				whole(cut_l, &scene.world.draws, &|_| true);
+				push(args, runs, k, Src::World, cut_l);
+				if self.pipeline_shrub.is_some() && scene.sun_tex().is_some() && grow::shrubs_cast(k) {
+					let sh = omni::ix(scene.shrub_cull.len(), pr.map(|r| &r.shrub[..])).map(|i| (i, &scene.shrub_cull[i])).filter(|(i, s)| c.touches(s.centre, s.radius) && !seen_out(s.centre, s.radius) && !box_out(c, scene.sun_bb.shrubs.get(*i).and_then(|b| b.as_ref()))).flat_map(|(i, _)| scene.shrubs.draws[scene.shrub_ranges[i].0.clone()].iter());
+					split(&mut { sh }, SHRUB_OPAQUE, true, cut_l, plain_l);
+					push(args, runs, k, Src::Shrubs, cut_l);
+					push(args, runs, k, Src::ShrubsPlain, plain_l);
+				}
 			}
 			if scene.props_shown && !super::gfxq::sun_nodyn() {
 				// See-through shells (blast domes, glows) cast nothing (`clear_tex`).
@@ -782,11 +816,11 @@ impl SunShadow {
 				// [PC] lane nsun: a draw whose texture goes below the cut casts by texel alpha, an additive slot not at all (propcut.rs;
 				// the additive rule needs no texture, so it holds without the texture array too). Clipped props and debris take the
 				// terrain cut (`fs_sh_tfrag`, texel alpha alone), hence the terrain's threshold.
-				props::draws(scene, (!nocull).then_some(c), view, super::gfxq::sun_propcut(), &solid, pr.map(|r| &r.slots[..]), props_runs, props_out);
+				props::draws(scene, (!nocull).then_some(c), view, super::gfxq::sun_propcut(), casters, small.map(|s| s.moby), &solid, pr.map(|r| &r.slots[..]), props_runs, props_out);
 				propcut::split(&scene.props.draws, &scene.sun_alpha, props_out, mcut, plain_ok, cut_l, plain_l);
 				push(args, runs, k, Src::PropsCut, cut_l);
 				push(args, runs, k, Src::Props, plain_l);
-				for (b, psrc, csrc) in [(Some(&scene.clip_batch), Src::Clip, Src::ClipCut), (scene.debris.as_ref(), Src::Debris, Src::DebrisCut)] {
+				for (b, psrc, csrc) in [(Some(&scene.clip_batch), Src::Clip, Src::ClipCut), (scene.debris.as_ref(), Src::Debris, Src::DebrisCut)].into_iter().filter(|_| casters.is_none()) {
 					let Some(b) = b else { continue };
 					split(&mut b.draws.iter().filter(|d| solid(d)), TFRAG_OPAQUE, mcut, cut_l, plain_l);
 					push(args, runs, k, csrc, cut_l);
@@ -821,8 +855,10 @@ impl SunShadow {
 			self.cap = args.len().next_power_of_two().max(4096);
 			self.indirect = Some(device.create_buffer(&wgpu::BufferDescriptor { label: Some("sun shadow draws"), size: (self.cap * 20) as u64, usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
 		}
-		let Some(ind) = &self.indirect else { return };
-		if !args.is_empty() {
+		// No caster yet (no indirect buffer): the passes still run, so every cascade is cleared to the far plane (a map never
+		// cleared reads depth 0 = everything in shadow: R&C2's vendor and space shots with no caster on the list, wave 2B).
+		let ind = self.indirect.as_ref();
+		if let (Some(ind), false) = (ind, args.is_empty()) {
 			queue.write_buffer(ind, 0, bytemuck::cast_slice(args));
 		}
 		for k in 0..f.q.cascades {
@@ -840,7 +876,9 @@ impl SunShadow {
 			}
 			pass.set_bind_group(G_SU, &self.ubind[k], &[]);
 			crate::viewer::passtime::lap(&mut pass, "start"); // [probe] RAC_GPU_PASSES laps: one row per caster batch of each cascade
-			self.draw_runs(&mut pass, &mut Bound::default(), scene, skin, ind, runs, k, (cut, mcut));
+			if let Some(ind) = ind {
+				self.draw_runs(&mut pass, &mut Bound::default(), scene, skin, ind, runs, k, (cut, mcut));
+			}
 		}
 		let _ = &self.tex;
 	}
@@ -1052,6 +1090,12 @@ mod tests {
 		assert!((r[1] / r[0] - low[1] / low[0]).abs() < 1e-4, "heading kept");
 		assert_eq!(raise([0.0, 0.6, -0.8]), [0.0, 0.6, -0.8]);
 		assert_eq!(raise([0.0, 0.9, 0.1]), [0.0, 0.9, 0.1], "below the horizon: left for `strength`");
+		// [b103 W2] A pack's floor above 35 degrees raises further, heading kept; 0 / NaN keep MIN_RISE, a high light stays.
+		let r60 = raise_to(low, 0.866);
+		assert!((r60[2] + 0.866).abs() < 1e-6 && (dot3(r60, r60) - 1.0).abs() < 1e-5 && (r60[1] / r60[0] - low[1] / low[0]).abs() < 1e-4);
+		assert_eq!(raise_to(low, 0.0), r);
+		assert_eq!(raise_to(low, f32::NAN), r);
+		assert_eq!(raise_to([0.0, 0.3, -0.9539392], 0.866), [0.0, 0.3, -0.9539392]);
 		// The hangar's light (+x) from the outdoor one: each step is a small turn, the end is the target, never a jump.
 		let inside = norm3([0.8838404, 0.35856837, -0.30042458]);
 		let mut d = low;
@@ -1066,5 +1110,38 @@ mod tests {
 		// Opposite directions turn through straight down.
 		let m = turn([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], 0.5);
 		assert!(m[2] < -0.9, "{m:?}");
+	}
+
+	/// [b103 W4] The receiver face test: only `sun_baked` takes it (world faces), only at u.sun_texel.w = 2 (prepare.rs with
+	/// `Looks::sun_face_test`; R&C1 writes 0 / 1), its derivatives come before any branch, and the grass keeps the flat term.
+	#[test]
+	fn the_face_test_is_flagged_and_grass_keeps_its_shadow() {
+		let w = include_str!("sunrecv.wgsl");
+		let face = &w[w.find("fn sun_face(").unwrap()..];
+		let face = &face[..face.find("
+}").unwrap()];
+		assert!(!face.contains("dpdx") && !face.contains("dpdy"), "[b103 K] A-m4: no derivative inside: the entry passes the normal");
+		assert!(face.contains("u.sun_texel.w < 1.5") && face.contains("return 1.0"), "off unless the flag is 2");
+		let baked = &w[w.find("fn sun_baked(").unwrap()..];
+		assert!(baked.find("let face = sun_face(p, gn);").unwrap() < baked.find("if (").unwrap());
+		// [b103 K] A-m4: every fragment entry that reaches `sun_baked` takes the derivatives as its first statement.
+		let s = crate::viewer::SHADER;
+		for e in ["fs", "fs_tfrag", "fs_tfrag_lt96", "fs_tie", "fs_tie_lt64", "fs_shrub_ge12", "fs_shrub_lt12", "fs_shrub_ge96", "fs_shrub_lt96", "fs_shrub_all"] {
+			let h = format!("@fragment fn {e}(i: VOut) -> @location(0) vec4<f32> {{
+	let gn = cross(dpdx(i.w), dpdy(i.w));");
+			assert!(s.contains(&h), "{e}: the normal first");
+		}
+		let m = &s[s.find("fn moby_shade(").unwrap()..];
+		assert!(m.find("let gn = cross(dpdx(i.w), dpdy(i.w));").unwrap() < m.find("if (").unwrap(), "moby tail: the normal before the branch");
+		assert!(s.matches("sun_baked(").count() == s.matches("sun_baked(min(").count() + 2, "every call passes the shade + normal (and one definition, one call in sun_baked_a)");
+		// [b103 W6] the tfrag / tie texels pass their alpha (glass takes less shadow only under the flag 2).
+		assert_eq!(s.matches("sun_baked_a(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn, world_alpha(c))").count(), 2, "tfrag_rgb + tie_rgb");
+		let ba = &w[w.find("fn sun_baked_a(").unwrap()..];
+		assert!(ba.contains("select(1.0, smoothstep(0.75, 1.0, a), u.sun_texel.w >= 1.5)") && ba.contains("mix(shade, sun_baked(shade, p, gn), k)"), "flag 0 / 1: sun_baked exactly");
+		let veg = include_str!("vegfx/shader.rs");
+		assert!(!veg.contains("sun_baked(") && veg.matches("sun_baked_flat(").count() == 2, "grass cards: no face test");
+		assert!((crate::looks::NONE.sun_face_test)(1) == false, "the engine default (R&C1): off");
+		let prep = include_str!("gpu/draw/prepare.rs");
+		assert!(prep.contains("sun_face_test)(self.level) { 2.0 } else { 1.0 }"));
 	}
 }

@@ -47,7 +47,7 @@ impl App {
 				}
 			}
 			if let Some(f) = &mut self.flow {
-				f.help_text = self.settings.help_text && std::env::var_os("RAC_NO_HELP").is_none(); // RAC_NO_HELP: no HelpDesk box (shots)
+				f.help_text = self.settings.help_text && { static NO: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); !*NO.get_or_init(|| std::env::var_os("RAC_NO_HELP").is_some()) }; // RAC_NO_HELP: no HelpDesk box (shots)
 				for id in f.requested.drain(..) {
 					self.help_log.add(id);
 				}
@@ -298,7 +298,8 @@ impl App {
 			}
 			self.rig_hero = p.pos;
 			// RAC_CAM="dx dy dz yaw pitch": a debug camera offset from the hero (for --shot checks).
-			if let Some(v) = std::env::var("RAC_CAM").ok().map(|v| v.split_whitespace().filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 5) {
+			static CAM: std::sync::OnceLock<Option<Vec<f32>>> = std::sync::OnceLock::new(); // read once (RV6-F2)
+			if let Some(v) = CAM.get_or_init(|| std::env::var("RAC_CAM").ok().map(|v| v.split_whitespace().filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 5)) {
 				self.cam.pos = [p.pos[0] + v[0], p.pos[1] + v[1], p.pos[2] + v[2]];
 				self.cam.yaw = v[3];
 				self.cam.pitch = v[4];
@@ -324,9 +325,10 @@ impl App {
 			}
 			// [PC] lane scratch_veg debug: RAC_VEG_CAM="x y z yaw pitch [yaw/s]" an absolute world camera (vegetation checks; an optional
 			// turn rate); a leading "~" makes x y z an offset from the game's camera.
-			let veg = std::env::var("RAC_VEG_CAM").ok().map(|v| (v.starts_with('~'), v.trim_start_matches('~').split_whitespace().filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()));
-			if let Some((rel, v)) = veg.filter(|v| v.1.len() == 5 || v.1.len() == 6) {
-				let o = if rel { self.cam.pos } else { [0.0; 3] };
+			static VEG: std::sync::OnceLock<Option<(bool, Vec<f32>)>> = std::sync::OnceLock::new(); // read once (RV6-F2)
+			let veg = VEG.get_or_init(|| std::env::var("RAC_VEG_CAM").ok().map(|v| (v.starts_with('~'), v.trim_start_matches('~').split_whitespace().filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>())));
+			if let Some((rel, v)) = veg.as_ref().filter(|v| v.1.len() == 5 || v.1.len() == 6) {
+				let o = if *rel { self.cam.pos } else { [0.0; 3] };
 				(self.cam.pos, self.cam.yaw, self.cam.pitch, self.cam.up) = ([o[0] + v[0], o[1] + v[1], o[2] + v[2]], v[3] + v.get(5).map_or(0.0, |r| r * self.clock), v[4], [0.0, 0.0, 1.0]);
 			}
 			// Camera shake (retail and modern alike): the offset is added to the final render position only.

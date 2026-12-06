@@ -371,8 +371,7 @@ impl Gpu {
 	/// [PC] Right after the window's device is made (gpu/setup.rs `Gpu::new`, review R28 m2): whether FSR and DLSS can run here is
 	/// known before any menu opens, so the Upscaler row offers only those from its first frame and a press can never pick one that
 	/// is withdrawn a frame later. FidelityFX: its runtime, probed once per run (ffx.rs, the probe a plan or the menu asks for
-	/// anyway); DLSS: what the device got (`label_now`, no NGX call). Only for a game with a modern menu (`Pack::ui`; R&C2 has none
-	/// and loads no FidelityFX DLL).
+	/// anyway); DLSS: what the device got (`label_now`, no NGX call). Only for a game with a modern menu (`Pack::ui`).
 	pub(in crate::viewer) fn upscale_probe(&self) {
 		if crate::pack::get().ui.is_some() {
 			self.ffx_probe();

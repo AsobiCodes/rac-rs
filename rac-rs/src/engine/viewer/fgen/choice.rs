@@ -11,7 +11,7 @@
 //! the ones the card cannot run (RTX 40: 2x; RTX 50: 2x..4x) with `set_runs`.
 
 use crate::pcopts::PcOptions;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Options file key of the Frame Generation row.
 pub const KEY: &str = "framegen";
@@ -44,6 +44,48 @@ static CARD_MAX: AtomicU8 = AtomicU8::new(3);
 /// [S3] The card memory: `<adapter name>\t<max generated frames>\t<driver version>` (`format_card`); another card or another
 /// driver (`card_seen`) forgets it, so a refusal a driver update may lift is asked again.
 const CARD_FILE: &str = "framegen_card.txt";
+/// [b57 G, rac-rs2#5] A pack switched on the name-based first guess (`guess_card_from_name`): R&C2 does, R&C1 keeps probing only.
+static NAME_GUESS: AtomicBool = AtomicBool::new(false);
+
+/// [b57 G, rac-rs2#5] "Can't mix DLSS upscaling with FSR framegen" on an RTX 3060: until Streamline had probed the card (only a start with
+/// a DLSS frame generation chosen does) every DLSS value counted as offered, and with Upscaler DLSS the row then offers DLSS 2x..4x only
+/// (follow.rs rule A), no FSR 2x. With this on, a card whose name says it has no DLSS frame generation (GTX, RTX 20 / 30) starts with
+/// max 0 when nothing is remembered; the probe still has the last word (`remember_card`). Call before `init`. Off = as before.
+pub fn guess_card_from_name(on: bool) {
+	NAME_GUESS.store(on, Ordering::Relaxed);
+}
+
+/// Whether adapter `name` is a GeForce known to lack DLSS frame generation (pure): GTX, or RTX 20xx / 30xx (also Ti / Super / laptop
+/// names: the four digits after "RTX " decide). Ampere workstation names (RTX A2000..A6000) lack it too; RTX 40 / 50, RTX PRO / Ada workstation names and anything unknown: false.
+#[cfg_attr(test, inline(never))] // [b59] test build only: inlined into the tests' constant names, the optimiser ran away in memory (48 GB)
+pub(crate) fn name_lacks_dlss_g(name: &str) -> bool {
+	let n = name.to_ascii_uppercase();
+	if n.contains("GTX") {
+		return true;
+	}
+	// Ada workstation cards ("RTX 2000 Ada", "RTX 3000 Ada") have four digits too but are Ada Lovelace: they have DLSS frame generation.
+	if n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "ADA") {
+		return false;
+	}
+	let Some(i) = n.find("RTX ") else { return false };
+	// [b59 S] Ampere workstation cards ("RTX A2000" .. "RTX A6000", also "A4000 Laptop GPU"): Ampere has no DLSS frame generation.
+	let a = n[i + 4..].as_bytes();
+	if a.len() >= 5 && a[0] == b'A' && a[1..5].iter().all(u8::is_ascii_digit) {
+		return true;
+	}
+	let d: Vec<u8> = n[i + 4..].bytes().take(4).collect();
+	d.len() == 4 && d.iter().all(u8::is_ascii_digit) && matches!(d[0], b'2' | b'3')
+}
+
+/// The most generated frames to assume for adapter `name` when nothing is remembered: 0 (guessed no card) or 3 (all, as before).
+fn guessed_max(name: &str) -> u8 {
+	guessed_max_with(NAME_GUESS.load(Ordering::Relaxed), name)
+}
+
+/// Pure part of `guessed_max`: `on` is the pack's switch.
+fn guessed_max_with(on: bool, name: &str) -> u8 {
+	if on && name_lacks_dlss_g(name) { 0 } else { 3 }
+}
 
 /// [S3] The remembered card: what Streamline found it runs, with the driver it found it on.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,10 +140,14 @@ pub fn init(opts: &PcOptions) {
 	set_runs(FSR_VALUE, fsr_dlls_there() && REFUSED.load(Ordering::Relaxed) & 1 << FSR_VALUE == 0);
 	// Only a memory of the card the game will use, on its driver of today (`card_seen` checks it again at the window's device).
 	#[cfg(windows)]
-	if let (Some(m), Some(c)) = (read_card(), super::sl_card::preferred()) {
-		if m.is(&c.name, &c.driver) {
-			CARD_MAX.store(m.max, Ordering::Relaxed);
+	match (read_card(), super::sl_card::preferred()) {
+		(Some(m), Some(c)) => {
+			if m.is(&c.name, &c.driver) {
+				CARD_MAX.store(m.max, Ordering::Relaxed);
+			}
 		}
+		(None, Some(c)) => CARD_MAX.store(guessed_max(&c.name), Ordering::Relaxed), // [b57 G]
+		_ => {}
 	}
 	offer_dlss();
 	if v != 0 {
@@ -209,7 +255,13 @@ pub(crate) fn card_memory() -> Option<CardMemory> {
 /// Streamline call): a memory of another card or another driver is forgotten (its DLSS values offered again: a driver update may
 /// have lifted a refusal); a memory of this card and driver applies.
 pub fn card_seen(name: &str, driver: &str) {
-	let Some(m) = read_card() else { return };
+	let Some(m) = read_card() else {
+		// [b57 G] Nothing remembered: the name's guess (a no-op while no pack asked for it).
+		if guessed_max(name) == 0 && CARD_MAX.swap(0, Ordering::Relaxed) != 0 {
+			offer_dlss();
+		}
+		return;
+	};
 	if m.is(name, driver) {
 		if CARD_MAX.swap(m.max, Ordering::Relaxed) != m.max {
 			offer_dlss();
@@ -218,7 +270,7 @@ pub fn card_seen(name: &str, driver: &str) {
 	}
 	let _ = std::fs::remove_file(crate::pcopts::player_dir().join(CARD_FILE));
 	eprintln!("fgen: another graphics card or driver than the remembered one ({} {}): DLSS frame generation offered again", m.name, m.driver);
-	CARD_MAX.store(3, Ordering::Relaxed);
+	CARD_MAX.store(guessed_max(name), Ordering::Relaxed);
 	offer_dlss();
 }
 
@@ -340,5 +392,34 @@ pub(crate) fn reset_for_test() {
 	crate::ui::live::offer(KEY, FSR_VALUE, true);
 	for v in DLSS_VALUES {
 		crate::ui::live::offer(KEY, v, true);
+	}
+}
+
+#[cfg(test)]
+mod name_tests {
+	use super::*;
+
+	#[test]
+	fn cards_without_dlss_frame_generation_are_told_by_their_name() {
+		for n in ["NVIDIA GeForce RTX 3060", "NVIDIA GeForce RTX 3050 Ti Laptop GPU", "NVIDIA GeForce RTX 2070 SUPER", "NVIDIA GeForce GTX 1660", "NVIDIA GeForce RTX 3090 Ti", "NVIDIA RTX A2000", "NVIDIA RTX A4000", "NVIDIA RTX A6000", "NVIDIA RTX A5000 Laptop GPU"] {
+			assert!(name_lacks_dlss_g(n), "{n}");
+		}
+		for n in ["NVIDIA GeForce RTX 4060", "NVIDIA GeForce RTX 5070 Ti", "NVIDIA RTX 6000 Ada Generation", "NVIDIA RTX 2000 Ada Generation", "NVIDIA RTX 3000 Ada Generation Laptop GPU", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX 5000 Ada Generation", "NVIDIA RTX PRO 4000 Blackwell", "AMD Radeon RX 6800", "Intel(R) Arc(TM) A770", ""] {
+			assert!(!name_lacks_dlss_g(n), "{n}");
+		}
+	}
+
+	#[test]
+	fn the_guess_is_off_unless_a_pack_asks() {
+		assert_eq!(guessed_max_with(false, "NVIDIA GeForce RTX 3060"), 3);
+		assert_eq!((guessed_max_with(true, "NVIDIA GeForce RTX 3060"), guessed_max_with(true, "NVIDIA GeForce RTX 4070")), (0, 3));
+	}
+
+	#[test]
+	fn a_card_without_dlss_g_gets_fsr_frame_generation_with_the_dlss_upscaler() {
+		use super::super::follow::{offered_with, shown_with};
+		let cap = |v: i32| v == FSR_VALUE; // max 0: only the FSR value runs here
+		assert!(offered_with(FSR_VALUE, crate::viewer::upscale_choice::DLSS_VALUE, &cap));
+		assert_eq!(shown_with(FSR_VALUE as u8, crate::viewer::upscale_choice::DLSS_VALUE, &cap), FSR_VALUE as u8);
 	}
 }

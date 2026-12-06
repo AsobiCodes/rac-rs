@@ -85,7 +85,7 @@ fn pause_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: us
 	let gate = pause::Gate {
 		modern: true,
 		ui_open: ui::is_open(),
-		list_open: pause::list_open(), // [PC] the dev planet list owns the input and draws under the page (pause.rs `Gate`)
+		list_open: pause::list_open() || crate::omni_pc::screen_held(), // [b83 PA] also while a mod screen holds the cursor (the page steps aside); [PC] the dev planet list owns the input and draws under the page (pause.rs `Gate`)
 		refused: ui_gpu::refused(),
 		front: r.front_ram().is_some(),
 		paused: r.paused(),

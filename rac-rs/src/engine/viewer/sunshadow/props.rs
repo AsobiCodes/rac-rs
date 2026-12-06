@@ -11,6 +11,24 @@ use super::super::gpuskin::{slot_sphere, PropInst, KIND_ACTOR, KIND_CAST, KIND_P
 use super::view::View;
 use super::{Cascade, Draw, Scene};
 
+/// [PC] b106 FPS1 (RV1-F1): the slots of `SunFrame::casters` as a bit set, built once per frame, so `draws` asks each slot in
+/// one step instead of scanning the list per slot, per cascade and per light face. The same answers as `slice.contains`.
+pub(in super::super) struct SlotSet(Vec<u64>);
+
+impl SlotSet {
+	pub(in super::super) fn of(slots: &[usize]) -> Self {
+		let mut w = vec![0u64; slots.iter().max().map_or(0, |&m| m / 64 + 1)];
+		for &s in slots {
+			w[s / 64] |= 1 << (s % 64);
+		}
+		Self(w)
+	}
+
+	pub(in super::super) fn has(&self, s: usize) -> bool {
+		self.0.get(s / 64).is_some_and(|w| w >> (s % 64) & 1 != 0)
+	}
+}
+
 /// A drawn slot is never smaller than its sphere: the slack covers the rounding of the posing on the GPU (as `sphere_skips`).
 const SLACK: f32 = 0.01;
 
@@ -19,21 +37,30 @@ const SLACK: f32 = 0.01;
 /// kept between frames by the caller). `c` None (RAC_SUN_NOCULL): no sphere test. `solid`: the draws that cast at all (see-through
 /// shells do not). `no_add` (lane nsun): an additive slot (`moby_add.rs`: beams, glows, Fire flames; light, not matter) casts
 /// nothing, shown or not (`TailOrder::light_only`: a cast-only one behind the camera too). A slot the records do not cover is taken; without a per-slot radius no sphere test is made.
+/// `only` (`SunFrame::casters`): just these slots cast, and with `small` (b103 W, `SunFrame::small`) also every other slot whose
+/// world sphere is no bigger than that radius (small.rs `slot_casts`).
 /// `slots` (tb4 fix S1): only these slots (a light's `omni::Reach`, ascending), None = all.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draws(scene: &Scene, c: Option<&Cascade>, view: Option<&View>, no_add: bool, solid: &dyn Fn(&Draw) -> bool, slots: Option<&[u32]>, cut: &mut Vec<(u32, u32, u32)>, out: &mut Vec<(u32, u32, u32)>) {
+pub(super) fn draws(scene: &Scene, c: Option<&Cascade>, view: Option<&View>, no_add: bool, only: Option<&SlotSet>, small: Option<f32>, solid: &dyn Fn(&Draw) -> bool, slots: Option<&[u32]>, cut: &mut Vec<(u32, u32, u32)>, out: &mut Vec<(u32, u32, u32)>) {
 	let runs = &scene.slot_runs;
 	let (skip, log) = (super::super::gfxq::sun_skip(), super::diag::on());
 	cut.clear();
 	out.clear();
 	for s in super::omni::ix(runs.len(), slots) {
 		let r = &runs[s];
+		let listed = only.is_none_or(|o| o.has(s));
+		if !listed && small.is_none() {
+			continue;
+		}
 		// Slots past the records (spare room of the pool) are kept as they are: the vertex shader reads whatever record they hold.
 		if let Some(inst) = scene.props_inst.get(s) {
 			if !casts(inst.k[0]) || (no_add && scene.tail.light_only(s)) || skipped(skip, scene.props_class.get(s).copied()) {
 				continue;
 			}
 			let sp = scene.sun_rad.get(s).and_then(|&m| sphere(inst, m));
+			if !super::small::slot_casts(listed, small, sp.map(|p| p.1)) {
+				continue;
+			}
 			if let Some((centre, rad)) = sp {
 				let rad = rad * 1.001 + SLACK;
 				if c.is_some_and(|c| !c.touches(centre, rad)) || view.is_some_and(|v| v.rejects_sphere(centre, rad)) {
@@ -43,6 +70,8 @@ pub(super) fn draws(scene: &Scene, c: Option<&Cascade>, view: Option<&View>, no_
 			if log {
 				eprintln!("sun_log: slot {s} class {:?} kind {:#x} add {} sphere {sp:?}", scene.props_class.get(s), inst.k[0], scene.tail.light_only(s));
 			}
+		} else if !listed {
+			continue;
 		}
 		cut.extend(r.iter().copied().filter(|r| r.2 > 0));
 	}
@@ -112,6 +141,18 @@ mod tests {
 		assert!(src.contains("let kind = s.k.x & 0xffu;"), "the kind is the low byte of k.x");
 		assert!(src.contains("if ((kind == 1u || kind == 2u || kind == 4u) && (s.k.x & 0x100u) == 0u && alpha >= 96.0) {"), "vs_sh_props' keep rule changed: update props.rs `casts`");
 		assert_eq!(src.matches("kind == ").count(), 3, "no other kind test in the shader (the three of the keep rule; the placement uses `kind != 2u`)");
+	}
+
+	/// RV1-F1: the bit set answers as the list it was built from (ends of words, a repeat, past the end, the empty list).
+	#[test]
+	fn the_slot_set_answers_as_the_list() {
+		let list = [0usize, 5, 63, 64, 65, 127, 128, 5, 1000];
+		let set = SlotSet::of(&list);
+		for s in 0..1100 {
+			assert_eq!(set.has(s), list.contains(&s), "slot {s}");
+		}
+		let none = SlotSet::of(&[]);
+		assert!((0..200).all(|s| !none.has(s)));
 	}
 
 	#[test]

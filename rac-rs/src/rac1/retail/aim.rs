@@ -30,6 +30,8 @@ use std::sync::Mutex;
 use crate::retail::disc::va;
 mod facing;
 mod lock;
+mod snap;
+use snap::Snap;
 
 const HERO_YAW: u32 = 0x13f3e8;
 /// The hero's heading vector (cos yaw, sin yaw, 0, 0): the direction the Pyrocitor flame leaves along.
@@ -220,7 +222,7 @@ fn aim_point(c: &mut Cpu) -> Option<Aim> {
 	}
 	let t0 = dot([cam.pivot[0] - cam.eye[0], cam.pivot[1] - cam.eye[1], cam.pivot[2] - cam.eye[2]], cam.fwd).max(0.0);
 	let a = at(cam.eye, cam.fwd, t0);
-	let range = envf("RAC_AIM_FAR", RANGE);
+	let range = *{ static F: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); F.get_or_init(|| envf("RAC_AIM_FAR", RANGE)) };
 	let snap = Snap::take(c);
 	let mut best: Option<(f32, [f32; 3], u32)> = None;
 	let mut s0 = 0.0f32;
@@ -249,53 +251,21 @@ fn aim_point(c: &mut Cpu) -> Option<Aim> {
 		(None, None) => Aim { pos: at(a, cam.fwd, range), moby: 0, hit: false },
 	};
 	let dist = ((aim.pos[0] - a[0]).powi(2) + (aim.pos[1] - a[1]).powi(2) + (aim.pos[2] - a[2]).powi(2)).sqrt();
-	let probe = format!(" dist {dist:.1}{diag}");
-	let class = if aim.moby != 0 { c.mem.rd16((aim.moby & PTR) + 0xa6) } else { 0 };
+	// The log line is built only while the aim log is on (b106 review RVX2-F2).
+	let class = if lg && aim.moby != 0 { c.mem.rd16((aim.moby & PTR) + 0xa6) } else { 0 };
 	if let Ok(mut s) = ST.lock() {
 		s.field = cam.field;
 		s.aim = Some(aim);
 		lock::note(cam.field, dist);
-		let line = format!(
-			"aim field {} eye {:.2} {:.2} {:.2} fwd {:.3} {:.3} {:.3} t0 {t0:.2} hit {} pos {:.2} {:.2} {:.2} moby {:#x} class {class}{probe}",
-			cam.field, cam.eye[0], cam.eye[1], cam.eye[2], cam.fwd[0], cam.fwd[1], cam.fwd[2], aim.hit, aim.pos[0], aim.pos[1], aim.pos[2], aim.moby
-		);
-		log(&mut s, &line);
+		if lg {
+			let line = format!(
+				"aim field {} eye {:.2} {:.2} {:.2} fwd {:.3} {:.3} {:.3} t0 {t0:.2} hit {} pos {:.2} {:.2} {:.2} moby {:#x} class {class} dist {dist:.1}{diag}",
+				cam.field, cam.eye[0], cam.eye[1], cam.eye[2], cam.fwd[0], cam.fwd[1], cam.fwd[2], aim.hit, aim.pos[0], aim.pos[1], aim.pos[2], aim.moby
+			);
+			log(&mut s, &line);
+		}
 	}
 	Some(aim)
-}
-
-/// What the crosshair casts may leave changed besides the registers and the line-test records `modcam::cast` puts back: the
-/// scratchpad (the line test's work area), VU0 memory, the stack below the caller and the moby table (a test that meets a moby
-/// bumps its word +0x9c). A hook casts in the middle of retail's own work, so all of it is put back as it was.
-struct Snap {
-	spr: Vec<u8>,
-	vu0d: Vec<u8>,
-	vu0m: Vec<u8>,
-	lo: usize,
-	stack: Vec<u8>,
-	mb: usize,
-	mobys: Vec<u8>,
-}
-const STACK_SNAP: usize = 0x4000;
-impl Snap {
-	fn take(c: &mut Cpu) -> Snap {
-		let sp = (c.g(29) as u32 & PTR) as usize;
-		let lo = sp.saturating_sub(STACK_SNAP);
-		let (ts, te) = super::table(c.mem.ram[0x15ed84] as u32);
-		let (ms, me) = ((c.mem.rd32(ts) & PTR) as usize, (c.mem.rd32(te) & PTR) as usize);
-		let (mb, mobys) = if ms != 0 && me > ms && me - ms <= 0x100 * 4096 { (ms, c.mem.ram[ms..me].to_vec()) } else { (0, Vec::new()) };
-		Snap { spr: c.mem.spr.clone(), vu0d: c.mem.vu0d.clone(), vu0m: c.mem.vu0m.clone(), lo, stack: c.mem.ram[lo..sp].to_vec(), mb, mobys }
-	}
-	fn restore(self, c: &mut Cpu) {
-		if c.mem.vu0m != self.vu0m {
-			c.mem.vu0m.copy_from_slice(&self.vu0m);
-			c.mem.vu0m_changed();
-		}
-		c.mem.spr.copy_from_slice(&self.spr);
-		c.mem.vu0d.copy_from_slice(&self.vu0d);
-		c.mem.ram[self.lo..self.lo + self.stack.len()].copy_from_slice(&self.stack);
-		c.mem.ram[self.mb..self.mb + self.mobys.len()].copy_from_slice(&self.mobys);
-	}
 }
 
 /// The nearest actor of the active list (retail's registry scan of blaster_aim_search: flag 0x1000, not marked dead by a negative
@@ -305,7 +275,7 @@ impl Snap {
 fn actor_hit(c: &mut Cpu, o: [f32; 3], d: [f32; 3], max_t: f32, lg: bool) -> (Option<(f32, [f32; 3], u32)>, String) {
 	let (ts, _) = super::table(c.mem.ram[0x15ed84] as u32);
 	let hero = c.mem.rd32(HERO_MOBY) & PTR;
-	let rmin = envf("RAC_AIM_R", ACTOR_R);
+	let rmin = *{ static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); R.get_or_init(|| envf("RAC_AIM_R", ACTOR_R)) };
 	let mut m = c.mem.rd32(ts + 0xc) & PTR;
 	let mut best: Option<(f32, [f32; 3], u32)> = None;
 	let mut diag = String::new();
@@ -678,12 +648,13 @@ impl LockOn {
 	const RETAIL: LockOn = LockOn { range: 20.0, cone: 0.157_079_64, snap: 0.174_532_92, nearest: false };
 	/// Wide: the Blaster's own reach (20, no locks beyond what the weapon reaches), twice the cone, snap 20 degrees (RAC_LOCKON_RANGE / _CONE / _SNAP in radians, tests), nearest pick.
 	fn wide() -> LockOn {
-		LockOn {
+		static W: std::sync::OnceLock<LockOn> = std::sync::OnceLock::new();
+		*W.get_or_init(|| LockOn {
 			range: envf("RAC_LOCKON_RANGE", lock::BLASTER_REACH),
 			cone: envf("RAC_LOCKON_CONE", 0.3491),
 			snap: envf("RAC_LOCKON_SNAP", 0.3491),
 			nearest: std::env::var("RAC_LOCKON_NEAREST").map_or(true, |v| v != "0"),
-		}
+		})
 	}
 }
 

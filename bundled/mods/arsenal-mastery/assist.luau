@@ -57,6 +57,7 @@ local listeners = {} -- pre_hit listeners
 local learned = {} -- class -> true (fling classes already logged)
 local notes = {}
 local failed = {} -- part -> true when switched off after an error
+local fling_seen = {} -- victim -> tick a fling descriptor (mask 0x430000 / 0x830000) was posted on it (0.3.3)
 
 local function log(msg) api.log(msg) end
 
@@ -138,6 +139,20 @@ local function taunt_xp(weapon, victim, dmg, killed)
 	local xp = dmg * DATA.taunt_xp_per_health + (killed and DATA.taunt_kill_xp or 0)
 	levels.add_xp("taunter", xp)
 	note("taunt_xp", string.format("taunter +%.0f xp (enemy %d hit by %s for %.2f%s)", xp, victim, weapon, dmg, killed and ", killed" or ""))
+end
+
+-- 0.3.3 (rac-rs#112): a taunted enemy hurt by something that is no weapon (a barrier it ran into) pays the Taunter.
+function M.hazard_hit(victim, dmg, killed)
+	if dmg == nil or dmg <= 0 or not M.is_taunted(victim) then return end
+	local xp = dmg * DATA.taunt_xp_per_health + (killed and DATA.taunt_kill_xp or 0)
+	levels.add_xp("taunter", xp)
+	note("taunt_hazard", string.format("taunter +%.0f xp (enemy %d hurt by a barrier or hazard for %.2f%s)", xp, victim, dmg, killed and ", killed" or ""))
+end
+
+-- True when a fling descriptor was posted on this victim in the last 3 ticks (its attacker may be unknown to power.luau).
+function M.fling_hit(victim)
+	local t = fling_seen[victim]
+	return t ~= nil and tick - t <= 3
 end
 
 -- ---------------------------------------------------------------------------------------- Decoy
@@ -232,7 +247,10 @@ local function pre(victim, desc)
 		aclass = am and am.class or 0
 	end
 	local player = attacker ~= 0 and (attacker == hero_moby() or (power ~= nil and power.DATA.attacker[aclass] ~= nil))
-	if M.is_fling(mask, aclass) then learn_fling(aclass) end
+	if M.is_fling(mask, aclass) then
+		learn_fling(aclass)
+		fling_seen[victim] = tick
+	end
 	if #listeners == 0 then return end
 	local info = { mask = mask, attacker = attacker, aclass = aclass, player = player }
 	for _, l in ipairs(listeners) do
@@ -302,7 +320,7 @@ end
 
 function M.on_event(name, a, b)
 	if name == "level_loaded" or name == "level_unloading" or name == "new_game" or name == "save_loaded" then
-		taunted, decoys, sheep = {}, {}, {}
+		taunted, decoys, sheep, fling_seen = {}, {}, {}, {}
 		morph_open, morph_until = false, -1
 	end
 end

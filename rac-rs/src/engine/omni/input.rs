@@ -498,9 +498,12 @@ fn publish(h: &Holds) {
 }
 
 /// The mods' main scripts are about to run: from now on the window feeds are on and `take_input` / `capture_mouse` are collected.
+/// [b80] A load replaces every mod, so what the previous mods held (a capture never released, input they took) is dropped first.
 pub fn begin_load() {
 	ACTIVE.store(true, Relaxed);
-	lock(&HOLDS).loading = true;
+	let mut h = lock(&HOLDS);
+	*h = Holds::NEW;
+	h.loading = true;
 }
 
 /// The load is over; when it failed no mod runs, so everything is switched off again.

@@ -3,11 +3,28 @@
 
 use super::*;
 
+/// RAC_WATER_CLASS=1 (dev aid): the sea / lake class of every water draw, every 100th call (=all: every call, with the geometric sea
+/// planes and the mirrors).
+fn class_log(draws: &[WaterDraw], planes: &dyn std::fmt::Debug, mirrors: &[f32], eye: &dyn std::fmt::Debug, hero: &dyn std::fmt::Debug) {
+	static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+	let Some(log) = std::env::var_os("RAC_WATER_CLASS") else { return };
+	let all = log == "all";
+	if all {
+		eprintln!("waterclass frame: geo planes {planes:?} mirrors {mirrors:?} eye {eye:?}");
+	}
+	if all || CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 100 == 50 {
+		for d in draws {
+			eprintln!("waterclass: kind {:?} n {} flow {} z {:?} span {:?} sea {} lake {} box {:?} eye {eye:?} hero {hero:?}", d.kind, d.n, d.flow, d.plane.map(|b| b[0]), d.plane.map(|b| (b[3] - b[1]).max(b[4] - b[2])), d.sea(), d.lake(), d.plane);
+		}
+	}
+}
+
 impl WaterFx {
-	/// The water's clock in seconds (RAC_WATER_TIME=T (dev aid): held at T seconds, same-time A/B pictures).
+	/// The water's clock in seconds (RAC_WATER_TIME=T (dev aid): held at T seconds, same-time A/B pictures); it stands under a frozen
+	/// picture (water_hold.rs, set by a pack; R&C1 never: the wall clock as before).
 	pub(in crate::viewer) fn clock(&self) -> f32 {
 		static FIXED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-		FIXED.get_or_init(|| std::env::var("RAC_WATER_TIME").ok().and_then(|v| v.parse::<f32>().ok())).unwrap_or_else(|| crate::viewer::test_clock::secs(|| self.start.elapsed().as_secs_f32()))
+		FIXED.get_or_init(|| std::env::var("RAC_WATER_TIME").ok().and_then(|v| v.parse::<f32>().ok())).unwrap_or_else(|| crate::viewer::water_hold::clock(crate::viewer::test_clock::secs(|| self.start.elapsed().as_secs_f32())))
 	}
 
 	/// The planar mirrors' heights steadied (`steady.rs`): retail's sea bobs in 50 Hz steps, the reflection must not.
@@ -156,10 +173,10 @@ impl WaterFx {
 			let quad = |pos: [f32; 3], kind: f32, size: f32, seed: f32| [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|uv| Vertex { pos, uv, normal: [kind, size, seed], colour: [1.0; 4], light: [0.0; 4] });
 			let seed_of = |key: (i32, i32, i32)| ((key.0.wrapping_mul(73856093) ^ key.1.wrapping_mul(19349663) ^ key.2.wrapping_mul(83492791)) & 1023) as f32 / 1024.0;
 			let key_of = |f: &[f32; 3], cell: f32| ((f[0] / cell).floor() as i32, (f[1] / cell).floor() as i32, (f[2] / 2.0).floor() as i32);
-			let mut over = Vec::new();
+			// (The foam, mist and spray quads go straight after the sheets in `fv`.)
 			// A foam disc on every foot (seeded by its churn cell, so it holds still whatever order retail draws the sheets in).
 			for f in feet.iter().take(FALL_BOILS) {
-				over.extend(quad(*f, 3.0, FALL_BOIL_SIZE, seed_of(key_of(f, CHURN_CELL))));
+				fv.extend(quad(*f, 3.0, FALL_BOIL_SIZE, seed_of(key_of(f, CHURN_CELL))));
 			}
 			// The feet in one FALL_PUFF_MERGE square share one set of mist and spray (a wide fall has a foot every churn cell).
 			let mut spots: std::collections::BTreeMap<(i32, i32, i32), ([f32; 3], f32)> = std::collections::BTreeMap::new();
@@ -172,19 +189,13 @@ impl WaterFx {
 				let f = sum.map(|v| v / n);
 				let seed = seed_of(*key);
 				for k in 0..FALL_PUFFS {
-					over.extend(quad(f, 1.0, FALL_PUFF_SIZE, (seed + k as f32 * 0.618034).fract()));
+					fv.extend(quad(f, 1.0, FALL_PUFF_SIZE, (seed + k as f32 * 0.618034).fract()));
 				}
 				for k in 0..FALL_DROPS {
-					over.extend(quad(f, 2.0, FALL_DROP_SIZE, (seed * 3.7 + k as f32 * 0.381966).fract()));
+					fv.extend(quad(f, 2.0, FALL_DROP_SIZE, (seed * 3.7 + k as f32 * 0.381966).fract()));
 				}
 			}
-			fv.append(&mut over);
-			let idx: Vec<u32> = (0..fv.len() as u32 / 4).flat_map(|q| [q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3]).collect();
-			let vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("water falls"), size: std::mem::size_of_val(&fv[..]) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-			queue.write_buffer(&vb, 0, bytemuck::cast_slice(&fv));
-			let ib = device.create_buffer(&wgpu::BufferDescriptor { label: Some("water falls"), size: std::mem::size_of_val(&idx[..]) as u64, usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-			queue.write_buffer(&ib, 0, bytemuck::cast_slice(&idx));
-			self.fall = Some((vb, ib, idx.len() as u32));
+			self.fall = Some(fall_upload(&mut self.fall_bufs, device, queue, &fv));
 		}
 		fv.clear();
 		self.fall_verts = fv;
@@ -199,13 +210,7 @@ impl WaterFx {
 		});
 		pass.set_pipeline(&self.p_pos);
 		pass.set_bind_group(0, &t.g_pos, &[]);
-		// RAC_WATER_CLASS=1 (dev aid): the sea / lake class of every water draw, every 100th call.
-		static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-		if std::env::var("RAC_WATER_CLASS").is_ok() && CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 100 == 50 {
-			for d in draws {
-				eprintln!("waterclass: kind {:?} n {} flow {} z {:?} span {:?} sea {} lake {} box {:?} eye {:?} hero {:?}", d.kind, d.n, d.flow, d.plane.map(|b| b[0]), d.plane.map(|b| (b[3] - b[1]).max(b[4] - b[2])), d.sea(), d.lake(), d.plane, f.eye, hero);
-			}
-		}
+		class_log(draws, &planes, mirrors, &f.eye, &hero);
 		// (The geometric sea is the grid's, `sea_waves`.)
 		for d in draws.iter().filter(|d| !in_geo(d)) {
 			pass.set_vertex_buffer(0, d.vb.slice(..));
@@ -317,5 +322,55 @@ impl WaterFx {
 			pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
 			pass.draw_indexed(0..*n, 0, 0..1);
 		}
+	}
+}
+
+/// [PC] RV2c-F3: the waterfall quads into kept buffers (grown to the next power of two of quads; the index list depends only on
+/// that capacity, so it is written once per growth) instead of two new GPU buffers and an index list every frame. Returns the
+/// buffers and the index count to draw (quads x 6, as before).
+fn fall_upload(kept: &mut Option<(wgpu::Buffer, wgpu::Buffer, u32)>, device: &wgpu::Device, queue: &GatedQueue, fv: &[Vertex]) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+	let need = fv.len().div_ceil(4) as u32;
+	if kept.as_ref().map_or(true, |k| k.2 < need) {
+		let cap = fall_cap(need);
+		let vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("water falls"), size: cap as u64 * 4 * std::mem::size_of::<Vertex>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		let idx = fall_indices(cap);
+		let ib = device.create_buffer(&wgpu::BufferDescriptor { label: Some("water falls"), size: std::mem::size_of_val(&idx[..]) as u64, usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		queue.write_buffer(&ib, 0, bytemuck::cast_slice(&idx));
+		*kept = Some((vb, ib, cap));
+	}
+	let (vb, ib, _) = kept.as_ref().expect("fall buffers just made");
+	queue.write_buffer(vb, 0, bytemuck::cast_slice(fv));
+	(vb.clone(), ib.clone(), (fv.len() / 4) as u32 * 6)
+}
+
+/// Quad capacity of the kept waterfall buffers for `need` quads.
+fn fall_cap(need: u32) -> u32 {
+	need.max(64).next_power_of_two()
+}
+
+/// The two triangles of every quad 0..quads (the same list the old per-frame build made).
+fn fall_indices(quads: u32) -> Vec<u32> {
+	(0..quads).flat_map(|q| [q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3]).collect()
+}
+
+#[cfg(test)]
+mod fall_buf_tests {
+	use super::*;
+
+	#[test]
+	fn cap_grows_to_power_of_two() {
+		assert_eq!(fall_cap(0), 64);
+		assert_eq!(fall_cap(64), 64);
+		assert_eq!(fall_cap(65), 128);
+		assert_eq!(fall_cap(1000), 1024);
+	}
+
+	#[test]
+	fn indices_prefix_matches_any_smaller_count() {
+		let big = fall_indices(128);
+		for n in [1u32, 7, 64, 100] {
+			assert_eq!(&big[..n as usize * 6], &fall_indices(n)[..]);
+		}
+		assert_eq!(&big[..6], &[0, 1, 2, 0, 2, 3]);
 	}
 }

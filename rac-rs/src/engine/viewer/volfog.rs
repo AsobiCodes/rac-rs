@@ -187,6 +187,9 @@ fn fog_surface(pos: vec2<f32>, r: vec4<f32>, d: vec3<f32>, z: f32, dist: f32) ->
 		var back = far_fog(distance(eye, wp.xyz));
 		if (back > 0.0) { back *= under_edge(v.pos.xy); }
 		o = vec4<f32>(r.rgb + r.a * back * f.fog_col.rgb, r.a * (1.0 - back));
+	} else if (zc >= f.proj.w * 0.98 && f.floor_c.w > 0.5) {
+		// The retail fog's shape (`Looks::retail_fog_shape`): the sky stays clear, no haze from the neighbours' taps, no floor.
+		o = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 	} else if (zc >= f.proj.w * 0.98) {
 		let fr = floor_ray(d);
 		let tf = exp(-floor_tau(eye, eye + d * 4000.0, fr.yz));
@@ -480,6 +483,9 @@ impl VolFog {
 			(u.cam[1][3], u.cam[2][3], u.cam[3][3]) = (at[0], at[1], inp.floor.map_or(fl.z, |l| l.clear));
 			let c = inp.floor.map_or(inp.fog_col, |l| l.colour(inp.fog_col));
 			u.floor_c = [c[0], c[1], c[2], 0.0];
+		}
+		if (crate::looks::get().retail_fog_shape)(inp.level) {
+			u.floor_c[3] = 1.0 + inp.fog[0].max(0.0);
 		}
 		u
 	}

@@ -138,6 +138,7 @@ impl Gpu {
 			let light = Self::moby_light(p.light);
 			let id = dyn_id(&self.table, &mut self.moby_dyn, [m[12], m[13], m[14]]);
 			let tint = PROP_TINTS.with(|t| t.borrow().get(pi).copied().flatten());
+			let tint_end = tint_end_of(pi);
 			metal_jobs.push((pi, m, scale, id));
 			let alpha_code = moby_alpha_encoding(id, alpha).0;
 			if crate::devtune::dbg_class() == Some(p.class_id as u32) {
@@ -148,7 +149,7 @@ impl Gpu {
 			let cuv = cls_uv(&self.class_uv, p.class_id as u32);
 			let (du, dv) = (cuv[0], cuv[1] + prop_v.filter(|&(i, _)| i == pi).map_or(0.0, |(_, d)| d));
 			log_uv(p, pi, &m, scale, cuv);
-			srcs.push(SlotSrc::Prop(SlotJob { ps, ns, m, scale, light, alpha_code, prop_tint: p.tint, tint, alpha, dv, du }));
+			srcs.push(SlotSrc::Prop(SlotJob { ps, ns, m, scale, light, alpha_code, prop_tint: p.tint, tint, tint_end, alpha, dv, du }));
 		}
 		drop(sp_loop);
 		let sp_deb = super::profile::span("sp_debris");
@@ -200,6 +201,7 @@ impl Gpu {
 					inst[pi].k[0] |= super::gpuskin::FLAG_PROMPT;
 				}
 			}
+			crate::viewer::furfx::prop::pose(&self.queue, scene, &pose, jobs, &inst); // [PC] fur on a hero prop (furfx/prop.rs; R&C1: no fur prop, returns at once)
 			{
 				let _s = super::profile::span("props_clip");
 				clip_props(&self.queue, scene, ClipSrc::Gpu(&inst, &pose, jobs, &rad), &shown);
@@ -240,6 +242,8 @@ pub(in crate::viewer) struct SlotJob<'a> {
 	pub(in crate::viewer) alpha_code: f32,
 	pub(in crate::viewer) prop_tint: Option<[f32; 3]>,
 	pub(in crate::viewer) tint: Option<([f32; 3], usize)>,
+	/// End (exclusive) of the tinted vertex range: `PROP_TINT_ENDS`, `usize::MAX` = to the mesh end.
+	pub(in crate::viewer) tint_end: usize,
 	pub(in crate::viewer) alpha: u8,
 	/// WPN-6.3e: the aux 179 texture scroll added to every vertex V.
 	pub(in crate::viewer) dv: f32,
@@ -273,9 +277,19 @@ impl SlotJob<'_> {
 					v.colour[i] *= c[i];
 				}
 			}
-			v.colour = tint_override(v.colour, j, self.tint, self.alpha);
+			v.colour = tint_override(v.colour, j, self.tint, self.tint_end, self.alpha);
 		}
 	}
+}
+
+/// [R&C2] `PROP_TINT_ENDS` of slot `pi` (`usize::MAX` = to the mesh end).
+fn tint_end_of(pi: usize) -> usize {
+	PROP_TINT_ENDS.with(|t| t.borrow().get(pi).map_or(usize::MAX, |&e| e as usize))
+}
+
+/// The tint end in the record's `k[0]` bits 16..31 (`PropInst`): 0 = to the mesh end, also for a mesh of 65535+ vertices.
+fn tint_end_bits(end: usize) -> u32 {
+	if end < 0xffff { (end as u32) << 16 } else { 0 }
 }
 
 /// `set_props`: what one slot's vertices are built from this frame.
@@ -350,7 +364,7 @@ fn open_alphas(alphas: Vec<Option<u8>>, props: &[Prop], cull: bool) -> (Vec<Opti
 fn culled_src<'a>(pi: usize, p: &Prop, ps: &'a [[f32; 3]], ns: &'a [[f32; 3]], alpha: u8, cull: bool, cuv: [f32; 2]) -> SlotSrc<'a> {
 	let (m, scale) = super::smooth::prop_xf(pi).unwrap_or_else(|| (place_mirrored(p.pos, p.rot, p.mirror), p.scale));
 	let tint = PROP_TINTS.with(|t| t.borrow().get(pi).copied().flatten());
-	let job = SlotJob { ps, ns, m, scale, light: Gpu::moby_light(p.light), alpha_code: moby_alpha_encoding(0.0, alpha).0, prop_tint: p.tint, tint, alpha, dv: cuv[1], du: cuv[0] };
+	let job = SlotJob { ps, ns, m, scale, light: Gpu::moby_light(p.light), alpha_code: moby_alpha_encoding(0.0, alpha).0, prop_tint: p.tint, tint, tint_end: tint_end_of(pi), alpha, dv: cuv[1], du: cuv[0] };
 	if cull {
 		SlotSrc::Cast(job)
 	} else {
@@ -420,7 +434,7 @@ fn build_records<'a>(srcs: &[SlotSrc<'a>], ranges: &[std::ops::Range<usize>], mo
 					tint: job.tint.map_or([0.0; 4], |(c, _)| [c[0], c[1], c[2], moby_baked_encoding(job.alpha)]),
 					ptint: job.prop_tint.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]),
 					a: [job.scale, job.alpha_code, job.dv, job.du],
-					k: [kind, job.tint.map_or(u32::MAX, |(_, s)| s.min(u32::MAX as usize) as u32), add(job.ps, job.ns, n, false), n as u32],
+					k: [kind | tint_end_bits(job.tint_end), job.tint.map_or(u32::MAX, |(_, s)| s.min(u32::MAX as usize) as u32), add(job.ps, job.ns, n, false), n as u32],
 				}
 			}
 			SlotSrc::Actor { ps, ns, at, light, id, tint } => {

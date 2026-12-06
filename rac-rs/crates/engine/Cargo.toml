@@ -38,6 +38,8 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Found
 # Linux: libc for the run log, the keep-awake inhibitor and the message dialogs (runlog_linux.rs, awake_linux.rs, dialog_linux.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.190"
+# Linux gamepads as evdev devices (src/engine/input/lxpad.rs). Default features kept, as in crates/rac1 (gilrs-core insists on `wgi` / `xinput`).
+gilrs = { version = "0.11.2" }
 
 [features]
 # The packs' unit tests use this crate's test helpers (`#[cfg(any(test, feature = "test-api"))]`); never in a game build.

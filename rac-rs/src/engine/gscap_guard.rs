@@ -143,7 +143,7 @@ fn write_marker_for(dir: &Path, version: &str, adapter: &str, driver: &str, dead
 /// When the process `pid` started (an opaque number, equal for the same process: Windows the creation time in 100 ns ticks, Linux field
 /// 22 of /proc/<pid>/stat), or None when no such process is running. With the pid it tells a live owner from a pid that was reused.
 #[cfg(windows)]
-fn started(pid: u32) -> Option<u64> {
+pub(crate) fn started(pid: u32) -> Option<u64> {
 	use std::ffi::c_void;
 	#[link(name = "kernel32")]
 	unsafe extern "system" {
@@ -170,7 +170,7 @@ fn started(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn started(pid: u32) -> Option<u64> {
+pub(crate) fn started(pid: u32) -> Option<u64> {
 	parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
@@ -188,7 +188,7 @@ fn parse_stat(t: &str) -> Option<u64> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn started(_pid: u32) -> Option<u64> {
+pub(crate) fn started(_pid: u32) -> Option<u64> {
 	None
 }
 

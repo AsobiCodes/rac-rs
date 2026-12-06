@@ -35,6 +35,35 @@ pub fn loaded() -> Vec<Loaded> {
 		.collect()
 }
 
+/// [b104 FO RV4b-F2] `!loaded().is_empty()` without building the list: the settings text is parsed only when it differs from the last one
+/// asked about (a pack asks every ~50 ticks; the text changes only on a mod load / reload / setting change).
+pub fn any_loaded() -> bool {
+	static LAST: Mutex<Option<(String, bool)>> = Mutex::new(None);
+	let Some(o) = super::get() else { return false };
+	let text = {
+		let _held = lock::enter();
+		o.loader.settings_json()
+	};
+	let Some(t) = text else { return false };
+	let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+	if let Some((lt, b)) = last.as_ref() {
+		if *lt == t {
+			return *b;
+		}
+	}
+	let b = json::parse(&t).ok().is_some_and(|j| any_loaded_in(&j));
+	*last = Some((t, b));
+	b
+}
+
+/// Does the settings JSON hold a mod that `loaded` would list (`"loaded": true` and a string `"id"`)?
+fn any_loaded_in(j: &Json) -> bool {
+	j.get("mods")
+		.map_or(&[][..], Json::arr)
+		.iter()
+		.any(|m| m.get("loaded").is_some_and(Json::bool) && m.get("id").and_then(Json::str).is_some())
+}
+
 /// Asks for setting `key` of mod `id` to become `value` (JSON text) at the next tick.
 pub fn queue(id: &str, key: &str, value: &str) {
 	if super::get().is_some() {
@@ -51,5 +80,21 @@ pub(super) fn apply(o: &Omni, c: &mut Cpu) {
 			Ok(()) => super::logq::line(&format!("omni: setting {id}.{key} = {value}")),
 			Err(e) => super::logq::line(&format!("omni: setting {id}.{key} = {value} refused: {e}")),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// [b104 FO RV4b-F2] `any_loaded_in` answers as `!loaded().is_empty()` does: a loaded mod with a string id.
+	#[test]
+	fn any_loaded_matches_the_list_test() {
+		let t = |s: &str| any_loaded_in(&json::parse(s).expect("json"));
+		assert!(t(r#"{"mods":[{"id":"a","loaded":false},{"id":"b","loaded":true,"settings":[]}]}"#));
+		assert!(!t(r#"{"mods":[{"id":"a","loaded":false}]}"#));
+		assert!(!t(r#"{"mods":[{"loaded":true}]}"#));
+		assert!(!t(r#"{"mods":[]}"#));
+		assert!(!t(r#"{}"#));
 	}
 }

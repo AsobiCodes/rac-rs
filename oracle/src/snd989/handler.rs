@@ -1580,7 +1580,7 @@ impl Handler {
         let word = i.u32();
         let has_bank = i.bool();
         let bank_handle = i.u32();
-        let bank = if has_bank { Some(banks.get(bank_handle).unwrap_or_else(|| panic!("savestate: handler bank {bank_handle:#x} not loaded")).clone()) } else { None };
+        let bank = if has_bank { banks.get(bank_handle).cloned() } else { None }; // a bank freed while the handler still ran (a level change) loads as no bank
         let sound = i.len();
         let next = i.opt_usize();
         let (base_volume, pan_arg, volume, pan, pitch_mod) = (i.i16(), i.u16(), i.i16(), i.i16(), i.i16());

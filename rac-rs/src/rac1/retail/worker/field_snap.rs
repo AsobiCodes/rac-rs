@@ -178,7 +178,7 @@ impl Worker {
 			if ov_log {
 				eprintln!("retail: overlay field {field} frozen {} hash {h:016x}", o.frozen);
 			}
-			if let Ok(path) = std::env::var("RAC_RETAIL_OVDUMP") {
+			if let Some(path) = { static D: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); D.get_or_init(|| std::env::var("RAC_RETAIL_OVDUMP").ok()) } {
 				let mut f = format!("P6 {} {} 255
 ", ow, orows).into_bytes();
 				for p in &px {

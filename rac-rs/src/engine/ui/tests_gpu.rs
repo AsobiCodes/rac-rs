@@ -85,3 +85,49 @@ fn the_pipelines_are_built_once_and_a_closed_menu_frees_only_the_window_size_obj
 	assert!(frame(&mut g, Some(page()), &win_b, fmt_b));
 	assert_eq!(g.pipe_builds(), 3);
 }
+
+#[test]
+fn an_unchanged_scene_keeps_its_instances_and_any_change_builds_them_again() {
+	// [b107 RV4-F3] `gpu_last.rs`: the same prims on the same window are not built or uploaded again.
+	let Some((device, queue)) = device() else {
+		eprintln!("no Vulkan device: skipped");
+		return;
+	};
+	let fmt = wgpu::TextureFormat::Bgra8Unorm;
+	let (win_a, win_b) = ((320, 180), (400, 180));
+	let (tex_a, tex_b) = (target(&device, fmt, win_a), target(&device, fmt, win_b));
+	let frame = |g: &mut UiGpu, scene: Option<Vec<Prim>>, tex: &wgpu::Texture, win| {
+		if let Some(p) = scene {
+			g.set_scene(p);
+		}
+		let mut enc = device.create_command_encoder(&Default::default());
+		let drawn = g.draw(&device, &queue, &mut enc, tex, fmt, win);
+		queue.submit([enc.finish()]);
+		drawn
+	};
+	let mut g = UiGpu::default();
+	g.warm(&device, fmt);
+	if gpu::refused() {
+		eprintln!("this driver refuses the UI shader: skipped");
+		return;
+	}
+	let a = page();
+	let mut b = a.clone();
+	let t = b.iter_mut().find_map(|p| if let Prim::Text(t) = p { Some(t) } else { None }).expect("the demo page has text");
+	t.text.push('!');
+	assert!(frame(&mut g, Some(a.clone()), &tex_a, win_a));
+	assert_eq!(g.inst_builds(), 1, "the first frame builds");
+	assert!(frame(&mut g, Some(a.clone()), &tex_a, win_a));
+	assert!(frame(&mut g, Some(a.clone()), &tex_a, win_a));
+	assert_eq!(g.inst_builds(), 1, "the same scene keeps its instances");
+	assert!(frame(&mut g, Some(b.clone()), &tex_a, win_a));
+	assert_eq!(g.inst_builds(), 2, "a changed text builds again");
+	assert!(frame(&mut g, Some(b.clone()), &tex_b, win_b));
+	assert_eq!(g.inst_builds(), 3, "another window size builds again");
+	assert!(frame(&mut g, Some(b.clone()), &tex_b, win_b));
+	assert_eq!(g.inst_builds(), 3);
+	assert!(!frame(&mut g, None, &tex_b, win_b));
+	assert!(frame(&mut g, Some(b), &tex_b, win_b));
+	assert_eq!(g.inst_builds(), 4, "a gap frame drops the instance buffer: the next frame builds");
+	assert_eq!(g.held().insts, true);
+}

@@ -16,8 +16,12 @@ use super::gs_raster::{Ctx, Prim};
 use std::collections::HashMap;
 
 mod texname;
+#[cfg(test)]
+mod grab_tests;
 #[path = "gs_overlay.rs"]
 mod overlay;
+#[path = "gs_layers.rs"]
+mod layers;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Vtx {
@@ -101,6 +105,8 @@ pub struct Gs {
     pub lazy: bool,
     span_cache: HashMap<u64, (u32, u32)>,
     trx_span: Option<(u64, u64, u64, u32, u32)>,
+    /// The host->local transfer still receiving data (texreq tracking only): its blocks [lo, hi) and the qwords it still needs.
+    pub(super) trx_open: Option<(u32, u32, u64)>,
     /// fbp (blocks) -> (fbw, psm, scissor x1+1, scissor y1+1) of the last prim drawn there.
     pub fb_info: HashMap<u32, (u32, u32, u32, u32)>,
     last_fb_info: Option<(u32, (u32, u32, u32, u32))>,
@@ -154,6 +160,7 @@ impl Gs {
             lazy: true,
             span_cache: HashMap::new(),
             trx_span: None,
+            trx_open: None,
             fb_info: HashMap::new(),
             last_fb_info: None,
             hud_squeeze: 1.0,
@@ -304,6 +311,8 @@ impl Gs {
             0x53 => {
                 self.r[0x53] = v;
                 self.trx = Trx::default();
+                self.trx_open = None;
+                self.ovl.trx_drop = false;
                 self.deferring = false;
                 match v & 3 {
                     0 => self.trx_start(),
@@ -385,6 +394,10 @@ impl Gs {
             _ => self.nvq = 0,
         }
         if draw {
+            if super::primlog::on() {
+                let c = ((self.attrs() >> 9) & 1) as usize;
+                super::primlog::prim_log(self.r[0x06 + c], self.attrs(), self.r[0x42 + c], self.r[0x47 + c], self.r[0x08 + c], [self.r[0x14 + c], self.r[0x34 + c], self.r[0x36 + c]], ty, &vs);
+            }
             self.draw(ty, &vs);
         }
     }
@@ -409,7 +422,16 @@ impl Gs {
         if self.r[0x53] & 3 != 0 {
             return;
         }
+        if self.ovl.trx_drop {
+            return;
+        }
         self.stats.up_qw += 1;
+        if let Some(o) = self.trx_open.as_mut() {
+            o.2 = o.2.saturating_sub(1);
+            if o.2 == 0 {
+                self.trx_open = None;
+            }
+        }
         if self.deferring {
             if let Some(p) = self.pend.last_mut() {
                 p.data.push(q);
@@ -435,12 +457,22 @@ impl Gs {
         texname::bump();
         let (bb, pos, rr) = (self.r[0x50], self.r[0x51], self.r[0x52]);
         let (dbp, dbw, dpsm) = (((bb >> 32) & 0x3fff) as u32, ((bb >> 48) & 0x3f) as u32, ((bb >> 56) & 0x3f) as u32);
+        // The grabbed-backdrop area (grab.rs): its uploads are junk here, the area keeps what the GS drew.
+        if self.ovl.grab.is_some_and(|g| g.hit(dbp, dpsm)) {
+            self.ovl.trx_drop = true;
+            self.menu_z_reset();
+            return;
+        }
         let (dx, dy) = (((pos >> 32) & 0x7ff) as u32, ((pos >> 48) & 0x7ff) as u32);
         let (rw, rh) = ((rr & 0xfff) as u32, ((rr >> 32) & 0xfff) as u32);
         if rw == 0 || rh == 0 {
             return;
         }
         let (lo, hi) = span(dpsm, dbp, dbw, dx, dy, rw, rh);
+        self.layers_note_upload(lo, hi);
+        if super::texreq::tracking() {
+            self.trx_open = Some((lo, hi, (rw as u64 * rh as u64).div_ceil(super::gs_mem::px_per_qword(dpsm).max(1))));
+        }
         // Uploads into a render target go through at once; the rest wait until something reads them.
         let mut direct = !self.lazy;
         for c in 0..2 {
@@ -554,6 +586,16 @@ impl Gs {
     fn local_copy(&mut self) {
         texname::bump();
         let (bb, pos, rr) = (self.r[0x50], self.r[0x51], self.r[0x52]);
+        // The copy's destination changes VRAM like an upload does (layer texture cache and `texreq` confirmations).
+        if super::texreq::tracking() || super::layer_tris::on() {
+            let (dbp, dbw, dpsm) = (((bb >> 32) & 0x3fff) as u32, ((bb >> 48) & 0x3f) as u32, ((bb >> 56) & 0x3f) as u32);
+            let (dx, dy) = (((pos >> 32) & 0x7ff) as u32, ((pos >> 48) & 0x7ff) as u32);
+            let (rw, rh) = ((rr & 0xfff) as u32, ((rr >> 32) & 0xfff) as u32);
+            if rw != 0 && rh != 0 {
+                let (lo, hi) = span(dpsm, dbp, dbw, dx, dy, rw, rh);
+                self.layers_note_upload(lo, hi);
+            }
+        }
         self.queue.copy(bb, pos, rr);
         self.stats.local_copies += 1;
         self.stats.local_copy_px += ((rr & 0xfff) * ((rr >> 32) & 0xfff)) as u64;
@@ -562,6 +604,9 @@ impl Gs {
     // ---------------- CLUT ----------------
 
     fn clut_load(&mut self, tex0: u64) {
+        if super::texcheck::on() {
+            super::texcheck::gs_tex0(tex0);
+        }
         let psm = ((tex0 >> 20) & 0x3f) as u32;
         let (cbp, cpsm, csa, cld) = (((tex0 >> 37) & 0x3fff) as u32, ((tex0 >> 51) & 0xf) as u32, ((tex0 >> 56) & 0x1f) as usize, (tex0 >> 61) & 7);
         let t4 = matches!(psm, 0x14 | 0x24 | 0x2c);
@@ -659,7 +704,11 @@ impl Gs {
         let fbw = ((frame >> 16) & 0x3f) as u32;
         let zpsm = ((zbuf >> 24) & 0xf) as u32;
         let zbp = (zbuf & 0x1ff) as u32;
-        let zplane = self.zplane((zbp, fbw));
+        // [b104 RV3-B1] A 4 MiB plane per (ZBP, FBW) only for prims that test or write depth (ZTE on or ZMSK off); the others never
+        // touch theirs (gs_raster `zpass` returns before the read without ZTE, `wr_z` starts from ZMSK) and take any existing plane,
+        // so HUD / menu prims with whatever ZBUF the game left no longer make planes that live (and are cleared) for the session.
+        let uses_z = test & 0x10000 != 0 || (zbuf >> 32) & 1 == 0;
+        let zplane = if uses_z || self.zkeys.is_empty() { self.zplane((zbp, fbw)) } else { 0 };
         let tpsm = ((tex0 >> 20) & 0x3f) as u32;
         let (tw, th) = (1u32 << ((tex0 >> 26) & 0xf).min(10), 1u32 << ((tex0 >> 30) & 0xf).min(10));
         let mut cx = Ctx {
@@ -765,6 +814,9 @@ impl Gs {
         if self.ovl.on && self.overlay_draw(at) {
             return;
         }
+        if self.ovl.on {
+            self.kind_log(ty, at, (vs[0].x, vs[0].y, vs[0].z));
+        }
         let mut vs = *vs;
         let f = self.hud_squeeze;
         if f != 1.0 && (if self.hud_mask == 0 { self.hud } else { (self.hud_mask >> (self.path & 31)) & 1 != 0 }) {
@@ -797,9 +849,18 @@ impl Gs {
                     self.flush(lo, hi);
                 }
             }
-            if super::texreq::pending() {
-                let regs = [self.r[6], self.r[7]];
-                super::texreq::at_draw(self, regs);
+            // Only the TEX0 this prim really samples: a textured prim's own context. The other context's TEX0 (or a TEX0 left in
+            // the register by an untextured draw) names texels that are no longer in VRAM: reading them showed scattered-colour noise.
+            if super::texreq::pending() && at & 0x10 != 0 {
+                let t = self.r[6 + ((at >> 9) & 1) as usize];
+                super::texreq::at_draw(self, [t, t]);
+            }
+            if super::texcheck::prog_on() && at & 0x10 != 0 {
+                super::texcheck::prog_draw(self.path, self.prog, self.r[6 + ((at >> 9) & 1) as usize]);
+            }
+            if super::texcheck::on() && at & 0x10 != 0 {
+                let t = self.r[6 + ((at >> 9) & 1) as usize];
+                super::texcheck::check(self, t, super::texcheck::gs_effective(t), 0);
             }
             if cx != self.cur {
                 self.cur = cx;
@@ -814,6 +875,20 @@ impl Gs {
                 }
             }
             self.pend_seen = self.pend_gen;
+        }
+        if self.ovl.on && self.ovl.layer && self.layer_capture(ty, &vs, at) {
+            return; // a world layer the engine draws natively (layer_tris.rs)
+        }
+        if self.ovl.on && self.ovl.fx && self.fx_capture(ty, &vs, at) {
+            return; // an effect-program prim the engine draws natively from its input record (fx_native.rs)
+        }
+        if self.ovl.on && self.ovl.layer && self.cur.ovl {
+            // A world layer the native draw does not take (gs_layers.rs `mode`: another ALPHA, no texture, a cut-out, RAC2_LAYERS=0) is
+            // drawn here, GS-depth-tested against depth planes that in an overlay field still hold the last world drawn into them (the
+            // live fields skip the world programs and the pre-HUD clears): the level-14 lava (ALPHA 0x88) failed that test everywhere
+            // and was drawn by neither path [C: lane lav, q60903]. Cleared once per field; the overlay's own depth then hides what the
+            // native world covers (zlayer.rs, `Ctx::ozfx`).
+            self.menu_z_reset();
         }
         if self.ovl.skip_hud && self.cur.ovl && !self.cur.ozfx {
             return; // a HUD prim the GPU capture draws (gs_overlay.rs `set_hud_skip`)
@@ -840,6 +915,7 @@ impl Gs {
     /// RGBA8 of the w x h frame-buffer rectangle at (x0, y0) with the stored alpha (the CRTC's read); only the deferred
     /// uploads that touch the rectangle's blocks are applied.
     pub fn read_rect(&mut self, fbp_blocks: u32, fbw: u32, psm: u32, x0: u32, y0: u32, w: u32, h: u32) -> Vec<u8> {
+        super::primlog::frame_mark();
         let (lo, hi) = span(psm, fbp_blocks, fbw, x0, y0, w, h);
         self.flush(lo, hi);
         self.finish();

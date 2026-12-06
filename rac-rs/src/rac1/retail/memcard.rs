@@ -141,13 +141,17 @@ pub struct Saver {
 	base: Option<u64>,
 	/// The card as it was when the title boot began (title_boot.rs): while this is Some nothing is written to card.bin.
 	held: Option<ee_oracle::mc::Mc>,
+	/// A write that failed (file locked, disk full): the earliest time to try again. `flush` tries at once.
+	retry: Option<std::time::Instant>,
+	/// How the dump is written (tests swap it).
+	write: fn(&[u8]) -> std::io::Result<()>,
 }
 
 impl Saver {
 	pub fn new(m: &Machine) -> Saver {
 		let mc = &m.cpu.mc;
 		let base = if mc.loaded { Some(content_hash(mc)) } else { base_hash(mc) };
-		Saver { seen: mc.r#gen, base, held: None }
+		Saver { seen: mc.r#gen, base, held: None, retry: None, write: write_dump }
 	}
 
 	/// Keeps the card as it is now and writes nothing to card.bin until `release`.
@@ -176,44 +180,65 @@ impl Saver {
 		self.seen = m.cpu.mc.r#gen;
 	}
 
-	/// Call after every `Machine::frame`: cheap (one integer compare) unless mcserv was called.
+	/// Call after every `Machine::frame`: cheap (one integer compare) unless mcserv was called or a write failed.
 	pub fn after_field(&mut self, m: &Machine) {
+		self.step(m, false);
+	}
+
+	/// `force`: ignore the retry delay (exit).
+	fn step(&mut self, m: &Machine, force: bool) {
 		let mc = &m.cpu.mc;
 		if self.held.is_some() {
 			self.seen = mc.r#gen;
+			self.retry = None;
 			return;
 		}
-		if mc.r#gen == self.seen || !mc.loaded || mc.fds.iter().any(|f| f.is_some()) {
+		if (mc.r#gen == self.seen && self.retry.is_none()) || !mc.loaded || mc.fds.iter().any(|f| f.is_some()) {
 			return;
+		}
+		if let Some(t) = self.retry {
+			if !force && std::time::Instant::now() < t {
+				return;
+			}
 		}
 		self.seen = mc.r#gen;
 		let h = content_hash(mc);
 		match self.base {
-			Some(b) if b == h => return,
+			Some(b) if b == h => {
+				self.retry = None;
+				return;
+			}
 			None => {
 				self.base = Some(h);
+				self.retry = None;
 				return;
 			}
 			_ => {}
 		}
-		match write_dump(&dump(m)) {
+		match (self.write)(&dump(m)) {
 			Ok(()) => {
 				self.base = Some(h);
+				if self.retry.take().is_some() {
+					eprintln!("memcard: write works again");
+				}
 				eprintln!("memcard: saved {}", card_file().display())
 			}
-			Err(e) => eprintln!("memcard: cannot write {}: {e}", card_file().display()),
+			Err(e) => {
+				if self.retry.is_none() {
+					eprintln!("memcard: cannot write {}: {e} (trying again every 2 s)", card_file().display());
+				}
+				self.retry = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+			}
 		}
 	}
 
-	/// At exit: writes a pending change even if a file was still open (the game closes it before the card idles, so
-	/// this only matters when the window is closed mid-save).
+	/// At exit: writes a pending change (or retries a failed write) when the card is loaded and no file is open
+	/// (the game closes it before the card idles; a window closed mid-save leaves the last complete state).
 	pub fn flush(&mut self, m: &Machine) {
 		if self.held.is_some() {
 			return;
 		}
-		if m.cpu.mc.r#gen != self.seen && m.cpu.mc.loaded && m.cpu.mc.fds.iter().all(|f| f.is_none()) {
-			self.after_field(m);
-		}
+		self.step(m, true);
 	}
 }
 
@@ -221,9 +246,13 @@ impl Saver {
 mod tests {
 	use super::*;
 
+	/// Both tests below set `RAC_PLAYER_DIR` (process-wide): one at a time.
+	static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 	/// The card dump round-trips: a file created on card 0 comes back after `restore_bytes` on a fresh machine.
 	#[test]
 	fn card_dump_round_trips() {
+		let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../oracle/states/fg1/4_0159");
 		let mut a = Machine::load(dir);
 		let img = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../oracle/memcards/Mcd001.ps2")).expect("base card image");
@@ -273,5 +302,37 @@ mod tests {
 		c.cpu.mc.bump();
 		s.after_field(&c);
 		assert!(!card_file().exists(), "base image load wrote the card");
+	}
+
+	fn failing(_: &[u8]) -> std::io::Result<()> {
+		Err(std::io::Error::other("locked"))
+	}
+
+	/// A failed write is kept pending and written later (retry delay, flush).
+	#[test]
+	fn failed_write_is_retried() {
+		let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../oracle/states/fg1/4_0159");
+		let mut b = Machine::load(dir);
+		let img = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../oracle/memcards/Mcd001.ps2")).expect("base card image");
+		b.cpu.mc.cards[0] = Some(ee_oracle::mc::Card::parse(&img).expect("parse"));
+		b.cpu.mc.loaded = true;
+		b.cpu.mc.fds = (0..3).map(|_| None).collect();
+		b.cpu.mc.bump();
+		unsafe { std::env::set_var("RAC_PLAYER_DIR", concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/player_test_retry")) };
+		let _ = std::fs::remove_file(card_file());
+		let mut s = Saver::new(&b);
+		s.write = failing;
+		b.cpu.mc.cards[0].as_mut().unwrap().root.kids.last_mut().unwrap().data.push(9);
+		b.cpu.mc.bump();
+		s.after_field(&b);
+		assert!(s.retry.is_some() && !card_file().exists());
+		// Within the delay nothing is tried; at exit the (now working) write goes through.
+		s.write = write_dump;
+		s.after_field(&b);
+		assert!(!card_file().exists(), "retried before the delay");
+		s.flush(&b);
+		assert!(card_file().exists() && s.retry.is_none());
+		assert_eq!(std::fs::read(card_file()).unwrap(), dump(&b));
 	}
 }

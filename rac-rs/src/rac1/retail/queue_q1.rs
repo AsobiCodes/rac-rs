@@ -101,7 +101,7 @@ pub fn fill(m: &Machine, level: u32, glows: &mut Vec<([f32; 3], f32, f32, u32)>,
 		if let Some(&(_, _, hash, patches)) = (*crate::retail::disc::pick(&GLASS_FN, &GLASS_FN_USA)).iter().find(|g| g.0 == level && g.1 == f) {
 			if !done.contains(&f) {
 				done.push(f);
-				if code_hash(m, f) == hash {
+				if code_is(m, f, hash) {
 					glass(m, level, f, patches, strips);
 				}
 			}
@@ -151,7 +151,7 @@ const POOLS_USA: (u32, u32, [usize; 2], [u8; 2], u32, f32) = (0x1f5480, 0x2f, [0
 
 fn hoven_pools(m: &Machine, out: &mut Vec<WorldStrip>) {
 	let queued = (0..m.rd32(0x15f42c).min(0x40)).any(|i| m.rd32(va(0x16e080) + 4 * i) == (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA))[0].0);
-	if !queued || (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA)).iter().any(|&(f, h)| code_hash(m, f) != h) {
+	if !queued || (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA)).iter().any(|&(f, h)| !code_is(m, f, h)) {
 		return;
 	}
 	let (table, count, tex, fix, cam, far) = *crate::retail::disc::pick(&POOLS, &POOLS_USA);
@@ -269,13 +269,71 @@ const GLASS_FN_USA: [(u32, u32, u32, u32); 10] = [
 
 /// FNV-1a over the first 0x100 bytes (0x40 words) of the function at `f`.
 pub(super) fn code_hash(m: &Machine, f: u32) -> u32 {
+	fnv_words(code_words(m, f).into_iter())
+}
+
+fn fnv_words(words: impl Iterator<Item = u32>) -> u32 {
 	let mut h = 0x811c_9dc5u32;
-	for k in 0..0x40 {
-		for b in m.rd32(f + 4 * k).to_le_bytes() {
+	for w in words {
+		for b in w.to_le_bytes() {
 			h = (h ^ b as u32).wrapping_mul(0x0100_0193);
 		}
 	}
 	h
+}
+
+/// A code word without the fields the USA build relocates: `j` / `jal` keep the opcode, an I-type word (lui / addiu / ori /
+/// loads / stores / branches) its opcode and registers (the 16-bit immediate holds address halves), R-type words stay whole.
+fn reloc_mask(w: u32) -> u32 {
+	match w >> 26 {
+		0 => w,
+		2 | 3 => w & 0xfc00_0000,
+		_ => w & 0xffff_0000,
+	}
+}
+
+/// The first 0x40 code words of the function at `f`.
+fn code_words(m: &Machine, f: u32) -> [u32; 0x40] {
+	std::array::from_fn(|k| m.rd32(f + 4 * k as u32))
+}
+
+/// The masked hash of the code a PAL `code_hash` names: the same function on the USA disc holds other jal targets and address
+/// halves (all 18 rows: the raw hash of every USA twin differs, the masked hash equals the PAL one) [C: both discs' level
+/// images, scratch_v052/runs/B/audit/hashes.py]. (PAL `code_hash`, masked hash.)
+const MASKED: [(u32, u32); 18] = [
+	(0x012d_e745, 0x03dd_20b2),
+	(0x85ef_dfcc, 0x5231_32af),
+	(0x5f5b_76c1, 0xd182_6e62),
+	(0xe462_ea3a, 0xb09e_0722),
+	(0x9c28_a011, 0x7c7d_77ce),
+	(0x7e95_3950, 0x424c_5bc7),
+	(0xea65_985b, 0x7c7d_77ce),
+	(0x72a3_ca4d, 0x7c7d_77ce),
+	(0xeb2f_8f15, 0x30b9_24b1),
+	(0xd948_5226, 0x78d3_de4a),
+	(0xd857_cb0f, 0x30b9_24b1),
+	(0xbff3_01aa, 0x78d3_de4a),
+	(0xe531_3eba, 0x30b9_24b1),
+	(0x4aaf_107f, 0x78d3_de4a),
+	(0xb452_b8ea, 0xd401_0f75),
+	(0x1a85_106f, 0x78ad_61bc),
+	(0xa7dd_15b0, 0x4de7_7300),
+	(0x7bc0_b2b0, 0x4de7_7300),
+];
+
+/// Whether the function at `f` is the code whose PAL `code_hash` is `pal_hash`. PAL: that raw hash (unchanged). USA: the
+/// relocation-masked hash (#105 Veldin orbit water, Hoven pools, Kalebo III / Veldin orbit glass: the raw PAL hash never matched
+/// the USA code, so those surfaces were never drawn on the USA disc).
+pub(super) fn code_is(m: &Machine, f: u32, pal_hash: u32) -> bool {
+	words_are(crate::retail::disc::usa(), &code_words(m, f), pal_hash)
+}
+
+/// `code_is` on the first 0x40 code words (`usa`: the USA rule).
+fn words_are(usa: bool, words: &[u32; 0x40], pal_hash: u32) -> bool {
+	if !usa {
+		return fnv_words(words.iter().copied()) == pal_hash;
+	}
+	MASKED.iter().find(|r| r.0 == pal_hash).is_some_and(|r| fnv_words(words.iter().map(|&w| reloc_mask(w))) == r.1)
 }
 
 /// (fx texture, GS FIX, UV scale, camera position address) of the glass of `level`: the camera is the vec4 the UV builder subtracts
@@ -491,3 +549,7 @@ pub fn ocean(m: &Machine, level: u32) -> Option<std::sync::Arc<crate::ocean::Oce
 pub fn claims(level: u32, f: u32) -> bool {
 	(*crate::retail::disc::pick(&ORB_FN, &ORB_FN_USA)).contains(&(level, f)) || (*crate::retail::disc::pick(&TRANSPORT_FN, &TRANSPORT_FN_USA)).iter().any(|t| t.0 == level && t.1 == f) || (*crate::retail::disc::pick(&STRIP_FN, &STRIP_FN_USA)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick(&GLASS_FN, &GLASS_FN_USA)).iter().any(|g| g.0 == level && g.1 == f)
 }
+
+#[cfg(test)]
+#[path = "queue_q1_tests.rs"]
+mod tests;

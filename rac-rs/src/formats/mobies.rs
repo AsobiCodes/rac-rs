@@ -66,6 +66,12 @@ pub struct MobyClass {
 	/// packets [byte_a, LOD end) for FUN_00255480, which overwrites their per-vertex lit colours with
 	/// the moby's +0x90 RGBA. `mesh.positions.len()` when byte_a >= high_lod_count (no override).
 	pub colour_start: usize,
+	/// Class header byte 8: the joint count.
+	pub joints: usize,
+	/// First vertex of the second-to-last packet of the LOD (the packet R&C2 gives the colour override array, [I] see rac2/props.rs).
+	pub second_last_start: usize,
+	/// First vertex of the last packet of the LOD = the end of the second-to-last packet's range; 0 when the LOD has under 2 packets.
+	pub last_start: usize,
 	/// Class header +0x40: the default tail colour word (R = low byte, 0x80 = 1.0 per channel; 0 = none), copied to the moby's
 	/// +0x90 at spawn (FUN_00263020 / FUN_0024e540); see `glow_rgb`.
 	pub glow: u32,
@@ -437,8 +443,16 @@ pub(crate) fn decode_class(game: Game, block: &[u8], remap: Option<&[u8]>, id: u
 	let mut untextured = 0;
 	let mut flat: Vec<[u32; 3]> = Vec::new();
 	let mut colour_start = usize::MAX;
+	let mut second_last_start = 0;
+	let mut last_start = 0;
 	for (packet_id, entry) in table.chunks_exact(16).take(high).enumerate() {
 		let wrap = |e: String| format!("packet {packet_id}: {e}");
+		if packet_id + 2 == high {
+			second_last_start = mesh.positions.len();
+		}
+		if packet_id + 1 == high && high >= 2 {
+			last_start = mesh.positions.len();
+		}
 		if packet_id == header[0x0a] as usize {
 			colour_start = mesh.positions.len();
 		}
@@ -509,7 +523,7 @@ pub(crate) fn decode_class(game: Game, block: &[u8], remap: Option<&[u8]>, id: u
 	let kind = class_kind(header)?;
 	let shadow_prims = shadow_prims(block, header, scale).unwrap_or_default();
 	mesh.normals = normals.clone();
-	Ok(MobyClass {  mesh,  scale: scale * 1024.0, skin, normals,  flat, colour_start, glow, bsphere, collision, metal, kind, shadow_prims })
+	Ok(MobyClass {  mesh,  scale: scale * 1024.0, skin, normals,  flat, colour_start, joints: joint_count, second_last_start, last_start, glow, bsphere, collision, metal, kind, shadow_prims })
 }
 
 /// A packet's vertex table header in the order (transfers, two-joint, three-joint, main, duplicates, transfer count, array offset,
@@ -678,7 +692,7 @@ pub fn reset_k_table() {
 }
 
 /// The key code of a raw 12-bit TEX1 K (interned; 0 when the table of 15 is full, which draws that material with the plain sample).
-fn intern_k(k: u32) -> u32 {
+pub fn intern_k(k: u32) -> u32 {
 	with_ks(|t| match t.iter().position(|&x| x == k) {
 		Some(i) => i as u32 + 1,
 		None if t.len() < 15 => {

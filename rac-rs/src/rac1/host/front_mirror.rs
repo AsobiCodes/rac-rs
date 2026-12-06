@@ -123,7 +123,7 @@ impl App {
 				}
 				// A new movie ends a held last picture's hold (as handler.rs's MOVIE_HOLD does; its first frame resets the tint).
 				self.fm_movie_hold = false;
-				self.movie = Some(fmv::player::Player::start(&self.iso_path, &m, lang, self.audio.as_mut()));
+				self.movie = Some(crate::retail::fmv_bridge::start_player(&self.iso_path, &m, lang, self.audio.as_mut(), q.gain()));
 			}
 			if let Some(g) = &self.gpu {
 				r.set_aspect(g.config.width as f32 / g.config.height.max(1) as f32);

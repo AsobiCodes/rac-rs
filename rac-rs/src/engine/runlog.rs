@@ -181,6 +181,78 @@ fn waits_now() -> String {
 	if w.is_empty() { "none named".into() } else { w.join("; ") }
 }
 
+/// [PC] A thread's step marker for the watchdog's notes (rac-rs#126: the game thread hung after a death and the log could not
+/// say where: its waits were not `waiting` guards). `set` is two relaxed atomic accesses, no lock, no allocation, no log line,
+/// so a thread can mark every step of every field; `watch` registers it once (on that thread) and the stall notes then name
+/// the step it is in, how many laps (fields) it made, and print that thread's calls.
+pub struct Phase {
+	steps: &'static [&'static str],
+	at: AtomicUsize,
+	laps: AtomicU64,
+}
+
+impl Phase {
+	pub const fn new(steps: &'static [&'static str]) -> Phase {
+		Phase { steps, at: AtomicUsize::new(usize::MAX), laps: AtomicU64::new(0) }
+	}
+
+	/// The owning thread is now at step `i` (an index into `steps`); step 0 starts a new lap. Only the owning thread calls it.
+	#[inline]
+	pub fn set(&self, i: usize) {
+		if i == 0 {
+			// One writer: a plain load + store, not a locked add.
+			self.laps.store(self.laps.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+		}
+		self.at.store(i, Ordering::Relaxed);
+	}
+
+	/// "field_post (lap 8801)" / "not started".
+	pub fn text(&self) -> String {
+		let i = self.at.load(Ordering::Relaxed);
+		match self.steps.get(i) {
+			Some(s) => format!("{s} (lap {})", self.laps.load(Ordering::Relaxed)),
+			None if i == usize::MAX => "not started".into(),
+			None => format!("step {i} (lap {})", self.laps.load(Ordering::Relaxed)),
+		}
+	}
+}
+
+/// The watched step markers: thread, marker, the thread's Windows id (its stack in the notes).
+static PHASES: Mutex<Vec<(Arc<str>, &'static Phase, u32)>> = Mutex::new(Vec::new());
+/// Thread names (as given to `std::thread::Builder::name`, also threads of other crates such as the oracle's "ee") whose calls
+/// the stall notes print besides the main thread and the waiting ones (`watch_names`).
+static WATCH_NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Registers `p` as the calling thread's step marker (once per thread; a second call from another thread moves it there).
+pub fn watch(p: &'static Phase) {
+	let thread = LABEL.with(|l| l.get_or_init(|| std::thread::current().name().unwrap_or("unnamed").into()).clone());
+	#[cfg(windows)]
+	let tid = win::thread_id();
+	#[cfg(not(windows))]
+	let tid = 0;
+	if let Ok(mut v) = PHASES.lock() {
+		v.retain(|e| !std::ptr::eq(e.1, p));
+		v.push((thread, p, tid));
+	}
+}
+
+/// The stall notes also print the calls of the threads with these names (a game's own threads that can block the field loop).
+pub fn watch_names(names: &[&'static str]) {
+	if let Ok(mut v) = WATCH_NAMES.lock() {
+		for n in names {
+			if !v.contains(n) {
+				v.push(n);
+			}
+		}
+	}
+}
+
+/// "retail: field_post (lap 8801)" for every watched marker, or "none".
+fn phases_now() -> String {
+	let p = PHASES.lock().map(|v| v.iter().map(|(t, p, _)| format!("{t}: {}", p.text())).collect::<Vec<_>>()).unwrap_or_default();
+	if p.is_empty() { "none".into() } else { p.join("; ") }
+}
+
 /// [PC] RAC_DIAG (diag.rs): the run log's system line (OS, CPU, logical CPUs, RAM; Windows only, else empty).
 pub(crate) fn system_summary() -> String {
 	#[cfg(windows)]
@@ -266,6 +338,85 @@ mod win {
 		fn ResumeThread(h: *mut c_void) -> u32;
 		fn GetThreadContext(h: *mut c_void, ctx: *mut c_void) -> i32;
 		fn CloseHandle(h: *mut c_void) -> i32;
+		fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+		fn Thread32First(snap: *mut c_void, e: *mut ThreadEntry) -> i32;
+		fn Thread32Next(snap: *mut c_void, e: *mut ThreadEntry) -> i32;
+		fn GetCurrentProcessId() -> u32;
+		fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+		fn LocalFree(p: *mut c_void) -> *mut c_void;
+	}
+
+	/// THREADENTRY32.
+	#[repr(C)]
+	struct ThreadEntry {
+		size: u32,
+		usage: u32,
+		tid: u32,
+		pid: u32,
+		base_pri: i32,
+		delta_pri: i32,
+		flags: u32,
+	}
+
+	type GetDesc = unsafe extern "system" fn(h: *mut c_void, out: *mut *mut u16) -> i32;
+
+	/// The ids of this process's threads whose names are in `names` (Windows 10 1607+ thread descriptions; looked up at run
+	/// time so older systems simply find none).
+	fn threads_named(names: &[&'static str]) -> Vec<(String, u32)> {
+		let mut out = Vec::new();
+		if names.is_empty() {
+			return out;
+		}
+		let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+		// SAFETY: plain module / export lookups; a null result is handled.
+		let f = unsafe { GetProcAddress(GetModuleHandleW(k32.as_ptr()), c"GetThreadDescription".as_ptr().cast()) };
+		if f.is_null() {
+			return out;
+		}
+		// SAFETY: the export has this signature.
+		let get: GetDesc = unsafe { std::mem::transmute::<*mut c_void, GetDesc>(f) };
+		// SAFETY: TH32CS_SNAPTHREAD; the handle is closed below.
+		let snap = unsafe { CreateToolhelp32Snapshot(4, 0) };
+		if snap.is_null() || snap as isize == -1 {
+			return out;
+		}
+		// SAFETY: plain query.
+		let pid = unsafe { GetCurrentProcessId() };
+		let mut e = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, usage: 0, tid: 0, pid: 0, base_pri: 0, delta_pri: 0, flags: 0 };
+		// SAFETY: `e` is a THREADENTRY32 with its size set; the snapshot is valid.
+		let mut ok = unsafe { Thread32First(snap, &mut e) } != 0;
+		while ok {
+			if e.pid == pid {
+				// SAFETY: THREAD_QUERY_LIMITED_INFORMATION; null on failure; closed below.
+				let h = unsafe { OpenThread(0x800, 0, e.tid) };
+				if !h.is_null() {
+					let mut p: *mut u16 = std::ptr::null_mut();
+					// SAFETY: on success `p` is a NUL-terminated wide string freed with LocalFree.
+					if unsafe { get(h, &mut p) } >= 0 && !p.is_null() {
+						let mut n = 0;
+						// SAFETY: reads up to the NUL of the string the call returned.
+						while n < 256 && unsafe { *p.add(n) } != 0 {
+							n += 1;
+						}
+						// SAFETY: `n` u16 of the string are readable.
+						let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+						// SAFETY: the description's buffer.
+						unsafe { LocalFree(p.cast()) };
+						if names.iter().any(|w| *w == name) {
+							out.push((name, e.tid));
+						}
+					}
+					// SAFETY: the handle opened above.
+					unsafe { CloseHandle(h) };
+				}
+			}
+			e.size = std::mem::size_of::<ThreadEntry>() as u32;
+			// SAFETY: as for Thread32First.
+			ok = unsafe { Thread32Next(snap, &mut e) } != 0;
+		}
+		// SAFETY: the snapshot handle.
+		unsafe { CloseHandle(snap) };
+		out
 	}
 
 	#[cfg(target_arch = "x86_64")]
@@ -588,6 +739,21 @@ mod win {
 			}
 		}
 		threads.truncate(8);
+		// The threads with a step marker and the watched names (rac-rs#126), even when they hold no named wait.
+		if let Ok(p) = PHASES.lock() {
+			for (t, _, tid) in p.iter() {
+				if *tid != 0 && threads.iter().all(|x| x.1 != *tid) {
+					threads.push((t.to_string(), *tid));
+				}
+			}
+		}
+		let names = WATCH_NAMES.lock().map(|v| v.clone()).unwrap_or_default();
+		for (t, tid) in threads_named(&names) {
+			if threads.iter().all(|x| x.1 != tid) {
+				threads.push((t, tid));
+			}
+		}
+		threads.truncate(16);
 		let syms = syms.get_or_insert_with(Syms::load).as_ref();
 		for (name, tid) in threads {
 			let mut pcs = [0usize; 48];
@@ -738,11 +904,12 @@ mod win {
 					_ => "unknown".into(),
 				};
 				eprintln!(
-					"runlog: +{:.3} {} for {s} s; last load step: {}; main thread CPU meanwhile: {cpu}; waits: {}",
+					"runlog: +{:.3} {} for {s} s; last load step: {}; main thread CPU meanwhile: {cpu}; waits: {}; steps: {}",
 					secs(),
 					if had_window { "the window has not answered" } else { "no game window yet" },
 					if step.is_empty() { "none" } else { step.as_str() },
-					waits_now()
+					waits_now(),
+					phases_now()
 				);
 				// Where the threads are, at the first note and again at the minute (moved: slow; the same: stuck).
 				if notes == 1 || STALL_NOTES[notes - 1] == 60 {

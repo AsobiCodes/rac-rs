@@ -175,7 +175,7 @@ pub struct Trx {
 }
 
 /// Pixels one qword of IMAGE data carries for a destination format (CT24 drops the last 8 bits).
-fn px_per_qword(psm: u32) -> u64 {
+pub(crate) fn px_per_qword(psm: u32) -> u64 {
     (128 / bpp(psm)) as u64
 }
 

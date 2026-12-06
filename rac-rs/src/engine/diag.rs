@@ -6,13 +6,14 @@
 //!   of viewer/passtime.rs, the cost counters, causes, the game's facts through `Pack::diag_facts`), `M` rows for the mark key.
 //! - `spikes.txt`: every frame over max(2x the last non-load second's median, 25 ms) with its CPU breakdown, the causes seen in it
 //!   (load step, pipeline build, texture upload, swapchain, screenshot, options save) and its second's row.
-//! - `mark_N.png`: F9 (`MARK_KEY`) writes an M row and saves the picture.
+//! - `mark_N.png`: the pack's mark key (default F9, `MARK_KEY`) writes an M row and saves the picture.
 //!
 //! Reuses the frame profiler (profile.rs runs without printing while this is on) and the pass timer (passtime.rs keeps a second
 //! accumulator for `gpu_take`). The render thread only aggregates; the text goes to a writer thread (session.rs). Off: every hook
 //! is one `OnceLock` read. Game-neutral: game facts only through `Pack::diag_facts` (default: none).
 
 mod session;
+pub mod outside;
 pub mod stats;
 mod system;
 
@@ -40,6 +41,13 @@ pub const SMOKE_FIRES: usize = 4;
 
 /// The mark key: unused by the game's default binds, the debug keys and the dev tools (RAC_SMOOTH_KEY test launchers also use it).
 pub const MARK_KEY: winit::keyboard::KeyCode = winit::keyboard::KeyCode::F9;
+
+/// [b51 G5] The pack's mark key (`Pack::diag_mark_key`; default `MARK_KEY`).
+fn mark_key() -> winit::keyboard::KeyCode {
+	crate::pack::get().diag_mark_key
+}
+
+pub use outside::{game_field, note_tail};
 
 /// Full spike records per second (the rest are counted only).
 const SPIKES_PER_SECOND: u32 = 5;
@@ -74,7 +82,7 @@ fn session() -> Option<&'static session::Session> {
 		let opts = std::fs::read_to_string(crate::pcopts::file()).unwrap_or_default();
 		let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
 		s.append("system.txt", system::start_text(&stamp, &opts, exe_dir.as_deref()));
-		s.append("perf.csv", stats::header() + "\n");
+		s.append("perf.csv", stats::header() + if detail() { outside::header() } else { "" } + "\n");
 		*OPTS.lock().unwrap_or_else(|e| e.into_inner()) = opts;
 		eprintln!("diag: recording to {}", s.dir.display());
 		Some(s)
@@ -110,7 +118,7 @@ pub fn count(k: usize, n: usize) {
 
 /// A key press of the game window (host): the mark key asks for an M row and a picture.
 pub fn key(k: winit::keyboard::KeyCode, pressed: bool, repeat: bool) {
-	if on() && pressed && !repeat && k == MARK_KEY {
+	if on() && pressed && !repeat && k == mark_key() {
 		MARKS.fetch_add(1, Relaxed);
 		MARK.store(true, Relaxed);
 		SHOT.store(true, Relaxed);
@@ -211,8 +219,9 @@ thread_local! {
 }
 
 /// One display frame ended (viewer/profile.rs `frame_end`, render thread): the redraw's phase times (ms) and its spans.
-pub fn frame(phase_names: &[&'static str; PHASES], phase_ms: &[f32; PHASES], redraw_ms: f32, ticks: u32, spans: &[(&'static str, std::time::Duration, u32)]) {
+pub fn frame(phase_names: &[&'static str; PHASES], phase_ms: &[f32; PHASES], redraw_ms: f32, ticks: u32, spans: &[(&'static str, std::time::Duration, u32)], gap_ms: f32) {
 	let Some(s) = session() else { return };
+	let out = detail().then(|| outside::take(gap_ms));
 	let now = Instant::now();
 	let causes = PENDING.swap(0, Relaxed);
 	AGG.with(|a| {
@@ -221,10 +230,26 @@ pub fn frame(phase_names: &[&'static str; PHASES], phase_ms: &[f32; PHASES], red
 		let interval = a.last.map(|l| (now - l).as_secs_f32() * 1000.0);
 		a.last = Some(now);
 		a.sec.add(interval, ticks, phase_ms, causes);
-		if let Some(i) = interval.filter(|&i| i > stats::spike_limit(a.median)) {
+		if let Some(o) = &out {
+			a.sec.ext.add(o);
+		}
+		let limit = if out.is_some() { outside::block_limit(a.median) } else { stats::spike_limit(a.median) };
+		if let Some(i) = interval.filter(|&i| i > limit) {
 			a.sec.spikes += 1;
-			if a.sec.spikes <= SPIKES_PER_SECOND {
+			// detail mode: more blocks per second, and at most BLOCKS_PER_FILE in the session (the rest are only counted)
+			let (per_second, room) = match out {
+				Some(_) => (outside::BLOCKS_PER_SECOND, BLOCKS.load(Relaxed) < outside::BLOCKS_PER_FILE),
+				None => (SPIKES_PER_SECOND, true),
+			};
+			if a.sec.spikes <= per_second && room {
 				a.spikes += &spike_text(i, a.median, redraw_ms, ticks, phase_names, phase_ms, spans, causes);
+				if let Some(o) = &out {
+					a.spikes += &outside::block_line(redraw_ms, o);
+					a.sec.ext.blocks += 1;
+					if BLOCKS.fetch_add(1, Relaxed) + 1 == outside::BLOCKS_PER_FILE {
+						a.spikes += "  (block limit of this file reached: later spikes are only counted in perf.csv)\n";
+					}
+				}
 			}
 		}
 		if MARK.swap(false, Relaxed) {
@@ -251,7 +276,7 @@ pub fn frame(phase_names: &[&'static str; PHASES], phase_ms: &[f32; PHASES], red
 			a.median = stats::next_median(a.median, a.sec.rates(secs).4, a.sec.causes);
 			s.append("perf.csv", r.clone() + "\n");
 			if !a.spikes.is_empty() {
-				let extra = a.sec.spikes.saturating_sub(SPIKES_PER_SECOND);
+				let extra = a.sec.spikes.saturating_sub(if out.is_some() { outside::BLOCKS_PER_SECOND } else { SPIKES_PER_SECOND });
 				let more = if extra > 0 { format!("  (+{extra} more spikes this second)\n") } else { String::new() };
 				s.append("spikes.txt", format!("{}{more}  second: {r}\n\n", std::mem::take(&mut a.spikes)));
 			}
@@ -276,8 +301,17 @@ fn row_text(sec: &Second, kind: &str, secs: f32, f: &Facts, gpu: &GpuSecond, pre
 	let (w, r) = SIZES.lock().map(|s| s.clone()).unwrap_or_default();
 	let up = crate::viewer::upscale_choice::KINDS.get(crate::viewer::upscale_choice::kind() as usize).copied().unwrap_or("?");
 	let fg = crate::viewer::fgen_choice::KINDS.get(crate::viewer::fgen_choice::started() as usize).copied().unwrap_or("?");
-	stats::row(sec, &stats::RowIn { kind, t: t_now(), secs, facts: f, gpu, counts, window: &w, render: &r, upscaler: up, fg, presented, low1 })
+	let base = stats::row(sec, &stats::RowIn { kind, t: t_now(), secs, facts: f, gpu, counts, window: &w, render: &r, upscaler: up, fg, presented, low1 });
+	if detail() { base + &outside::row(&sec.ext) } else { base }
 }
+
+/// [b51 G5] The pack asks for the detailed record (`Pack::diag_detail`).
+fn detail() -> bool {
+	crate::pack::get().diag_detail
+}
+
+/// Blocks written in this session (detail mode's file cap).
+static BLOCKS: AtomicU32 = AtomicU32::new(0);
 
 #[allow(clippy::too_many_arguments)]
 fn spike_text(interval: f32, median: f32, redraw_ms: f32, ticks: u32, names: &[&'static str; PHASES], ph: &[f32; PHASES], spans: &[(&'static str, std::time::Duration, u32)], causes: u32) -> String {

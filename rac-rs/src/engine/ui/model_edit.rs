@@ -12,6 +12,7 @@ impl Model {
 			RowKind::Toggle => v == 0 || v == 1,
 			RowKind::Slider { min, max, .. } => v >= min && v <= max,
 			RowKind::Preset => false,
+			RowKind::Bind => (0..=3).contains(&v),
 		}
 	}
 
@@ -20,7 +21,8 @@ impl Model {
 	/// lands on that default writes nothing, so the game keeps the choice it cannot run now (review R28 m2: the options file keeps
 	/// `upscaler=fsr1` / `dlss` on a PC without the DLLs).
 	fn put(&mut self, i: usize, v: i32, sound: bool) {
-		if !self.valid(i, v) || self.value(i) == v {
+		// [b59 M] A dimmed row (ui/live.rs `set_dim`) keeps its value.
+		if !self.valid(i, v) || self.value(i) == v || self.rows.get(i).is_some_and(|r| super::live::dim(r.row.id)) {
 			return;
 		}
 		self.vals[i] = v;
@@ -39,6 +41,9 @@ impl Model {
 	/// ends, the Preset row goes to the next preset (from Custom to the last one).
 	pub fn step_row(&mut self, i: usize, dir: i32) {
 		let Some(r) = self.rows.get(i).map(|r| r.row) else { return };
+		if self.dead(i) {
+			return; // [PC] greyed: the value is kept as it is
+		}
 		let v = self.value(i);
 		match r.kind {
 			RowKind::Choice => {
@@ -49,6 +54,7 @@ impl Model {
 				}
 			}
 			RowKind::Toggle => self.set_value(i, 1 - v),
+			RowKind::Bind => self.fire(i, if dir > 0 { 1 } else { 2 }),
 			RowKind::Slider { min, max, step, .. } => self.set_value(i, (v + dir.signum() * step.max(1)).clamp(min, max.max(min))),
 			RowKind::Preset => {
 				let n = self.menu.presets.len() as i32;
@@ -61,6 +67,12 @@ impl Model {
 				}
 			}
 		}
+	}
+
+	/// [PC] A Bind row reports `v` (1 capture slot 1, 2 capture slot 2, 3 clear) without keeping it: the row's value stays 0.
+	fn fire(&mut self, i: usize, v: i32) {
+		self.changes.push(Change { id: self.rows[i].row.id, value: v });
+		self.sound(UiSound::Select);
 	}
 
 	pub fn step(&mut self, dir: i32) {
@@ -77,8 +89,13 @@ impl Model {
 	/// The focused row back to its default (the Preset row: the reset preset).
 	pub fn reset(&mut self) {
 		let Some(r) = self.rows.get(self.focus).map(|r| r.row) else { return };
+		if self.dead(self.focus) {
+			return; // [PC] greyed
+		}
 		if r.kind == RowKind::Preset {
 			self.apply_preset(self.menu.preset_reset);
+		} else if r.kind == RowKind::Bind {
+			self.fire(self.focus, 3);
 		} else {
 			self.set_value(self.focus, r.def);
 		}
@@ -87,6 +104,9 @@ impl Model {
 	/// Slider row `i` to the position `t` (0..1) of its track, snapped to its step (while dragging: no sound).
 	pub fn slider_to(&mut self, i: usize, t: f32) {
 		let Some(RowKind::Slider { min, max, step, .. }) = self.rows.get(i).map(|r| r.row.kind) else { return };
+		if self.dead(i) {
+			return; // [PC] greyed
+		}
 		let (step, max) = (step.max(1), max.max(min)); // a step 0 / max < min table (`validate` reports it) never divides by zero
 		let n = ((max - min) as f32 * t.clamp(0.0, 1.0) / step as f32).round() as i32;
 		self.put(i, (min + n * step).clamp(min, max), false);
@@ -129,6 +149,17 @@ impl Model {
 	/// Does the screen show row `i` (user 2026-11-08: rows that do nothing right now are hidden, not dimmed)?
 	pub fn shown(&self, i: usize) -> bool {
 		!self.blocked(i)
+	}
+
+	/// [PC] The rule that greys row `i` right now (rows.rs `Dead`), None = the row is live. Follows the values on screen at once.
+	pub fn dead_rule_of(&self, i: usize) -> Option<&'static super::rows::Dead> {
+		let id = self.rows.get(i)?.row.id;
+		super::rows::dead_rule(self.menu.dead, id, &|k| super::live::running(k).or_else(|| self.value_of(k))) // J4: what really runs first
+	}
+
+	/// Is row `i` greyed right now (it does nothing in this situation: it ignores input and is drawn dim)?
+	pub fn dead(&self, i: usize) -> bool {
+		self.dead_rule_of(i).is_some()
 	}
 
 	/// The rule of row `i`'s dependency; while the row is blocked, the rule of the link that holds it (the root of a chain first), so
@@ -206,6 +237,7 @@ impl Model {
 			RowKind::Toggle => pick(&c.off_on[(v != 0) as usize], self.lang).to_string(),
 			RowKind::Slider { unit, .. } => format!("{v}{unit}"),
 			RowKind::Preset => self.preset_name(self.preset_index()),
+			RowKind::Bind => super::live::get(r.id, 0).unwrap_or_default(),
 		}
 	}
 

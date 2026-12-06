@@ -169,6 +169,13 @@ impl Geo {
 		(sh > 0.0 && x0 >= -0.5).then_some(Geo { sw, sh, x0: x0.max(0.0), pw })
 	}
 
+	/// [PC] The same for a picture `ar` (width / height) wide (R&C2's 16:9 picture); `new` is the 4:3 one.
+	fn with_aspect(sw: f32, sh: f32, ar: f32) -> Option<Geo> {
+		let pw = sh * ar;
+		let x0 = (sw - pw) * 0.5;
+		(sh > 0.0 && ar > 0.0 && x0 >= -0.5).then_some(Geo { sw, sh, x0: x0.max(0.0), pw })
+	}
+
 	/// The scale the cells really get: the HUD scale row's, but never more than lets the two top cells touch. With Corners they sit in
 	/// the window's corners (together at most `sw` wide), else they grow about the 4:3 picture's top corners (at most `pw`).
 	fn scale(&self, p: Place) -> f32 {
@@ -262,7 +269,15 @@ fn margin_runs(cut: Option<&[u8]>, flag: u8, from: f32) -> Vec<(f32, f32)> {
 /// (the caller keeps `edge_fill::quads`). `cut`: the rows where a HUD piece is cut at the picture's edge (`retail::edge_cut_rows`),
 /// used for the side margins (rows below the cells with Corners, all rows with 4:3).
 pub fn quads(tex: usize, sw: f32, sh: f32, tw: u32, th: u32, place: Place, cut: Option<&[u8]>) -> Option<Vec<Quad>> {
-	let g = Geo::new(sw, sh)?;
+	quads_in(Geo::new(sw, sh)?, tex, tw, th, place, cut)
+}
+
+/// [PC] `quads` for a picture of the shape `ar` (width / height) instead of 4:3 (R&C2's 16:9 picture; None when the window is narrower).
+pub fn quads_ar(tex: usize, sw: f32, sh: f32, ar: f32, tw: u32, th: u32, place: Place, cut: Option<&[u8]>) -> Option<Vec<Quad>> {
+	quads_in(Geo::with_aspect(sw, sh, ar)?, tex, tw, th, place, cut)
+}
+
+fn quads_in(g: Geo, tex: usize, tw: u32, th: u32, place: Place, cut: Option<&[u8]>) -> Option<Vec<Quad>> {
 	let q = |rect: [f32; 4], uv: [f32; 4]| Quad { tex, rect, uv, colour: [1.0; 4], angle: 0.0, corners: None };
 	let (htx, hty) = (0.5 / tw.max(1) as f32, 0.5 / th.max(1) as f32);
 	let mut out = vec![q([g.x0 + place.lw * g.pw, 0.0, (1.0 - place.lw - place.rw) * g.pw, g.sh], [place.lw, 0.0, 1.0 - place.rw, 1.0])];

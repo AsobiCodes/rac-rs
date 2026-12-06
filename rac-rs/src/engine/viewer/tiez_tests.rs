@@ -73,7 +73,7 @@ fn mark_and_z_split_fs_tie_at_its_z_write_and_full_alpha() {
 	// fs_tie draws alpha >= 0x40 with Z; the mark takes 0x40..0x7f, the Z pass only 0x80 (world_alpha 1.0).
 	assert!(super::WGSL.contains("if (ra * 128.0 < 64.0 || ra >= 1.0) { discard; }"));
 	assert!(super::WGSL.contains("if (world_alpha(world_texel(i)) < 1.0) { discard; }"));
-	assert!(crate::viewer::SHADER.contains("if (ra * 128.0 < 64.0) { discard; }\n\treturn vec4<f32>(tie_rgb(i, c), ra);"), "fs_tie's Z-writing split moved: update tiez.wgsl");
+	assert!(crate::viewer::SHADER.contains("if (ra * 128.0 < 64.0) { discard; }\n\treturn vec4<f32>(tie_rgb(i, c, gn), ra);"), "fs_tie's Z-writing split moved: update tiez.wgsl");
 }
 
 #[test]

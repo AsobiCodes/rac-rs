@@ -137,6 +137,11 @@ pub struct Screen {
 	/// Text of the pill while peeking ("Back to the menu").
 	pub peek_text: String,
 	pub accent: Rgba,
+	/// [b100] Modern 2.0: a short reason tag per greyed row (index in `items`, text: the name of the row that greys it). Modern 1.0
+	/// never reads it; `ui/screen.rs` fills it only while the 2.0 skin is on.
+	pub tags: Vec<(usize, String)>,
+	/// [b100] Modern 2.0: the focused row's values as chips for the detail panel (Off / Low / Medium / High; empty = none shown).
+	pub values: Vec<Chip>,
 }
 
 impl Default for Screen {
@@ -157,6 +162,8 @@ impl Default for Screen {
 			peek: false,
 			peek_text: String::new(),
 			accent: theme::ACCENT,
+			tags: Vec::new(),
+			values: Vec::new(),
 		}
 	}
 }

@@ -22,6 +22,10 @@
 //! `GatedQueue::deferring`: it reaches wgpu inside the scope); a listed texture write that a later whole-texture write from outside
 //! the list replaces is dropped (`cancel_textures`, used by the overlay helper); and a byte arena that grew for one big frame is trimmed
 //! when its frames are small again (`trim`), so the peak is not kept three to six times (current list, in flight, spares).
+//!
+//! [b108 F2] A whole picture the caller is done with (the sharp HUD, 14.7 MB at 1440p) is MOVED into the list (`write_texture_owned`,
+//! `Op::OwnTex`) instead of copied into the arena: the same bytes reach the same texture at the same place in the order, and the buffer
+//! goes back to its owner's pool (`back`) once applied or cancelled, so a picture allocates nothing here.
 
 use std::ops::RangeBounds;
 use std::sync::Mutex;
@@ -39,7 +43,15 @@ pub(super) struct TexMeta {
 enum Op<B, T> {
 	Buf { buf: B, offset: u64, at: usize, len: usize },
 	Tex { tex: T, meta: TexMeta, at: usize, len: usize },
+	/// [b106 FPS2, review b104 RV1b-F2] A big deferred view's bytes, moved into the list instead of copied into the arena (`OWN_MIN`).
+	Own { buf: B, offset: u64, data: Vec<u8> },
+	/// [b108 F2] A texture write whose bytes were moved in (`Pending::write_texture_owned`); `back` takes the buffer once it is spent.
+	OwnTex { tex: T, meta: TexMeta, data: Vec<u8>, back: fn(Vec<u8>) },
 }
+
+/// A deferred view of at least this many bytes hands its buffer to the list (no second copy into the arena); a smaller one is
+/// copied (a small copy costs less than keeping one more buffer per view in flight).
+const OWN_MIN: usize = 64 << 10;
 
 /// What the writes are applied to: the wgpu queue (or a recorder in the tests).
 pub(super) trait Sink<B, T> {
@@ -91,11 +103,17 @@ pub(super) struct WriteList<B, T> {
 	last_fill: usize,
 	/// How many of `ops` are texture writes (`cancel_textures` scans nothing when there is none).
 	tex_ops: usize,
+	/// Bytes of the `Op::Own` writes listed (with `data.len()` the list's size for `listed_bytes`).
+	own_bytes: usize,
+	/// The `Op::Own` buffers after `apply`, for `Pending::recycle` to reuse.
+	spent: Vec<Vec<u8>>,
+	/// [b108 F2] The `Op::OwnTex` buffers after `apply` or `cancel_textures`, each with its owner's give-back (`Pending::recycle`).
+	spent_tex: Vec<(Vec<u8>, fn(Vec<u8>))>,
 }
 
 impl<B, T> Default for WriteList<B, T> {
 	fn default() -> Self {
-		WriteList { data: Vec::new(), ops: Vec::new(), last_fill: 0, tex_ops: 0 }
+		WriteList { data: Vec::new(), ops: Vec::new(), last_fill: 0, tex_ops: 0, own_bytes: 0, spent: Vec::new(), spent_tex: Vec::new() }
 	}
 }
 
@@ -115,6 +133,11 @@ impl<B, T> WriteList<B, T> {
 		self.ops.push(Op::Buf { buf, offset, at, len: bytes.len() });
 	}
 
+	fn push_owned(&mut self, buf: B, offset: u64, data: Vec<u8>) {
+		self.own_bytes += data.len();
+		self.ops.push(Op::Own { buf, offset, data });
+	}
+
 	fn push_texture(&mut self, tex: T, meta: TexMeta, bytes: &[u8]) {
 		let at = self.data.len();
 		self.data.extend_from_slice(bytes);
@@ -122,13 +145,35 @@ impl<B, T> WriteList<B, T> {
 		self.tex_ops += 1;
 	}
 
+	/// [b108 F2] A texture write whose bytes are moved in (no copy into the arena).
+	fn push_texture_owned(&mut self, tex: T, meta: TexMeta, data: Vec<u8>, back: fn(Vec<u8>)) {
+		self.own_bytes += data.len();
+		self.ops.push(Op::OwnTex { tex, meta, data, back });
+		self.tex_ops += 1;
+	}
+
 	/// Removes the texture writes `hit` selects and returns how many. Only for a texture that a later write replaces as a whole.
+	/// [b108 F2] The moved-in buffer of a removed write is kept for its give-back (`spent_tex`).
 	fn cancel_textures(&mut self, mut hit: impl FnMut(&T) -> bool) -> usize {
 		if self.tex_ops == 0 {
 			return 0;
 		}
 		let before = self.ops.len();
-		self.ops.retain(|op| !matches!(op, Op::Tex { tex, .. } if hit(tex)));
+		// [b109 A-n1] In place (no new op array per call); a removed OwnTex hands its buffer to `spent_tex`, in the same order.
+		let (own_bytes, spent_tex) = (&mut self.own_bytes, &mut self.spent_tex);
+		self.ops.retain_mut(|op| {
+			let gone = match &*op {
+				Op::Tex { tex, .. } | Op::OwnTex { tex, .. } => hit(tex),
+				_ => false,
+			};
+			if gone {
+				if let Op::OwnTex { data, back, .. } = op {
+					*own_bytes -= data.len();
+					spent_tex.push((std::mem::take(data), *back));
+				}
+			}
+			!gone
+		});
 		let gone = before - self.ops.len();
 		self.tex_ops -= gone;
 		if self.ops.is_empty() {
@@ -148,11 +193,20 @@ impl<B, T> WriteList<B, T> {
 			match op {
 				Op::Buf { buf, offset, at, len } => sink.buffer(&buf, offset, &self.data[at..at + len]),
 				Op::Tex { tex, meta, at, len } => sink.texture(&tex, &meta, &self.data[at..at + len]),
+				Op::Own { buf, offset, data } => {
+					sink.buffer(&buf, offset, &data);
+					self.spent.push(data);
+				}
+				Op::OwnTex { tex, meta, data, back } => {
+					sink.texture(&tex, &meta, &data);
+					self.spent_tex.push((data, back));
+				}
 			}
 		}
 		self.last_fill = self.data.len();
 		self.data.clear();
 		self.tex_ops = 0;
+		self.own_bytes = 0;
 	}
 }
 
@@ -188,12 +242,41 @@ impl<B: Clone, T: Clone> Pending<B, T> {
 	/// Bytes of the writes listed since the last hand-over (`Presenter::settle_listed`: a list that is never handed over, because frames
 	/// are skipped, must not grow without end).
 	pub(super) fn listed_bytes(&self) -> usize {
-		lock(&self.cur).data.len()
+		let cur = lock(&self.cur);
+		cur.data.len() + cur.own_bytes
 	}
 
-	/// Drops the pending texture writes `hit` selects (not yet taken by a hand-over); returns how many.
+	/// Appends a buffer write whose bytes are moved in (a big deferred view); an empty one is dropped like in `write_buffer`.
+	fn write_owned(&self, buf: &B, offset: u64, data: Vec<u8>) {
+		if data.is_empty() {
+			self.give_back(data);
+		} else {
+			lock(&self.cur).push_owned(buf.clone(), offset, data);
+		}
+	}
+
+	/// [b108 F2] Appends a texture write whose bytes are moved in (a whole picture the caller is done with): applied like
+	/// `write_texture`, then the buffer goes to `back` (the owner's pool) when the list is recycled. An empty one goes back at once.
+	pub(super) fn write_texture_owned(&self, tex: &T, meta: TexMeta, data: Vec<u8>, back: fn(Vec<u8>)) {
+		if data.is_empty() {
+			back(data);
+		} else {
+			lock(&self.cur).push_texture_owned(tex.clone(), meta, data, back);
+		}
+	}
+
+	/// Drops the pending texture writes `hit` selects (not yet taken by a hand-over); returns how many. [b108 F2] The moved-in buffers
+	/// of the dropped writes go back to their owners at once.
 	pub(super) fn cancel_textures(&self, hit: impl FnMut(&T) -> bool) -> usize {
-		lock(&self.cur).cancel_textures(hit)
+		let (n, spent) = {
+			let mut cur = lock(&self.cur);
+			let n = cur.cancel_textures(hit);
+			(n, std::mem::take(&mut cur.spent_tex))
+		};
+		for (v, back) in spent {
+			back(v);
+		}
+		n
 	}
 
 	/// Everything pending, in order (None when nothing is); later writes go into a new list.
@@ -208,6 +291,12 @@ impl<B: Clone, T: Clone> Pending<B, T> {
 
 	/// Hands an applied (empty) list back for reuse.
 	pub(super) fn recycle(&self, mut list: WriteList<B, T>) {
+		for v in list.spent.drain(..) {
+			self.give_back(v);
+		}
+		for (v, back) in list.spent_tex.drain(..) {
+			back(v);
+		}
 		if !list.is_empty() {
 			return;
 		}
@@ -226,11 +315,22 @@ impl<B: Clone, T: Clone> Pending<B, T> {
 		}
 	}
 
-	/// A zeroed byte buffer of `n` bytes (reused from an earlier view).
+	/// A byte buffer of `n` bytes (reused from an earlier view). [b106 FPS2, review b104 RV1b-F2] Not zeroed (only the part a
+	/// reused buffer did not have yet): like wgpu's own staging view (`Queue::write_buffer_with` hands out unzeroed memory, see
+	/// gpu/ovwrite.rs), the caller writes every byte of the range (the one caller, gpuskin.rs `write_jobs`, fills its gapless jobs).
 	fn scratch(&self, n: usize) -> Vec<u8> {
-		let mut v = lock(&self.scratch).pop().unwrap_or_default();
-		v.clear();
-		v.resize(n, 0);
+		let mut v = {
+			// The smallest kept buffer that holds `n` bytes, else the biggest (small and moved big views share the pool).
+			let mut s = lock(&self.scratch);
+			let fit = (0..s.len()).filter(|&i| s[i].capacity() >= n).min_by_key(|&i| s[i].capacity());
+			let pick = fit.or_else(|| (0..s.len()).max_by_key(|&i| s[i].capacity()));
+			pick.map(|i| s.swap_remove(i)).unwrap_or_default()
+		};
+		if v.len() >= n {
+			v.truncate(n);
+		} else {
+			v.resize(n, 0);
+		}
 		v
 	}
 
@@ -238,7 +338,7 @@ impl<B: Clone, T: Clone> Pending<B, T> {
 		let used = v.len();
 		trim(&mut v, used);
 		let mut s = lock(&self.scratch);
-		if s.len() < 4 {
+		if s.len() < 8 {
 			s.push(v);
 		}
 	}
@@ -264,8 +364,13 @@ impl<'a, B: Clone, T: Clone> DeferredView<'a, B, T> {
 
 impl<B: Clone, T: Clone> Drop for DeferredView<'_, B, T> {
 	fn drop(&mut self) {
-		self.pending.write_buffer(&self.buf, self.offset, &self.data);
-		self.pending.give_back(std::mem::take(&mut self.data));
+		let data = std::mem::take(&mut self.data);
+		if data.len() >= OWN_MIN {
+			self.pending.write_owned(&self.buf, self.offset, data);
+		} else {
+			self.pending.write_buffer(&self.buf, self.offset, &data);
+			self.pending.give_back(data);
+		}
 	}
 }
 
@@ -372,7 +477,31 @@ mod tests {
 		assert!(l.is_empty() && l.data.is_empty());
 		p.recycle(l);
 		let again = DeferredView::new(&p, &2, 0, 4);
-		assert!(again.data.iter().all(|&b| b == 0), "a reused view buffer starts zeroed");
+		assert_eq!(again.data.len(), 4, "a reused view buffer has the view's size (its bytes are the caller's to write)");
+	}
+
+	/// [b106 FPS2] A big view's buffer is moved into the list: ordered at its drop like a small one, counted by `listed_bytes`, applied
+	/// with its bytes, and handed back for the next view by `recycle`.
+	#[test]
+	fn a_big_view_is_moved_in_order_and_recycled() {
+		let p: Pending<u32, u32> = Pending::default();
+		p.write_buffer(&1, 0, &[1; 4]);
+		{
+			let mut v = DeferredView::new(&p, &2, 8, OWN_MIN);
+			v.slice(..).copy_from_slice(&vec![5u8; OWN_MIN]);
+			p.write_buffer(&3, 0, &[3; 4]);
+		}
+		{
+			let mut v = DeferredView::new(&p, &4, 0, 16);
+			v.slice(..).copy_from_slice(&[6u8; 16]);
+		}
+		assert_eq!(p.listed_bytes(), 4 + 4 + OWN_MIN + 16);
+		let rec = Rec::default();
+		p.flush(&rec);
+		assert_eq!(rec.0.into_inner(), vec![(1, 0, vec![1; 4]), (3, 0, vec![3; 4]), (2, 8, vec![5u8; OWN_MIN]), (4, 0, vec![6u8; 16])]);
+		assert_eq!(p.listed_bytes(), 0);
+		let back = lock(&p.scratch);
+		assert!(back.iter().any(|v| v.capacity() >= OWN_MIN), "the moved buffer is reused");
 	}
 
 	/// Records nothing (for the size tests).
@@ -480,5 +609,81 @@ mod tests {
 		assert_eq!(p.listed_bytes(), 0);
 		let offs: Vec<u64> = rec.0.borrow().iter().map(|w| w.1).collect();
 		assert_eq!(offs, (0..100u64).collect::<Vec<_>>(), "every write applied once, in call order");
+	}
+
+	thread_local! {
+		/// [b108 F2] The buffers `back_rec` was given (per test thread: the tests run in parallel).
+		static BACK: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+	}
+
+	fn back_rec(v: Vec<u8>) {
+		BACK.with(|b| b.borrow_mut().push(v));
+	}
+
+	fn backs() -> Vec<Vec<u8>> {
+		BACK.with(|b| std::mem::take(&mut *b.borrow_mut()))
+	}
+
+	/// [b108 F2] A moved-in texture write reaches the sink exactly as the copied one would: same target, place and bytes, in call order
+	/// among the other writes; it is counted by `listed_bytes`, and its buffer goes back to its owner once the list is recycled (not before).
+	#[test]
+	fn an_owned_texture_write_equals_the_copied_one() {
+		let pic: Vec<u8> = (0..4096u32).map(|i| (i * 7 + 3) as u8).collect();
+		let run = |owned: bool| {
+			let p: Pending<u32, u32> = Pending::default();
+			p.write_buffer(&1, 0, &[1; 4]);
+			if owned {
+				p.write_texture_owned(&9, meta(0), pic.clone(), back_rec);
+			} else {
+				p.write_texture(&9, meta(0), &pic);
+			}
+			p.write_texture(&9, meta(1), &[2; 4]); // a later write to the same texture stays after it
+			p.write_buffer(&2, 8, &[3; 4]);
+			assert_eq!(p.listed_bytes(), 4 + pic.len() + 4 + 4);
+			let mut l = p.take().unwrap();
+			let rec = Rec::default();
+			l.apply(&rec);
+			assert!(backs().is_empty(), "the buffer is not given back before the list is recycled");
+			p.recycle(l);
+			assert_eq!(p.listed_bytes(), 0);
+			rec.0.into_inner()
+		};
+		let copied = run(false);
+		assert!(backs().is_empty(), "the copy path gives nothing back");
+		assert_eq!(run(true), copied);
+		assert_eq!(backs(), vec![pic.clone()], "the moved buffer goes back once, whole");
+		assert_eq!(copied[1], (1009, 0, pic));
+	}
+
+	/// [b108 F2] A buffer given back and reused for the next (smaller, different) picture carries only that picture: nothing of the
+	/// earlier one reaches the texture; a cancelled owned write is not applied and its buffer goes back at once; an empty one is
+	/// handed back without a write.
+	#[test]
+	fn a_reused_owned_buffer_never_leaks_the_old_picture() {
+		let p: Pending<u32, u32> = Pending::default();
+		let rec = Rec::default();
+		p.write_texture_owned(&9, meta(0), vec![0xaa; 64], back_rec);
+		p.flush(&rec);
+		let mut spare = backs().pop().expect("given back");
+		let cap = spare.capacity();
+		spare.clear(); // what gscap::hd_buf does with a given-back buffer
+		spare.extend_from_slice(&[0x11; 16]);
+		assert_eq!(spare.capacity(), cap, "reused, not reallocated");
+		p.write_texture_owned(&9, meta(0), spare, back_rec);
+		p.flush(&rec);
+		assert_eq!(rec.0.borrow()[1], (1009, 0, vec![0x11; 16]), "only the new picture's bytes");
+		assert_eq!(backs().len(), 1);
+		p.write_texture_owned(&9, meta(0), vec![0x22; 8], back_rec);
+		p.write_texture_owned(&8, meta(0), vec![0x33; 8], back_rec);
+		assert_eq!(p.cancel_textures(|t| *t == 9), 1);
+		assert_eq!(backs(), vec![vec![0x22; 8]], "a cancelled buffer goes back at once");
+		assert_eq!(p.listed_bytes(), 8);
+		p.write_texture_owned(&9, meta(0), Vec::new(), back_rec);
+		assert_eq!(backs().len(), 1, "an empty buffer goes straight back");
+		p.flush(&rec);
+		let got = rec.0.into_inner();
+		assert_eq!(got.len(), 3);
+		assert_eq!(got[2], (1008, 0, vec![0x33; 8]));
+		assert_eq!(backs(), vec![vec![0x33; 8]]);
 	}
 }

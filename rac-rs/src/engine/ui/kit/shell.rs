@@ -2,12 +2,20 @@
 //! the left menu column into a tab bar across the top (label above it, site name and bolts chip at the right), moves the panel to the
 //! mockup's list position (48, 116) and darkens the whole scene evenly instead of the title's left scrim. Plain data in, rectangles out
 //! (`tab_boxes`, `shell_box`, called by `page::layout`), prims in `draw`. Nothing here knows a game.
+//! [b100 E2a2] Modern 2.0 (`skin::v2()`): `place` gives the 2.0 header (`shell2.rs`, `ShellBox::v2` set) and `draw` branches on
+//! `ShellBox::v2`; the packs find the scrim RRect by `scrim()` (Modern 1.0 `SHELL_SCRIM`, 2.0 `SHELL_SCRIM_V2`). Modern 1.0 is
+//! unchanged prim for prim.
 use super::draw::{rrect, rrect_b, text};
 use super::layout::Line;
 use super::page::{MenuBox, PageLayout, PageScreen};
 use super::text::{run_width, upper, TextMeasure};
 use crate::ui::prim::{Align, FontRole, Prim, Rect, Rgba};
+use crate::ui::skin::Skin;
 use crate::ui::theme::*;
+
+/// The Modern 2.0 pause shell (the file `kit/shell2.rs`).
+#[path = "shell2.rs"]
+pub mod shell2;
 
 pub const TAB_PX: f32 = 25.0;
 pub const TAB_MIN_PX: f32 = 15.0;
@@ -19,6 +27,8 @@ pub const TAB_H: f32 = 41.0;
 pub const SHELL_ROWS_W: f32 = 520.0;
 pub const SHELL_RIGHT: f32 = 1232.0;
 pub const SHELL_SCRIM: Rgba = Rgba::rgba(5, 8, 15, 0.45);
+/// The Modern 2.0 shell's scrim (the navy interior; the first RRect of a 2.0 shell page, over the whole plane).
+pub const SHELL_SCRIM_V2: Rgba = super::skin2::col::NAVY_SCRIM;
 const LABEL_PX: f32 = 13.0;
 const SITE_PX: f32 = 22.0;
 const CHIP_H: f32 = 40.0;
@@ -43,6 +53,39 @@ pub struct ShellBox {
 	pub chip: Rect,
 	/// The font size the tabs got (shrunk when the tabs would not fit beside the site block).
 	pub tab_px: f32,
+	/// Modern 2.0's header (frame, bar, badge, tab keys, bolt icon); `None` = Modern 1.0.
+	pub v2: Option<shell2::Head>,
+}
+
+/// The shell scrim's fill in the current skin (the packs cut picture holes in the first RRect of this fill). A pack that has the
+/// page's `PageLayout` uses `PageLayout::scrim` instead: the skin the page was laid out and drawn in ([b101 m2]).
+pub fn scrim() -> Rgba {
+	scrim_of(crate::ui::skin::get())
+}
+
+/// The shell scrim's fill in `skin`.
+pub fn scrim_of(skin: Skin) -> Rgba {
+	match skin {
+		Skin::V2 => SHELL_SCRIM_V2,
+		Skin::V1 => SHELL_SCRIM,
+	}
+}
+
+/// The tabs and header in the current skin (`place_in` with `skin::get()`).
+pub fn place(s: &PageScreen, sh: &Shell, m: &dyn TextMeasure) -> (Vec<MenuBox>, ShellBox) {
+	place_in(s, sh, m, crate::ui::skin::get())
+}
+
+/// The tabs and header in `skin`: Modern 1.0 = `tab_boxes` + `shell_box` (the window unused), Modern 2.0 = `shell2::layout` in
+/// `s.window` (the window in design units) or, when None, [b101 M1] the real window of the last drawn UI frame (`skin2::window`,
+/// as the own-prim 2.0 pages' `frame_window`): the frame and header follow 16:10 / 21:9 edges, content keeps its design places,
+/// hits share this layout. `tab_boxes` / `shell_box` alone are Modern 1.0's: a 2.0 page calls this.
+pub fn place_in(s: &PageScreen, sh: &Shell, m: &dyn TextMeasure, skin: Skin) -> (Vec<MenuBox>, ShellBox) {
+	if skin == Skin::V2 {
+		return shell2::layout(s, sh, m, s.window.unwrap_or_else(super::skin2::window));
+	}
+	let (tabs, px) = tab_boxes(s, sh, m);
+	(tabs, shell_box(sh, m, px))
 }
 
 fn line(text: &str, x: f32, y: f32) -> Line {
@@ -91,11 +134,15 @@ pub fn shell_box(sh: &Shell, m: &dyn TextMeasure, tab_px: f32) -> ShellBox {
 		bolts: line(&sh.bolts, chip.x + CHIP_PAD, chip.cy()),
 		chip,
 		tab_px,
+		v2: None,
 	}
 }
 
 /// The tab bar and header as prims (before the panel).
 pub fn draw(out: &mut Vec<Prim>, s: &PageScreen, l: &PageLayout, sb: &ShellBox) {
+	if let Some(h) = &sb.v2 {
+		return shell2::draw(out, s, l, sb, h);
+	}
 	rrect(out, Rect::new(-5000.0, -5000.0, 10000.0, 10000.0), 0.0, SHELL_SCRIM);
 	text(out, sb.label.x, sb.label.y, FontRole::SemiBold, LABEL_PX, TEXT_MUTED, Align::Left, 0.0, 0.18, &sb.label.text);
 	for (b, bx) in s.menu.iter().zip(&l.menu) {

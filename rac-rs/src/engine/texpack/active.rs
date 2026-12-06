@@ -92,10 +92,13 @@ fn marker(l: &str) -> Option<(Master, bool)> {
 	}
 }
 
-/// `# alpha` -> Some("alpha"): one word after the `#`, no marker.
-fn single_word(l: &str) -> Option<&str> {
+/// `# alpha` -> Some("alpha"): one word after the `#`, no marker; a body with inner spaces counts only when it is exactly an installed
+/// mod's id (`master_of` knows it): a hand-named pack folder like "SCUS-97268 RC2 v.8" keeps its switch through a tick round trip.
+/// The launcher's rule (RAC-RS Launcher `mods\active.rs held_body`, build 65), so both sides read and write the file alike.
+fn held_body<'a>(l: &'a str, master_of: &dyn Fn(&str) -> Option<Master>) -> Option<&'a str> {
 	let body = l.strip_prefix('#')?.trim();
-	(!body.is_empty() && !body.contains(char::is_whitespace) && !body.starts_with('#') && !body.contains(':')).then_some(body)
+	let plain = !body.is_empty() && !body.starts_with('#') && !body.contains(':');
+	(plain && (!body.contains(char::is_whitespace) || master_of(body).is_some())).then_some(body)
 }
 
 /// Reads the file. `master_of(id)` = the tick of an installed mod (None = not installed or unreadable).
@@ -112,7 +115,7 @@ pub fn parse(text: &str, master_of: &dyn Fn(&str) -> Option<Master>) -> Parsed {
 		let id = if l == HEADER || marker(l).is_some() {
 			continue;
 		} else if l.starts_with('#') {
-			match single_word(l).and_then(|w| master_of(w).filter(|m| !p.masters.is_on(*m)).map(|_| w)) {
+			match held_body(l, master_of).and_then(|w| master_of(w).filter(|m| !p.masters.is_on(*m)).map(|_| w)) {
 				Some(w) => w,
 				None => {
 					pending.push(l.to_string());
@@ -143,7 +146,7 @@ pub fn render(ids: &[String], masters: Masters, kept: &[(Option<String>, String)
 	}
 	let held = |id: &str| master_of(id).is_some_and(|m| !masters.is_on(m));
 	// A typed comment that looks like a held mod would become a switched-on mod at the next tick cycle: `##` keeps it a comment.
-	let safe = |c: &str| match single_word(c).and_then(|w| master_of(w).filter(|m| !masters.is_on(*m))) {
+	let safe = |c: &str| match held_body(c, master_of).and_then(|w| master_of(w).filter(|m| !masters.is_on(*m))) {
 		Some(_) => format!("#{c}"),
 		None => c.to_string(),
 	};

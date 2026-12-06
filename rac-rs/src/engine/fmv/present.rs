@@ -99,6 +99,9 @@ pub struct Presenter {
 	planes: Option<Planes>,
 	/// Display aspect of the current frame; None = no movie shown (draw is a no-op).
 	pub aspect: f32,
+	/// [PC] A pack's TV frame height in lines: the movie is the image copied 1:1 at the top of a 4:3 frame of that many lines (R&C2:
+	/// 448; retail uploads the decoded frame with an image transfer, no sprite). None = the stream's own aspect (R&C1 and the default).
+	pub tv_lines: Option<u32>,
 	pub active: bool,
 	/// Retail mode: a uniform GS draw over the held last picture (the movie-end fade, `Retail::movie_tint`):
 	/// out = picture * tint.a + tint.rgb. (0, 0, 0, 1) = the picture as decoded.
@@ -134,7 +137,7 @@ impl Presenter {
 		let pipeline = make_pipeline(device, "movie", SHADER.into(), &pl, format);
 		let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 		let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("movie rect"), contents: &[0u8; 48], usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST });
-		Presenter { pipeline, layout, pl, format, grade: None, p_grade: None, grade_refused: false, sampler, ubuf, planes: None, aspect: 4.0 / 3.0, active: false, black: false, tint: [0.0, 0.0, 0.0, 1.0] }
+		Presenter { pipeline, layout, pl, format, grade: None, p_grade: None, grade_refused: false, sampler, ubuf, planes: None, aspect: 4.0 / 3.0, tv_lines: None, active: false, black: false, tint: [0.0, 0.0, 0.0, 1.0] }
 	}
 
 	/// Uploads a decoded frame and shows it from the next `draw` on. A decoded frame is a playing movie's picture, never a
@@ -182,7 +185,7 @@ impl Presenter {
 				wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
 			);
 		}
-		self.aspect = super::player::display_aspect(f.aspect_ratio_information, w, h);
+		self.aspect = self.tv_lines.map_or_else(|| super::player::display_aspect(f.aspect_ratio_information, w, h), |l| tv_aspect(l, h));
 		self.active = true;
 	}
 
@@ -222,11 +225,7 @@ impl Presenter {
 			return;
 		}
 		let (true, Some(p)) = (self.active, &self.planes) else { return };
-		let (mut pw, mut ph) = (sh * self.aspect, sh);
-		if pw > sw {
-			(pw, ph) = (sw, sw / self.aspect);
-		}
-		let (x, y) = ((sw - pw) / 2.0, (sh - ph) / 2.0);
+		let (x, y, pw, ph) = fit(sw, sh, self.aspect);
 		let rect = [x / sw * 2.0 - 1.0, 1.0 - y / sh * 2.0, (x + pw) / sw * 2.0 - 1.0, 1.0 - (y + ph) / sh * 2.0];
 		queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&[rect, self.tint]));
 		let pipeline = match (self.grade, &self.p_grade) {
@@ -255,8 +254,41 @@ impl Presenter {
 	}
 }
 
+/// Display aspect of an image `h` rows tall copied at the top of a 4:3 TV frame of `lines` rows, full width: 4/3 * lines / h.
+pub fn tv_aspect(lines: u32, h: u32) -> f32 {
+	4.0 / 3.0 * lines as f32 / h.max(1) as f32
+}
+
+/// The largest centred box of display aspect `aspect` in a window `sw` x `sh`: (x, y, w, h).
+pub fn fit(sw: f32, sh: f32, aspect: f32) -> (f32, f32, f32, f32) {
+	let (mut pw, mut ph) = (sh * aspect, sh);
+	if pw > sw {
+		(pw, ph) = (sw, sw / aspect);
+	}
+	((sw - pw) / 2.0, (sh - ph) / 2.0, pw, ph)
+}
+
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn the_tv_frame_aspect_of_the_movie() {
+		assert!((super::tv_aspect(448, 416) - 1.4359).abs() < 1e-3);
+		assert!((super::tv_aspect(448, 448) - 4.0 / 3.0).abs() < 1e-6);
+	}
+
+	#[test]
+	fn the_box_keeps_its_shape_at_every_window_aspect() {
+		let a = 4.0 / 3.0;
+		for (sw, sh) in [(1920.0, 1080.0), (3440.0, 1440.0), (1920.0, 1200.0), (1024.0, 768.0), (1000.0, 1000.0)] {
+			let (x, y, w, h) = super::fit(sw, sh, a);
+			assert!((w / h - a).abs() < 1e-4 && x >= 0.0 && y >= 0.0 && x + w <= sw + 1e-3 && y + h <= sh + 1e-3);
+			assert!((x - (sw - w) / 2.0).abs() < 1e-3 && (y - (sh - h) / 2.0).abs() < 1e-3);
+			assert!(w == sw || h == sh);
+		}
+		assert_eq!(super::fit(1920.0, 1080.0, a), (240.0, 0.0, 1440.0, 1080.0));
+		assert_eq!(super::fit(1024.0, 768.0, a), (0.0, 0.0, 1024.0, 768.0));
+	}
+
 	#[test]
 	fn the_graded_movie_shader_validates() {
 		let g = super::graded_shader();

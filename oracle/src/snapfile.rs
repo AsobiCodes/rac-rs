@@ -246,6 +246,14 @@ impl<'a> Rd<'a> {
     pub fn done(&self) -> bool {
         self.p == self.b.len()
     }
+    /// A u64 element count whose elements take at least `min` bytes each: panics (like a short read) when the rest of the
+    /// file cannot hold that many, so a damaged count never allocates before the reader runs short.
+    pub fn count(&mut self, min: usize) -> usize {
+        let n = self.u64();
+        let left = (self.b.len() - self.p) as u64;
+        assert!(n.saturating_mul(min.max(1) as u64) <= left, "count {n} beyond the file");
+        n as usize
+    }
 }
 
 impl Cpu {
@@ -254,6 +262,13 @@ impl Cpu {
     pub fn save_dyn(&self, w: &mut Wr) {
         assert!(self.stop.is_none() && !self.snd.record && self.mem.gsc.is_none() && self.mem.gsq.is_none(), "state not saveable");
         assert!(self.rec.is_none() && self.vblank_cb.is_none(), "recompiled-table state not saveable");
+        self.save_dyn_live(w)
+    }
+
+    /// `save_dyn` for a machine that is running a game (R&C2 quick save, statedyn.rs): the host's pipes (`gsc`, `gsq`), the
+    /// recompiled table and the vblank callback are not machine state and stay out; `snd.record` is a host switch the host sets again.
+    pub fn save_dyn_live(&self, w: &mut Wr) {
+        assert!(self.stop.is_none(), "state not saveable (stopped)");
         assert!(self.vu0_trace.is_none(), "VU0 trace not saveable");
         w.mark("regs");
         for &x in &self.r {

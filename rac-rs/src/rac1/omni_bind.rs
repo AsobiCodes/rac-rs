@@ -24,7 +24,7 @@
 mod card;
 
 use crate::omni::clash::{span, Feature, Span};
-use crate::omni::game::Game;
+use crate::omni::game::{DiscNames, Game};
 
 /// The binding built into the exe (mod interface 1.3; THIRD_PARTY.md), used when `omni/rac1.json` is not next to the exe.
 pub const BINDING: &str = include_str!("omni_bind/rac1.json");
@@ -217,6 +217,8 @@ pub static RAC1: Game = Game {
 	keyboard_feature: KBM,
 	icons: &ICONS,
 	icon_ids: ICON_IDS,
+	// [b84 I] PAL v1.00 has the data layout of OpenRAC's "ntsc" tables (engine layout.rs): native mods are told "ntsc" there.
+	discs: DiscNames { pal: "pal", pal_native: "ntsc", usa: "ntsc" },
 	usa,
 	va,
 	pause_page,

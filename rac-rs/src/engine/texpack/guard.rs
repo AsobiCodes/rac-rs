@@ -10,6 +10,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 /// The hook's log line for a panic caught by `guarded` (the texture packs' own).
 const TEXPACK_NOTE: &str = "texpack: a pack file made the decoder panic (caught, the original texture stays)";
 
+/// The hook's log line for a panic caught in the crater collision builder.
+const BUILDER_NOTE: &str = "crater collision: the builder panicked (caught, the newest crater stays picture-only)";
+
 thread_local! {
 	static EXPECTED: Cell<bool> = const { Cell::new(false) };
 	static NOTE: Cell<&'static str> = const { Cell::new(TEXPACK_NOTE) };
@@ -23,7 +26,15 @@ pub fn panic_expected() -> bool {
 /// The panic hook's question: is this panic the expected one? Clears the mark, so a second panic on this thread before `guarded_with`
 /// returns (a Drop panicking during the unwind, which aborts) is reported as a real crash; `guarded_with` restores the mark after the catch.
 pub fn take_expected() -> bool {
-	EXPECTED.with(|e| e.replace(false))
+	if EXPECTED.with(|e| e.replace(false)) {
+		return true;
+	}
+	// [b105 M, review C1b-n1] the crater collision builder's caught panic (formats coll_job.rs `build_guarded`): its own log line.
+	if rac_formats::coll_job::take_builder_panic() {
+		NOTE.with(|n| n.set(BUILDER_NOTE));
+		return true;
+	}
+	false
 }
 
 /// What the panic hook logs for an expected panic on the calling thread (the note given to `guarded_with`).

@@ -26,6 +26,25 @@ pub const PWR_DEFAULT: u32 = 0xf;
 /// (FUN_0023d3xx: 1 -> 0, 2 -> 2, 3 -> 4, 4 -> 3, 5 -> 5) and loads the front end's language pack for it.
 pub const OSD_ENGLISH: u32 = 1;
 static LANGUAGE: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The host's field counter (fields run so far), set by the game host for the thread log. Only the R&C2 host sets it; R&C1's
+/// thread log shows field 0.
+pub static FIELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// ORACLE_THREADLOG=1 (read once): every thread / semaphore / alarm syscall is printed with the field, the instruction count and the
+/// return address.
+fn threadlog() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ORACLE_THREADLOG").is_ok_and(|v| v == "1"))
+}
+
+/// One ORACLE_THREADLOG line of the syscall `n` made at `pc` (see `threadlog`).
+fn log_thread_syscall(c: &Cpu, n: i32, pc: u32) {
+    let (a0, a1, a2, a3) = (c.g(4) as u32, c.g(5) as u32, c.g(6) as u32, c.g(7) as u32);
+    eprintln!(
+        "thr: field {} icount {} sys {:#x} a0 {a0:#x} a1 {a1:#x} a2 {a2:#x} a3 {a3:#x} ra {:08x} pc {pc:08x} sp {:08x}",
+        FIELD.load(Ordering::Relaxed), c.icount, n.unsigned_abs(), c.g(31) as u32, c.g(29) as u32
+    );
+}
 static ASPECT: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Chooses the language of the next `Machine::cold` (call before it; overrides env COLD_LANG). `osd` as `parse_language`.
@@ -91,21 +110,21 @@ pub struct Hnd {
     pub id: u32,
     pub cause: u32,
     pub func: u32,
-    gp: u32,
-    arg: u32,
+    pub(crate) gp: u32,
+    pub(crate) arg: u32,
 }
 
 pub struct Saved {
-    r: [u128; 32],
-    hi: u128,
-    lo: u128,
-    sa: u32,
-    f: [u32; 32],
-    facc: u32,
-    fcr31: u32,
-    epc: u32,
-    queue: Vec<(u32, u32, u32)>,
-    cause: u32,
+    pub(crate) r: [u128; 32],
+    pub(crate) hi: u128,
+    pub(crate) lo: u128,
+    pub(crate) sa: u32,
+    pub(crate) f: [u32; 32],
+    pub(crate) facc: u32,
+    pub(crate) fcr31: u32,
+    pub(crate) epc: u32,
+    pub(crate) queue: Vec<(u32, u32, u32)>,
+    pub(crate) cause: u32,
     pub dmac: bool,
 }
 
@@ -123,7 +142,8 @@ pub struct Kernel {
     pub heap_end: u32,
     pub rules_ret: HashMap<u32, u64>,
     /// `ret PC VAL W0 W1`: the ret rule fires only while the code words at PC, PC+4 are W0, W1 (R&C2 code overlays differ
-    /// per level at the same address).
+    /// per level at the same address). VAL `hand` (stored as `RET_HAND_ONLY`): only the Hand registered at PC runs there (a PC hook
+    /// on interpreted code); without a bound Hand the code runs untouched (nothing is skipped).
     pub ret_sig: HashMap<u32, (u32, u32)>,
     pub rules_w32: HashMap<u32, Vec<(u32, u32)>>,
     pub rules_jmp: HashMap<u32, u32>,
@@ -210,7 +230,7 @@ pub fn read_hooks(t: &str, k: &mut Kernel, hooked: &mut [bool]) {
         hooked[(pc >> 2) as usize & 0x7f_ffff] = true;
         match w[0] {
             "ret" => {
-                k.rules_ret.insert(pc, h(w[2]) as u64);
+                k.rules_ret.insert(pc, if w[2] == "hand" { RET_HAND_ONLY } else { h(w[2]) as u64 });
                 if w.len() >= 5 && !w[3].starts_with('#') {
                     k.ret_sig.insert(pc, (h(w[3]), h(w[4])));
                 }
@@ -242,6 +262,9 @@ pub fn read_hooks(t: &str, k: &mut Kernel, hooked: &mut [bool]) {
         }
     }
 }
+
+/// `ret PC hand ..`: the rule's value meaning "only the Hand at PC, never a skip" (cold_hooks.txt).
+pub const RET_HAND_ONLY: u64 = u64::MAX;
 
 fn ret(c: &mut Cpu, v: u64) {
     c.s(2, v);
@@ -326,6 +349,9 @@ pub fn syscall(c: &mut Cpu, k: &mut Kernel, pc: u32) -> bool {
     let n = c.g(3) as u32 as i32;
     let (a0, a1, a2, a3) = (c.g(4) as u32, c.g(5) as u32, c.g(6) as u32, c.g(7) as u32);
     *k.sys_seen.entry(n).or_insert(0) += 1;
+    if threadlog() && matches!(n.unsigned_abs(), 0x1a..=0x1d | 0x20..=0x3b | 0x40..=0x4f) {
+        log_thread_syscall(c, n, pc);
+    }
     let v: i64 = match n.unsigned_abs() {
         // SetupThread(gp, stack, size, args, root): the stack top the crt0 runs on; args block = argc, argv, strings.
         0x3c => {
@@ -533,18 +559,7 @@ pub fn boot(iso_path: &str, stubs_path: &str, extra_hooks: Option<&str>) -> Resu
         let (lo, hi) = w.split_once('-').expect("COLD_WATCH=lo-hi (hex scratchpad offsets)");
         c.mem.watch = Some((usize::from_str_radix(lo, 16).unwrap(), usize::from_str_radix(hi, 16).unwrap()));
     }
-    let mut k = Kernel::default();
-    let mut hk = vec![false; 1 << 23];
-    read_hooks(if crate::ver::rc2() { crate::rc2::HOOKS } else { HOOKS }, &mut k, &mut hk);
-    if let Some(p) = extra_hooks {
-        if let Ok(t) = std::fs::read_to_string(p) {
-            read_hooks(&t, &mut k, &mut hk);
-        }
-    }
-    k.hooked = hk;
-    k.next_vb = crate::ver::period();
-    k.osd_word = osd_config_word();
-    Ok((c, k))
+    Ok((c, Kernel::fresh(extra_hooks)))
 }
 
 /// Kernel space and hook rules at one pc (called from `Cpu::stub`, i.e. only for pcs `install` marked in `stub_bits`,
@@ -633,8 +648,10 @@ fn stub_k(c: &mut Cpu, k: &mut Kernel, pc: u32, hand: &mut bool) -> bool {
                     *hand = true;
                     return true;
                 }
-                ret(c, v);
-                return true;
+                if v != RET_HAND_ONLY {
+                    ret(c, v);
+                    return true;
+                }
             }
         }
         if let Some(ws) = k.rules_w32.get(&pc) {
@@ -723,6 +740,24 @@ fn fault_info(c: &mut Cpu, pc: u32) -> String {
 }
 
 impl Kernel {
+    /// The kernel of a cold boot before the game's first instruction: the built-in hook rules (the game's: R&C2 or R&C1) and an
+    /// optional extra rule file, empty handler lists. A quick save of a cold session restores its dynamic state over this
+    /// (`Kernel::load`, cold_save.rs).
+    pub fn fresh(extra_hooks: Option<&str>) -> Kernel {
+        let mut k = Kernel::default();
+        let mut hk = vec![false; 1 << 23];
+        read_hooks(if crate::ver::rc2() { crate::rc2::hooks() } else { HOOKS }, &mut k, &mut hk);
+        if let Some(p) = extra_hooks {
+            if let Ok(t) = std::fs::read_to_string(p) {
+                read_hooks(&t, &mut k, &mut hk);
+            }
+        }
+        k.hooked = hk;
+        k.next_vb = crate::ver::period();
+        k.osd_word = osd_config_word();
+        k
+    }
+
     /// Hook rules only, for a savestate machine (the BIOS in RAM stays in charge): `text` is a rule file's content.
     pub fn hooks_only(text: &str) -> Kernel {
         let mut k = Kernel { hooks_only: true, ..Default::default() };

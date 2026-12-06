@@ -135,7 +135,7 @@ pub(super) fn level(cam: AimCam, chest: [f32; 3]) -> AimCam {
 
 fn level_view(cam: AimCam) -> AimCam {
 	let h = cam.fwd[0].fhypot(cam.fwd[1]);
-	if h < 1e-4 {
+	if !(h >= 1e-4) {
 		return cam;
 	}
 	let fwd = [cam.fwd[0] / h, cam.fwd[1] / h, 0.0];

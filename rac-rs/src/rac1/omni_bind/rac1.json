@@ -20,6 +20,10 @@
     "func_L10_002DE018": "defined under another name (func_L10_002DE018_impl, a functional candidate), which hostgen does not check a hook row against",
     "func_L13_00306EF0": "defined under another name (func_L13_00306EF0_r), which hostgen does not check a hook row against"
   },
+  "refuse_mods": {
+    "multiplayer": "needs OpenRAC's own online server",
+    "keyboard-mouse": "RAC-RS has its own keyboard and mouse controls (Options > Controls)"
+  },
   "hooks": [
     {
       "id": "rac1.pad.process_report",
@@ -2553,6 +2557,485 @@
       "symbols": {
         "pal": "func_L00_0023A1A0"
       }
+    },
+    {
+      "id": "rac1.omni.ui.menu_sound",
+      "name": "Ui_MenuSound",
+      "signature": "i32(i32,u32,u32)",
+      "params": [
+        "cue",
+        "flags",
+        "moby"
+      ],
+      "about": "The moby sound-cue player (PAL Veldin 0x28d590, USA Veldin 0x28dbe8; the same function as the game function moby_cue, one copy per level found by its code on both discs). Plays sound cue `cue` of the moby's class on `moby` and returns the sound slot (>= 0) or -1 (moby 0, a class without sounds or cue >= its cue count). It plays EVERY moby's cues; the menus are the calls with flags 0x11: the pause / title menu items pass their class 0x472 menu moby and play cue 0 select, 1 cursor move, 2 refused, 3 menu open, 4 page switch / back (Triangle back too). A hook on it can mute or change menu sounds (call original for every call whose flags are not 0x11). To play a menu sound from a mod: hook this id (a hook point is installed only while a mod hooks it), remember the `moby` of a call with flags 0x11 while the pause menu is up, and call omni.fn(\"rac1.omni.ui.menu_sound\")(cue, 0x11, that moby). That moby is the ONLY safe one: retail's own is the word at a per-level overlay address (PAL Veldin 0x1b9e90, Kerwan 0x1b9f10, Novalis 0x1ba290), the menu mobies exist only while the menu is up (spawned at its open, freed at its close), so forget the remembered moby when the menu closes and never pass a stale one; another class's moby plays that class's cue number instead. Every level.",
+      "symbols": {
+        "pal": "func_L00_0028D590",
+        "ntsc": "FUN_L00_0028DBE8"
+      }
+    },
+    {
+      "id": "rac1.ammo.choose_drop",
+      "name": "Ammo_ChooseDrop",
+      "signature": "i32(u32,u32)",
+      "params": [
+        "moby",
+        "out_item"
+      ],
+      "about": "Chooses the ammo a dying moby or a broken crate drops (ChooseDropItem): writes the item to out_item and returns how many pickups.",
+      "symbols": {
+        "pal": "func_L00_00258250",
+        "ntsc": "FUN_L00_00257218"
+      }
+    },
+    {
+      "id": "rac1.help.request",
+      "name": "Help_Request",
+      "signature": "i32(i32,i32)",
+      "params": [
+        "message",
+        "slot"
+      ],
+      "about": "Queues help message message in the help window's slot (Help_Request): 1 when queued, 0 when it cannot be. Every tutorial and hint of the levels comes through it. A mod may replace the message: call the original with the new id and the same slot, and return its result. The id must be in the level's table; one that is not shows nothing, though the result is still 1.",
+      "symbols": {
+        "pal": "func_L00_00203F20",
+        "ntsc": "FUN_L00_00203908"
+      }
+    },
+    {
+      "id": "rac1.moby.agnogg_ship.update",
+      "name": "Moby_AgnoggShipFront_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 730, 731, 790 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L01_002FC140",
+        "ntsc": "FUN_L01_002fad68"
+      }
+    },
+    {
+      "id": "rac1.moby.bouncer.update",
+      "name": "Moby_QwarksBouncer_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 919 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L05_00318980",
+        "ntsc": "FUN_L05_00317470"
+      }
+    },
+    {
+      "id": "rac1.moby.class_1035.update",
+      "name": "Moby_Class1035_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1035 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L06_002F78A0",
+        "ntsc": "FUN_L06_002f6470"
+      }
+    },
+    {
+      "id": "rac1.moby.collect_bolt",
+      "name": "Moby_CollectBolt",
+      "signature": "void(u32)",
+      "params": [
+        "bolt"
+      ],
+      "about": "Collects a bolt (collect_bolt), called by the bolt update (classes 13 to 16) once the bolt reaches the hero: adds its value (1, or 5 / 20 / 50 for classes 14 / 15 / 16) to the bolt count, the level's total and its source's stats, shows the bolt counter and makes two sparkles at it. The bolt update then deletes the bolt (a placed one marked taken) whether or not this ran.",
+      "symbols": {
+        "pal": "func_L00_002A7E10",
+        "ntsc": "FUN_L00_002a6b70"
+      }
+    },
+    {
+      "id": "rac1.moby.collectible_pickup.update",
+      "name": "Moby_Morphoray1354_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1354 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L14_00306BE0",
+        "ntsc": "FUN_L14_00305758"
+      }
+    },
+    {
+      "id": "rac1.moby.gold_bolt.update",
+      "name": "Moby_GoldBolt_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1134 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental. Not fired on level 13 (Gemlik Base): that level's copy (USA 0x303950, PAL 0x303278) is not a function row of the recompiled code; same limit as rac1.player.update.",
+      "symbols": {
+        "pal": "func_L01_00309078",
+        "ntsc": "FUN_L01_00307ca0"
+      }
+    },
+    {
+      "id": "rac1.moby.hoverboard_girl.update",
+      "name": "Moby_HoverboardGirl_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 918 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental. USA disc only: the PAL v1.00 copy has other code, so the hook point is not installed there.",
+      "symbols": {
+        "pal": "func_L05_00317F80",
+        "ntsc": "FUN_L05_00316ab8"
+      }
+    },
+    {
+      "id": "rac1.moby.item_offer.update",
+      "name": "Moby_GoldWeaponCase_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 304, 1456, 1457, 1458, 1459, 1460, 1461, 1462, 1463, 1464, 1465 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L01_002E2E38",
+        "ntsc": "FUN_L01_002e1ac0"
+      }
+    },
+    {
+      "id": "rac1.moby.moby1005.update",
+      "name": "Moby_Tresspasser_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1005, 1016 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L02_002EB648",
+        "ntsc": "FUN_L02_002ea210"
+      }
+    },
+    {
+      "id": "rac1.moby.moby1105.update",
+      "name": "Moby_Fred_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1105 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L06_003024C8",
+        "ntsc": "FUN_L06_00301070"
+      }
+    },
+    {
+      "id": "rac1.moby.moby1353.update",
+      "name": "Moby_Class1353_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1353 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L13_0030CAE0",
+        "ntsc": "FUN_L13_0030b628"
+      }
+    },
+    {
+      "id": "rac1.moby.moby1388.update",
+      "name": "Moby_BoltGrabber_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1388 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L15_002EBB38",
+        "ntsc": "FUN_L15_002ea748"
+      }
+    },
+    {
+      "id": "rac1.moby.moby1419.update",
+      "name": "Moby_Class1419_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1419 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L15_002EC8B0",
+        "ntsc": "FUN_L15_002eb4c0"
+      }
+    },
+    {
+      "id": "rac1.moby.moby22.update",
+      "name": "Moby_Class22_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 22 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L10_00299D18",
+        "ntsc": "FUN_L10_00298b68"
+      }
+    },
+    {
+      "id": "rac1.moby.moby436.update",
+      "name": "Moby_Class436_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 436 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L07_002F6F20",
+        "ntsc": "FUN_L07_002f5ba0"
+      }
+    },
+    {
+      "id": "rac1.moby.moby743.update",
+      "name": "Moby_TresspasserDoor1_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 743 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L02_002E1400",
+        "ntsc": "FUN_L02_002dffc8"
+      }
+    },
+    {
+      "id": "rac1.moby.moby744.update",
+      "name": "Moby_TresspasserDoor2_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 744 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L02_002E1570",
+        "ntsc": "FUN_L02_002e0138"
+      }
+    },
+    {
+      "id": "rac1.moby.moby924.update",
+      "name": "Moby_Sam_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 924 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L14_00300468",
+        "ntsc": "FUN_L14_002fefe0"
+      }
+    },
+    {
+      "id": "rac1.moby.nanotech_vendor.update",
+      "name": "Moby_NanotechUpgradeVendor_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1326 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L10_002E9718",
+        "ntsc": "FUN_L10_002e8358"
+      }
+    },
+    {
+      "id": "rac1.moby.path_pickup.update",
+      "name": "Moby_Taxi1410_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1410 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L16_002E5848",
+        "ntsc": "FUN_L16_002e43e0"
+      }
+    },
+    {
+      "id": "rac1.moby.pickup.update",
+      "name": "Moby_Class23_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 23 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L11_002CC828",
+        "ntsc": "FUN_L11_002cb668"
+      }
+    },
+    {
+      "id": "rac1.moby.pokitaru_vendor.update",
+      "name": "Moby_FredPokitaru_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 298 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L11_002F21B0",
+        "ntsc": "FUN_L11_002f0e40"
+      }
+    },
+    {
+      "id": "rac1.moby.shuttle.update",
+      "name": "Moby_Shuttle_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1109 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L06_003039B8",
+        "ntsc": "FUN_L06_00302578"
+      }
+    },
+    {
+      "id": "rac1.moby.spinning_pickup.update",
+      "name": "Moby_Magnetboots_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 18 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L10_00299818",
+        "ntsc": "FUN_L10_00298668"
+      }
+    },
+    {
+      "id": "rac1.moby.talking_npc.update",
+      "name": "Moby_ThePlumber_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 774 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L01_003004F0",
+        "ntsc": "FUN_L01_002ff118"
+      }
+    },
+    {
+      "id": "rac1.moby.ultramech_scientist.update",
+      "name": "Moby_UltramechScientist_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1446 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L15_002EDB50",
+        "ntsc": "FUN_L15_002ec760"
+      }
+    },
+    {
+      "id": "rac1.moby.unlock_planet_pad.update",
+      "name": "Moby_Lieutenant_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1190 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L04_002E4458",
+        "ntsc": "FUN_L04_002e3078"
+      }
+    },
+    {
+      "id": "rac1.moby.warp_portal.update",
+      "name": "Moby_SuckCannon_Update",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Per-tick update of moby class 1120 (the behaviour catalogue's update function; a mod filters by the moby's class). Experimental.",
+      "symbols": {
+        "pal": "func_L04_002E2DF0",
+        "ntsc": "FUN_L04_002e1a10"
+      }
+    },
+    {
+      "id": "rac1.player.update",
+      "name": "Hero_Update",
+      "signature": "void()",
+      "params": [],
+      "about": "The hero's whole update, once a tick from the level loop (coordinate_hero_frame_update, and its copies update_hero_frame and HeroL03_FrameUpdate in the other families of levels: one hook point): his animation's advance, the stick, his state machine and movement (Hero_UpdateMotionInput), ledges and rails, his state's transitions, his body's easing, his moby and matrices, what he holds and his drawing; it fades out when he leaves the world's bounds. A replacement that does not call the original moves him by itself and shows him with openrac_api.hero_set_pose. Port note: only the levels whose copy has the 0x1f4-byte body (levels 0, 4, 7, 9, 10, 13 and 17) carry the hook point; the two other families of levels are not installed yet.",
+      "symbols": {
+        "pal": "func_L00_002076E8",
+        "ntsc": "FUN_L00_002070d0"
+      }
+    },
+    {
+      "id": "rac1.ship.init_transition",
+      "name": "Ship_InitTransition",
+      "signature": "void(i32)",
+      "params": [
+        "mode"
+      ],
+      "about": "Puts the hero in the ship for a landing or take-off (initialize_level_transition_with_audio): the ship's records, the sound, and the chunks to load. On Orxon its choice of chunks goes by whether the O2 Mask is owned.",
+      "symbols": {
+        "pal": "func_L00_0028FCA0",
+        "ntsc": "FUN_L00_0028e9c8"
+      }
+    },
+    {
+      "id": "rac1.ship.travel_to",
+      "name": "Ship_TravelTo",
+      "signature": "void(i32)",
+      "params": [
+        "dest"
+      ],
+      "about": "The ship's travel from the planet select (ShipTravelTo), once its menu closes: to the planet it is on (dest the level now), the landing again, as backing out of the select does; to another, the game saved to the card and the ship's flight out of the level, whose loop then ends and flies to dest. After the take-off; a level's only way to another planet by ship.",
+      "symbols": {
+        "pal": "func_L00_00290030",
+        "ntsc": "FUN_L00_0028ed58"
+      }
+    },
+    {
+      "id": "rac1.vendor.initialize_selected",
+      "name": "Vendor_InitializeSelected",
+      "signature": "void()",
+      "params": [],
+      "about": "Sets up the mobys and text of the vendor's selected row (initialize_vendor_selected_item_mobys).",
+      "symbols": {
+        "pal": "func_L00_0029C9E8",
+        "ntsc": "FUN_L00_0029b680"
+      }
+    },
+    {
+      "id": "rac1.vendor.menu_update",
+      "name": "Vendor_MenuUpdate",
+      "signature": "void()",
+      "params": [],
+      "about": "The vendor's purchase menu, each tick it is open (update_vendor_purchase): buying items and ammo.",
+      "symbols": {
+        "pal": "func_L00_0029CDE0",
+        "ntsc": "FUN_L00_0029ba78"
+      }
+    },
+    {
+      "id": "rac1.vendor.open_menu",
+      "name": "Vendor_OpenMenu",
+      "signature": "void(u32)",
+      "params": [
+        "moby"
+      ],
+      "about": "Opens the vendor purchase menu, including the Gadgetron PDA remote vendor when moby is zero.",
+      "symbols": {
+        "pal": "func_L00_0029BA20",
+        "ntsc": "FUN_L00_0029a6b0"
+      }
     }
   ],
   "functions": [
@@ -4731,6 +5214,15 @@
       "about": "Ratchet's own moby (a pointer cell; the owner argument of the weapon creators; class 0). Read it as struct(\"moby\", addr): position x/y/z, basis rows row0_x..row2_w. The pal column of every omni.* field is ntsc + 0x100 [?: unverified, the script binding replaces it with the ntsc column on this disc]."
     },
     {
+      "name": "omni.hero.form",
+      "type": "u8",
+      "address": {
+        "pal": "0x001414F4",
+        "ntsc": "0x001413F4"
+      },
+      "about": "The body Ratchet is playing in (hero body form byte): 0 Ratchet, 1 Clank (the Quartu / Orxon Clank levels), 2 Giant Clank (Quartu), 3 Hologuise. Weapons and the hero hit descriptors belong to Ratchet only in form 0: a hit while this is 1 or 2 comes from Clank's body, not from the held weapon. Same address on both discs (the boot data lies before the level overlays); the pal column is ntsc + 0x100 [?: unverified, the script binding reads the ntsc column on this disc]."
+    },
+    {
       "name": "omni.hero.health",
       "type": "i32",
       "address": {
@@ -4774,6 +5266,76 @@
         "ntsc": "0x0013FE48"
       },
       "about": "World z (metres) of the hero's right hand attach point (attach matrix 0, the weapon grip: the translation row at +0x30 of the 4x4 world matrix at 0x13fe10 that HeroComputeAttachMatrices fills each tick). A held weapon sits exactly here after HeroItemsAttach. The other attach matrices (9 of them, stride 0x40) are not fields: call moby_attach_to_joint (left hand = attach 14). The pal column of every omni.* field is ntsc + 0x100 [?: unverified, the script binding replaces it with the ntsc column on this disc]."
+    },
+    {
+      "name": "rac1.pc.upgrade_request",
+      "type": "u32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40008",
+        "ntsc": "0x40E40008"
+      },
+      "about": "[b83 PA] Host-computed: the Upgrade button beside Equip on the modern pause Weapons page. A press counter << 8 | the R&C1 item id the press was for (the omni.weapon.* item ids: 10 bomb_glove, 15 blaster, 16 pyrocitor ...), 0 = never pressed: a change of the counter is one press (a click on the button or the U key while the page shows). Reading this field is the mod's request for the button: the page shows it while the field was read within the last 30 fields, so poll it every tick. Read-only."
+    },
+    {
+      "name": "rac1.pc.weapon_cursor",
+      "type": "i32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4000C",
+        "ntsc": "0x40E4000C"
+      },
+      "about": "[b83 PA] Host-computed: the R&C1 item id under the pause Weapons page cursor when the player owns that weapon, else -1 (also -1 off the page or while it flies in). Read from the retail page in RAM: Modern and Classic menu style alike. Read-only."
+    },
+    {
+      "name": "rac1.pc.px_aspect",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40010",
+        "ntsc": "0x40E40010"
+      },
+      "about": "[b83 PA] Host-computed: window pixels per game pixel in x over those in y of the mods' 512 x 448 space (R&C1 maps it onto the retail overlay's 4:3 picture: about 1.167); 0.0 before the first frame. Read-only."
+    },
+    {
+      "name": "rac1.pc.view_left",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40014",
+        "ntsc": "0x40E40014"
+      },
+      "about": "[b83 PA] Host-computed: the game x (512-wide space) at the window's left edge; below 0 on a window wider than the 4:3 picture. 0.0 before the first frame. Read-only."
+    },
+    {
+      "name": "rac1.pc.view_right",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40018",
+        "ntsc": "0x40E40018"
+      },
+      "about": "[b83 PA] Host-computed: the game x (512-wide space) at the window's right edge; above 512 on a window wider than the 4:3 picture. 0.0 before the first frame. Read-only."
+    },
+    {
+      "name": "rac1.pc.sharp_text",
+      "type": "u32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4001C",
+        "ntsc": "0x40E4001C"
+      },
+      "about": "[b83 PA] Host-computed: 1 while the mods' text is drawn in the sharp vector font (player key modtext, default), 0 with the game font. Read-only."
+    },
+    {
+      "name": "rac1.pc.text_advance",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40020",
+        "ntsc": "0x40E40020"
+      },
+      "about": "[b83 PA] Host-computed: with the sharp font, the average advance of one letter / digit in game pixels (x, the 512-wide space) at size 1 and width 1 on the current window (a string of n characters at size s is about n * s * this wide); 0.0 with the game font or before the first frame. Read-only."
     }
   ]
 }

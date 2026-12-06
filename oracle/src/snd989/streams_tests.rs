@@ -781,3 +781,47 @@ fn adopted_music_stream_keys_on_from_the_start() {
     };
     assert_eq!(held, 0, "a paused channel keys on held (PITCH 0)");
 }
+
+/// RV7b-F2: a payload read on a helper thread (joined at its first use) gives the same ring as one read at cid 44.
+#[test]
+fn payload_job_gives_the_same_ring_as_a_read_payload() {
+    let ring = |job: bool| {
+        let (mut v, mut s) = setup();
+        for l in [INTRO, LOOP] {
+            let d = raw_payload(BLOCKS);
+            if job {
+                let j = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    Some((*d).clone())
+                });
+                s.keep_payload_job(l, j, [l, 0]);
+            } else {
+                s.keep_payload(l, d, [l, 0]);
+            }
+            assert!(s.has_payload(l));
+        }
+        let a = s.play(0, &mut v, &args(INTRO, 0, 1, 0, 0x20));
+        assert_eq!(s.play(0, &mut v, &args(LOOP, 0, 1, a, 0x24)), 1);
+        for t in 0..4 {
+            step_spu(&mut v, &mut s, t);
+        }
+        assert!(s.pending.is_empty(), "both parts joined at the key-on");
+        let d = v.stream_of(0x18).expect("stream data on the chan voice").read().unwrap().clone();
+        d
+    };
+    let (a, b) = (ring(true), ring(false));
+    assert_eq!(a.len(), 2 * BLOCKS as usize * 16);
+    assert!(a == b, "same ring bytes");
+}
+
+/// RV7b-F2: a helper read that failed (I/O error) leaves the stream without data, as a failed synchronous read.
+#[test]
+fn failed_payload_job_leaves_the_stream_silent() {
+    let (mut v, mut s) = setup();
+    s.keep_payload_job(INTRO, std::thread::spawn(|| None), [INTRO, 0]);
+    s.play(0, &mut v, &args(INTRO, 0, 1, 0, 0x20));
+    for t in 0..4 {
+        step_spu(&mut v, &mut s, t);
+    }
+    assert!(v.stream_of(0x18).is_none() && !s.has_payload(INTRO));
+}

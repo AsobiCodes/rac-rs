@@ -63,6 +63,10 @@
 //! fire=high         off low medium high   (Graphics -> More effects -> Fire: realistic flames and burning buildings, with Lighting Enhanced; viewer/firefx.rs)
 //! smoke=high        off low medium high   (Graphics -> More effects -> Smoke: volumetric smoke, with Lighting Enhanced; viewer/volsmoke.rs). A file without the fire / smoke
 //!                   key reads like the fur key (retail/pcext/furopt.rs `rows`)
+//! snow=high        off low medium high   (Graphics -> Effects -> Snow & sand: footprints and kicked-up powder on snow and sand; engine
+//!                   snow_option.rs, viewer/groundfx; an extra key, no key = high)
+//! snowdepth=30 snowrefill=90 snowmelt=on meltrefill=180 craters=on cratersize=100 cratersettle=120 sandsettle=12 groundwalkers=on groundpuffs=on
+//!                   snowrange=auto cratercoll=on   (the fine knobs of Snow & sand, launcher rows; Game -> Sand craters = cratercoll; engine ground_tune.rs)
 //! fog=high         classic low medium high   (Pause -> Options -> Graphics -> Effects -> Fog: volumetric fog and light shafts, with Lighting Enhanced; viewer/volfog.rs)
 //! hudpos=corners   corners (4:3 = absent)   (Pause -> Options -> Graphics -> Display -> HUD position: Corners puts the top HUD boxes in the window's corners on
 //!                   wide screens, gameplay only; retail/pcdisp.rs, viewer/handler/hud_place.rs; only `corners` is written)
@@ -369,6 +373,48 @@ fn flag(v: &str, yes: &str, no: &str) -> Option<bool> {
 		x if x == yes || x == "true" || x == "1" || x == "yes" => Some(true),
 		x if x == no || x == "false" || x == "0" || x == "no" => Some(false),
 		_ => None,
+	}
+}
+
+// ---- Display rows (moved from rac1/retail/pcdisp.rs as a pure move, R&C2 parity wave 1: R&C2 reads the same keys) --------------
+
+/// The HUD scale range in percent (default 100).
+pub const HUD_MIN: u8 = 75;
+pub const HUD_MAX: u8 = 150;
+pub const HUD_STEP: u8 = 5;
+/// FPS limit values: 0 = the display's refresh rate (today's default), `u32::MAX` = Off (uncapped).
+pub const FPS_LIST: [u32; 6] = [0, 30, 60, 120, 144, u32::MAX];
+/// Render scale values in percent.
+pub const RS_LIST: [u8; 6] = [50, 75, 100, 125, 150, 200];
+
+/// A HUD scale from the file: the nearest step of 5 inside 75..=150.
+pub fn snap_hud(v: u32) -> u8 {
+	let v = v.clamp(HUD_MIN as u32, HUD_MAX as u32);
+	((v + HUD_STEP as u32 / 2) / HUD_STEP as u32 * HUD_STEP as u32).clamp(HUD_MIN as u32, HUD_MAX as u32) as u8
+}
+
+/// The FPS limit of a file value: `display`, `off` or a number (the nearest listed limit); anything else = the display's rate.
+pub fn parse_fps(s: &str) -> u32 {
+	match s.trim().to_ascii_lowercase().as_str() {
+		"off" => u32::MAX,
+		t => t.parse::<u32>().ok().filter(|&n| n > 0).map_or(0, |n| FPS_LIST[1..5].iter().copied().min_by_key(|&l| l.abs_diff(n)).unwrap_or(0)),
+	}
+}
+
+/// A render scale from the file: the nearest listed value, 100 when it is not a number.
+pub fn parse_rscale(s: &str) -> u8 {
+	s.trim().trim_end_matches('%').parse::<u32>().map_or(100, |n| RS_LIST.iter().copied().min_by_key(|&l| (l as u32).abs_diff(n)).unwrap_or(100))
+}
+
+impl PcOptions {
+	/// The FPS limit row of the file (`fps=`): 0 = the display's refresh rate (no key), `u32::MAX` = Off, else Hz (`parse_fps`).
+	pub fn fps_limit(&self) -> u32 {
+		self.extra_get("fps").map_or(0, parse_fps)
+	}
+
+	/// The Render scale row of the file (`renderscale=`) in percent, 100 without the key (`parse_rscale`).
+	pub fn render_scale(&self) -> u32 {
+		self.extra_get("renderscale").map_or(100, parse_rscale) as u32
 	}
 }
 
@@ -743,15 +789,41 @@ impl PcOptions {
 		if let Some(dir) = path.parent() {
 			std::fs::create_dir_all(dir)?;
 		}
+		// [b104 RV4-B2] The tmp name carries the process id (the launcher and the game, or two game windows, never share one), the
+		// text is forced to disk before the rename (a power loss leaves the old file or the new one), and a PermissionDenied (a scanner
+		// or a reader holding the file on Windows) is tried again 6 times, 25 ms apart (achievements/writer.rs `write_atomic`).
 		let mut tmp = path.as_os_str().to_owned();
-		tmp.push(tmp_suffix);
+		tmp.push(format!(".{}{tmp_suffix}", std::process::id()));
 		let tmp = PathBuf::from(tmp);
 		let text = self.to_text();
-		std::fs::write(&tmp, &text)?;
-		std::fs::rename(&tmp, path)?;
+		let mut r = write_synced(&tmp, path, &text);
+		for _ in 0..5 {
+			match &r {
+				Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+					std::thread::sleep(std::time::Duration::from_millis(25));
+					r = write_synced(&tmp, path, &text);
+				}
+				_ => break,
+			}
+		}
+		r?;
 		crate::diag::options_saved(&text); // [PC] RAC_DIAG: the change goes into the session's system.txt
 		Ok(())
 	}
+}
+
+/// One try of `store_via`: create + write + `sync_all` on `tmp`, then rename over `path`; a failed step removes `tmp` again.
+fn write_synced(tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+	use std::io::Write;
+	let written = std::fs::File::create(tmp).and_then(|mut f| {
+		f.write_all(text.as_bytes())?;
+		f.sync_all()
+	});
+	let done = written.and_then(|()| std::fs::rename(tmp, path));
+	if done.is_err() {
+		let _ = std::fs::remove_file(tmp);
+	}
+	done
 }
 
 /// The player dir: the player's card, options, logs, mods and pipeline cache (`RAC_PLAYER_DIR`, else `<dev>/rac-rs/` + the game's
@@ -802,6 +874,30 @@ mod tests {
 		let o2 = PcOptions { camera: Some(true), ..o.clone() };
 		o2.store(&p).unwrap();
 		assert_eq!(PcOptions::load(&p).camera, Some(true));
+		let _ = std::fs::remove_dir_all(&d);
+	}
+
+	/// [b104 RV4-B2] The tmp file of a write is per process (`pc_options.txt.<pid>.tmp`): another process's tmp file with the old
+	/// fixed name is neither used nor removed, and a write over an existing file leaves no tmp file of its own.
+	#[test]
+	fn the_tmp_file_is_per_process() {
+		let d = scratch("pidtmp");
+		std::fs::create_dir_all(&d).unwrap();
+		let p = d.join("pc_options.txt");
+		std::fs::write(d.join("pc_options.txt.tmp"), "OTHER PROCESS").unwrap();
+		let o = PcOptions { camera: Some(false), ..Default::default() };
+		o.store(&p).unwrap();
+		o.store_via(&p, ".crash.tmp").unwrap();
+		assert_eq!(PcOptions::load(&p), o);
+		assert_eq!(std::fs::read_to_string(d.join("pc_options.txt.tmp")).unwrap(), "OTHER PROCESS");
+		let mut names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+		names.sort();
+		assert_eq!(names, ["pc_options.txt", "pc_options.txt.tmp"]);
+		// The tmp name write_synced is given carries this process's id.
+		let tmp = d.join(format!("pc_options.txt.{}.tmp", std::process::id()));
+		write_synced(&tmp, &p, "version=1\n").unwrap();
+		assert!(!tmp.exists());
+		assert_eq!(std::fs::read_to_string(&p).unwrap(), "version=1\n");
 		let _ = std::fs::remove_dir_all(&d);
 	}
 

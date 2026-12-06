@@ -14,6 +14,9 @@ pub enum Disc {
     Usa,
     /// Ratchet & Clank 2 PAL v1.00 (SCES-51607).
     Rc2,
+    /// Ratchet & Clank 2 USA v2.00 (SCUS-97268, "Going Commando"): the same program as `Rc2` at other addresses
+    /// (rac2/notes_usa.md); NTSC from its SYSTEM.CNF. `rc2()` is true for both R&C2 discs, `rc2_usa()` only for this one.
+    Rc2Usa,
 }
 
 static DISC: AtomicU8 = AtomicU8::new(0);
@@ -26,6 +29,7 @@ impl Disc {
             Disc::Pal => "SCES_509.16",
             Disc::Usa => "SCUS_971.99",
             Disc::Rc2 => "SCES_516.07",
+            Disc::Rc2Usa => "SCUS_972.68",
         }
     }
     /// The serial as the memory card directory and the setup check name it.
@@ -34,6 +38,7 @@ impl Disc {
             Disc::Pal => "SCES-50916",
             Disc::Usa => "SCUS-97199",
             Disc::Rc2 => "SCES-51607",
+            Disc::Rc2Usa => "SCUS-97268",
         }
     }
     /// Short tag for logs and file names.
@@ -42,6 +47,7 @@ impl Disc {
             Disc::Pal => "pal",
             Disc::Usa => "usa",
             Disc::Rc2 => "rc2",
+            Disc::Rc2Usa => "rc2usa",
         }
     }
 }
@@ -51,6 +57,7 @@ pub fn disc() -> Disc {
     match DISC.load(Ordering::Relaxed) {
         1 => Disc::Usa,
         2 => Disc::Rc2,
+        3 => Disc::Rc2Usa,
         _ => Disc::Pal,
     }
 }
@@ -59,10 +66,16 @@ pub fn set_disc(d: Disc) {
     DISC.store(d as u8, Ordering::Relaxed);
 }
 
-/// True while the R&C2 disc runs (every R&C2-only path checks this).
+/// True while an R&C2 disc runs, PAL or USA (every R&C2-only path checks this).
 #[inline]
 pub fn rc2() -> bool {
-    DISC.load(Ordering::Relaxed) == 2
+    matches!(DISC.load(Ordering::Relaxed), 2 | 3)
+}
+
+/// True while the R&C2 USA disc (SCUS-97268) runs; the R&C2 pack picks its USA addresses with this.
+#[inline]
+pub fn rc2_usa() -> bool {
+    DISC.load(Ordering::Relaxed) == 3
 }
 
 /// The boot-ELF addresses the oracle itself hooks (SDK functions and loops), per game.
@@ -85,7 +98,7 @@ pub const RC1_ADDRS: Addrs = Addrs { vblank_wait: 0x118cb0, poll_head: 0x118c10,
 /// The addresses of the disc of this process.
 #[inline]
 pub fn addrs() -> &'static Addrs {
-    if rc2() { &crate::rc2::ADDRS } else { &RC1_ADDRS }
+    if rc2() { crate::rc2::addrs() } else { &RC1_ADDRS }
 }
 
 /// True while the game runs in NTSC mode (60 fields a second).
@@ -129,7 +142,7 @@ pub(crate) fn rebuilt(ram: &[u8]) {
 /// The disc in an image: whichever boot ELF its root directory holds (None: neither, or unreadable).
 pub fn detect(iso: &str) -> Option<Disc> {
     let mut f = std::fs::File::open(iso).ok()?;
-    for d in [Disc::Pal, Disc::Usa, Disc::Rc2] {
+    for d in [Disc::Pal, Disc::Usa, Disc::Rc2, Disc::Rc2Usa] {
         if crate::cold::iso_find(&mut f, &format!("{};1", d.boot_file())).is_some() {
             return Some(d);
         }
@@ -147,13 +160,51 @@ pub fn vmode_ntsc(iso: &str) -> Option<bool> {
     Some(b[0] == b'N')
 }
 
+/// VMODE of the image's SYSTEM.CNF found through the ISO9660 root ("VMODE = NTSC" / "PAL"); None if unreadable.
+pub fn vmode_ntsc_cnf(iso: &str) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(iso).ok()?;
+    let (lba, size) = crate::cold::iso_find(&mut f, "SYSTEM.CNF;1")?;
+    f.seek(SeekFrom::Start(lba as u64 * 2048)).ok()?;
+    let mut b = vec![0u8; (size as usize).min(2048)];
+    f.read_exact(&mut b).ok()?;
+    cnf_ntsc(&String::from_utf8_lossy(&b))
+}
+
+/// "VMODE = NTSC" in a SYSTEM.CNF text: Some(true); "VMODE = PAL": Some(false); no VMODE line: None.
+pub fn cnf_ntsc(t: &str) -> Option<bool> {
+    let v = t.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "VMODE").map(|(_, v)| v.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string()))?;
+    Some(v.eq_ignore_ascii_case("NTSC"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cnf_vmode() {
+        assert_eq!(cnf_ntsc("BOOT2 = cdrom0:\\SCUS_972.68;1\r\nVER = 2.00\r\nVMODE = NTSC\r\n"), Some(true));
+        assert_eq!(cnf_ntsc("BOOT2 = cdrom0:\\SCES_516.07;1\r\nVER = 1.00\r\nVMODE = PAL\r\n\0\0"), Some(false));
+        assert_eq!(cnf_ntsc("BOOT2 = cdrom0:\\X;1\n"), None);
+    }
+
+    #[test]
+    fn rc2_usa_names() {
+        assert_eq!((Disc::Rc2Usa.boot_file(), Disc::Rc2Usa.serial(), Disc::Rc2Usa.tag()), ("SCUS_972.68", "SCUS-97268", "rc2usa"));
+        assert_eq!(Disc::Rc2Usa as u8, 3);
+    }
+}
+
 /// Sets the disc and the video mode from an image (cold boot: the mode the game will pick from SYSTEM.CNF).
 pub fn from_iso(iso: &str) {
     if let Some(d) = detect(iso) {
         set_disc(d);
     }
-    // R&C2's SYSTEM.CNF sits elsewhere (LBA 0x3e8) and says VMODE = PAL (rac2/NOTES.md "Disc").
-    if rc2() {
+    // R&C2's SYSTEM.CNF sits elsewhere (PAL: LBA 0x3e8) and says VMODE = PAL (rac2/NOTES.md "Disc"); the USA disc's says
+    // NTSC: read through the root directory (rac2/notes_usa.md "Disc").
+    if rc2_usa() {
+        set_ntsc(vmode_ntsc_cnf(iso).unwrap_or(true));
+    } else if rc2() {
         set_ntsc(false);
     } else if let Some(n) = vmode_ntsc(iso) {
         set_ntsc(n);

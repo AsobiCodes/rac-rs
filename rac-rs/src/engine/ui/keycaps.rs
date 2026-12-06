@@ -73,6 +73,11 @@ pub fn set_lang(lang: usize) {
 	LANG.with(|l| l.set(lang));
 }
 
+/// The language the keycaps of the screens built on this thread speak (`set_lang`; the page memo's key, `kit/page_memo.rs`).
+pub fn lang() -> usize {
+	LANG.with(Cell::get)
+}
+
 /// The cap of a named key in this thread's screen language.
 pub fn name(c: Cap) -> &'static str {
 	name_in(c, LANG.with(Cell::get))

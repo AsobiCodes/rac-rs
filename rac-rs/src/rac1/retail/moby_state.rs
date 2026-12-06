@@ -30,6 +30,8 @@ pub struct Moby {
 	pub rgb: [u8; 3],
 	pub light: u32,
 	pub clock: Clock,
+	/// #97: retail's snapshot FROM frame while the clock fades (`snapshot_frame`, empty otherwise); `Clock::apply_from`.
+	pub from: Vec<u8>,
 	/// Its +0x64 joint override records (`joint_records`, empty when none): the joint evaluator FUN_00268a80 applies every
 	/// evaluated moby's list (hero_movement.md HERO-17b) [C]; e.g. Clank's (class 601, `*0x1404d4`) blink records.
 	pub fx: Vec<crate::anim::JointFx>,
@@ -231,6 +233,12 @@ impl Clock {
 	pub fn apply(&self, a: &mut crate::anim::PropAnim) {
 		a.mirror(self.cur, self.next, self.old_seq, self.new_seq, self.p, self.m, self.r);
 	}
+
+	/// `apply` with the moby's snapshot FROM frame bytes (`snapshot_frame`): a fade retail re-snapshots without a seq / frame
+	/// change (SetAnim with a blend every tick) poses from retail's frame (`PropAnim::mirror_from`).
+	pub fn apply_from(&self, a: &mut crate::anim::PropAnim, from: &[u8]) {
+		a.mirror_from(self.cur, self.next, self.old_seq, self.new_seq, self.p, self.m, self.r, from);
+	}
 }
 
 /// Retail's held wrench (class 71 at `HELD_MOBY`; the crank 0x2997a0 and the held-object mirror 0x224fb8 write its clock):
@@ -285,6 +293,8 @@ pub struct HeroParts {
 	/// snapshot slot `0x18f0c0 + (+0x50) * 0x800` that hero SetAnim filled through FUN_00266660 (moby_bind_frames
 	/// FUN_002632b0, NOV OV:54124-54152) [C]; empty otherwise.
 	pub from_frame: Vec<u8>,
+	/// #97: the snapshot FROM frames of the held moby (the wrench), d0 and d4 while they fade (`snapshot_frame`; `Clock::apply_from`).
+	pub parts_from: [Vec<u8>; 3],
 }
 
 /// M3a: retail evaluates the hero's joints (the draw matrices and the held-item attach 0x13fe40) BEFORE the hero update

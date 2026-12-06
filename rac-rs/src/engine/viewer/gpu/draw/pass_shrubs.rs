@@ -2,6 +2,13 @@
 
 use super::*;
 
+type BbRun = (u32, bool, u32, u32);
+
+thread_local! {
+	/// [b107 RVY1-S3] The billboard vertices and runs, kept across frames (cleared, capacity kept): no allocation per frame.
+	static BB_SCRATCH: std::cell::RefCell<(Vec<Vertex>, Vec<BbRun>)> = std::cell::RefCell::default();
+}
+
 impl Gpu {
 	pub(super) fn pass_shrubs(&self, mut pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, array: Option<(&super::bindless::Bindless, &wgpu::BindGroup)>, multi: &Option<(super::bindless::Runs, super::bindless::Runs, super::bindless::Runs)>) {
 			crate::viewer::passtime::lap(pass, "pools");
@@ -68,8 +75,10 @@ impl Gpu {
 			}
 			crate::viewer::passtime::lap(pass, "shrub meshes");
 			if !warp && !dskip("bb") && !scene.shrub_bb_quads.is_empty() {
-				let mut verts = Vec::with_capacity(scene.shrub_bb_quads.len() * 4);
-				let mut runs: Vec<(u32, bool, u32, u32)> = Vec::new();
+				let (mut verts, mut runs) = BB_SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+				verts.clear();
+				runs.clear();
+				verts.reserve(scene.shrub_bb_quads.len() * 4);
 				for q in &scene.shrub_bb_quads {
 					let base = verts.len() as u32 / 4 * 6;
 					for (k, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
@@ -95,6 +104,7 @@ impl Gpu {
 						}
 					}
 				}
+				BB_SCRATCH.with(|s| *s.borrow_mut() = (verts, runs));
 			}
 			crate::viewer::passtime::lap(pass, "shrub billboards");
 			// [PC] PREVIEW (vegfx.rs): the extra plants, after the level's own shrubs.

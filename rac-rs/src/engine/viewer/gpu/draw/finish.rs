@@ -26,6 +26,8 @@ impl Gpu {
 		let pt = super::passtime::open(&mut enc, "present copy"); // [PC] lane gspeed: RAC_GPU_PASSES row of the copies below
 		frame.encode_out(&mut enc); // [PC] fgen/present.rs: our own swapchain: the backbuffer onto the window image (nothing on wgpu's surface)
 		let (w, h) = self.real_size();
+		// [PC] A sampled corner a pack asked for (corner.rs), mapped on this frame's submit.
+		self.corner_record(&mut enc, frame.texture(), w, h);
 		let row = (w * 4).next_multiple_of(256);
 		let readback = capture.then(|| {
 			let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("shot"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });

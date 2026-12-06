@@ -52,9 +52,9 @@ static TABS: [UiTab; 4] = [
 	UiTab { id: "game", name: ["Game", "Jeu", "Spiel", "Juego", "Gioco"], sections: &GAME_SECS },
 ];
 
-const LOW: [(&str, i32); 17] = [("lighting", 0), ("draw", 0), ("smoothing", 0), ("hud", 1), ("ao", 1), ("shadows", 1), ("water", 1), ("particles", 1), ("sunrays", 1), ("vegetation", 0), ("gi", 0), ("fog", 0), ("clouds", 0), ("fur", 0), ("fire", 0), ("smoke", 0), ("culling", 1)];
-const MEDIUM: [(&str, i32); 17] = [("lighting", 0), ("draw", 0), ("smoothing", 1), ("hud", 0), ("ao", 2), ("shadows", 2), ("water", 2), ("particles", 2), ("sunrays", 2), ("vegetation", 1), ("gi", 0), ("fog", 1), ("clouds", 1), ("fur", 1), ("fire", 1), ("smoke", 1), ("culling", 1)];
-const HIGH: [(&str, i32); 17] = [("lighting", 0), ("draw", 1), ("smoothing", 1), ("hud", 0), ("ao", 3), ("shadows", 3), ("water", 3), ("particles", 3), ("sunrays", 3), ("vegetation", 1), ("gi", 0), ("fog", 3), ("clouds", 3), ("fur", 3), ("fire", 3), ("smoke", 3), ("culling", 1)];
+const LOW: [(&str, i32); 19] = [("lighting", 0), ("draw", 0), ("smoothing", 0), ("hud", 1), ("ao", 1), ("shadows", 1), ("water", 1), ("particles", 1), ("sunrays", 1), ("vegetation", 0), ("gi", 0), ("fog", 0), ("clouds", 0), ("fur", 0), ("fire", 0), ("smoke", 0), ("culling", 1), ("snow", 1), ("surfdetail", 0)];
+const MEDIUM: [(&str, i32); 19] = [("lighting", 0), ("draw", 0), ("smoothing", 1), ("hud", 0), ("ao", 2), ("shadows", 2), ("water", 2), ("particles", 2), ("sunrays", 2), ("vegetation", 1), ("gi", 0), ("fog", 1), ("clouds", 1), ("fur", 1), ("fire", 1), ("smoke", 1), ("culling", 1), ("snow", 2), ("surfdetail", 1)];
+const HIGH: [(&str, i32); 19] = [("lighting", 0), ("draw", 1), ("smoothing", 1), ("hud", 0), ("ao", 3), ("shadows", 3), ("water", 3), ("particles", 3), ("sunrays", 3), ("vegetation", 1), ("gi", 0), ("fog", 3), ("clouds", 3), ("fur", 3), ("fire", 3), ("smoke", 3), ("culling", 1), ("snow", 3), ("surfdetail", 2)];
 /// The mockup's PRESETS = `assets/gfx_presets.txt` (a test compares the bytes both produce).
 pub static PRESETS: [UiPresetDef; 3] = [
 	UiPresetDef { name: super::text::LOW, sets: &LOW },
@@ -71,7 +71,8 @@ static NEEDS: [NeedsRule; 5] = [NeedsRule {
 	detail: ["This only shows with Lighting set to Enhanced. Lighting is {} now.", "Visible seulement avec l'\u{e9}clairage am\u{e9}lior\u{e9}. L'\u{e9}clairage est {} pour l'instant.", "Das ist nur mit verbesserter Beleuchtung zu sehen. Die Beleuchtung steht auf {}.", "Solo se ve con la iluminaci\u{f3}n mejorada. Ahora est\u{e1} en {}.", "Si vede solo con l'illuminazione migliorata. Ora \u{e8} {}."],
 	button: ["Switch Lighting to Enhanced", "Passer \u{e0} l'\u{e9}clairage am\u{e9}lior\u{e9}", "Auf verbesserte Beleuchtung umstellen", "Cambiar a iluminaci\u{f3}n mejorada", "Passa all'illuminazione migliorata"],
 }, NEEDS_UPSCALER, super::rows_fgen::NEEDS_RULE, NEEDS_LOCKON, NEEDS_METAL];
-static NOTICES: [Notice; 1] = [Notice { row: "menustyle", value: 1, text: ["Classic menus from the next time you open Options", "Menus classiques \u{e0} la prochaine ouverture des Options", "Klassische Men\u{fc}s beim n\u{e4}chsten \u{d6}ffnen der Optionen", "Men\u{fa}s cl\u{e1}sicos la pr\u{f3}xima vez que abras Opciones", "Menu classici alla prossima apertura delle Opzioni"] }];
+// [b87 N] Value 1 Original (new); value 2 Classic keeps the text it had as value 1.
+static NOTICES: [Notice; 2] = [Notice { row: "menustyle", value: 1, text: ["Original game screens; these options stay on the Graphics and Camera rows", "\u{c9}crans d'origine ; ces options restent sur les lignes Graphismes et Cam\u{e9}ra", "Originale Bildschirme; diese Optionen bleiben in den Zeilen Grafik und Kamera", "Pantallas originales; estas opciones siguen en las filas Gr\u{e1}ficos y C\u{e1}mara", "Schermate originali; queste opzioni restano sulle righe Grafica e Telecamera"] }, Notice { row: "menustyle", value: 2, text: ["Classic menus from the next time you open Options", "Menus classiques \u{e0} la prochaine ouverture des Options", "Klassische Men\u{fc}s beim n\u{e4}chsten \u{d6}ffnen der Optionen", "Men\u{fa}s cl\u{e1}sicos la pr\u{f3}xima vez que abras Opciones", "Menu classici alla prossima apertura delle Opzioni"] }];
 
 const CHROME: UiChrome = UiChrome {
 	title: ["Paused - Options", "Pause - Options", "Pause - Optionen", "Pausa - Opciones", "Pausa - Opzioni"],
@@ -95,7 +96,7 @@ const CHROME: UiChrome = UiChrome {
 /// What every preset sends besides its rows: the texture filter (no row here) goes to Smooth, as the classic `presets::apply_preset`
 /// does (`assets/gfx_presets.txt` has `texfilter = smooth` in all three).
 static PRESET_ALSO: [(&str, i32); 1] = [("texfilter", 1)];
-static MENU: UiMenu = UiMenu { tabs: &TABS, presets: &PRESETS, preset_reset: 2, preset_also: &PRESET_ALSO, needs: &NEEDS, notices: &NOTICES, chrome: CHROME };
+static MENU: UiMenu = UiMenu { tabs: &TABS, presets: &PRESETS, preset_reset: 2, preset_also: &PRESET_ALSO, needs: &NEEDS, dead: &super::dead::DEAD, notices: &NOTICES, chrome: CHROME };
 
 pub fn menu() -> &'static UiMenu {
 	&MENU

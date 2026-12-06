@@ -108,8 +108,17 @@ pub(super) struct HudArt {
 	pub(super) pad_fx: [Option<(usize, f32, f32)>; 4],
 	/// Pause-menu pictures: help_ss / options_ss, the L1/R1 arrow, the map globe (frontend::Pics).
 	pub(super) pics: frontend::Pics,
+	/// [b80 T2] The mods' own images' HUD slots (`draw_art::images::append` in `hud_art`); `publish_omni` hands them on with this art
+	/// (review A m7: they travel with the art instead of a static keyed by the font table's address).
+	pub(super) mod_images: Vec<Vec<(usize, f32, f32)>>,
+	/// [b83 PA] Texture count before the mods' images (`set_hud_art_smooth`'s first smoothed index) and after them (the title appends its
+	/// logo / Press Start captions behind; app.rs smooths only while nothing follows the mods' images).
+	pub(super) game_tex: usize,
+	pub(super) mod_end: usize,
 	/// Item icons 0xea60 + id, for the Quick Select wheel [I] and the shop's weapon rows.
 	pub(super) items: HashMap<u8, (usize, f32, f32)>,
+	/// [b116 C2] `items` without the coloured square (icon_key.rs): the mods' item icons (`publish_omni`).
+	pub(super) items_bare: HashMap<u8, (usize, f32, f32)>,
 	/// Frame 2 of 0xea60 + id: the shop's ammo-row icon (FUN_002b1540).
 	pub(super) ammo_items: HashMap<u8, (usize, f32, f32)>,
 	/// HUD sprite 0xe935 frame 0: the shop's LED ticker sheet (FUN_002b1168).

@@ -2032,6 +2032,8 @@ const HPS: u32 = 3145728u;
 // Plane 4 (gpu.rs `TWIN`): the sharp twin of a small offscreen target (the shop's 512 x 128 scratch, stage 3), SPS pixels of f16 rgba after
 // the stage plane, Wp pixels a row like the others; it holds GS pixel values (rgb 0..255, alpha 0..255 as written), not an overlay.
 const SPS: u32 = 1572864u;
+// The sharp depth plane (draw/hd_z.rs): one u32 GS Z a sharp pixel at hdp[HZ + i], after the twin plane.
+const HZ: u32 = 8u * HPS;
 const HD_TLEN: f32 = 2.0;
 const HD_TWIN: f32 = 2.2;
 const HD_BC: f32 = 0.4;
@@ -2076,6 +2078,10 @@ fn k_hov(@builtin(global_invocation_id) gid: vec3<u32>) {
     switch pw(0u) {
         case 0u: {
             hd_st(pw(2u), i, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+            // A new overlay frame clears the sharp depth with it (hd_z.rs).
+            if (pw(2u) == 0u) {
+                hdp[HZ + i] = 0u;
+            }
         }
         case 1u: {
             let s = (pw(1u) * HPS + i) * 2u;
@@ -2127,6 +2133,12 @@ fn hv(pb: u32, k: u32) -> HV {
 }
 
 var<private> hgo: bool;
+// The prim's GS Z at e (hd_geom; the sprite's is its second vertex's, as on the GS).
+var<private> hgz: f32;
+
+fn hz(pb: u32, k: u32) -> f32 {
+    return hf(pb + R_PX + k * 11u + 10u);
+}
 
 // The prim's vertex values at e (like prim_p, in float); `hgo` says whether the prim covers e. Values are also given
 // outside the prim (the texel footprint is taken from neighbours).
@@ -2136,6 +2148,7 @@ fn hd_geom(pb: u32, e: vec2<f32>) -> HV {
     let g = pb + R_G;
     hgo = false;
     var o = hv(pb, select(select(1u, 2u, kind >= 3u), 0u, kind == 0u));
+    hgz = hz(pb, select(1u, 0u, kind == 0u));
     if (kind == 0u) {
         let b = pb + R_BB;
         hgo = e.x >= f32(bitcast<i32>(prims[b])) && e.x < f32(bitcast<i32>(prims[b + 1u])) && e.y >= f32(bitcast<i32>(prims[b + 2u])) && e.y < f32(bitcast<i32>(prims[b + 3u]));
@@ -2162,6 +2175,7 @@ fn hd_geom(pb: u32, e: vec2<f32>) -> HV {
         if ((at & 8u) != 0u) {
             o.c = mix(hv(pb, 0u).c, o.c, clamp(s, 0.0, 1.0));
         }
+        hgz = mix(hz(pb, 0u), hz(pb, 1u), clamp(s, 0.0, 1.0));
     } else if (kind == 2u) {
         let c0 = vec2<f32>(hf(g), hf(g + 1u));
         let c1 = vec2<f32>(hf(g + 2u), hf(g + 3u));
@@ -2187,6 +2201,7 @@ fn hd_geom(pb: u32, e: vec2<f32>) -> HV {
         let w1 = ((p2.x - q.x) * (p0.y - q.y) - (p2.y - q.y) * (p0.x - q.x)) / area;
         let w2 = 1.0 - w0 - w1;
         hgo = area != 0.0 && w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0;
+        hgz = w0 * hz(pb, 0u) + w1 * hz(pb, 1u) + w2 * hz(pb, 2u);
         let v0 = hv(pb, 0u);
         let v1 = hv(pb, 1u);
         if ((at & 8u) != 0u) {
@@ -2670,9 +2685,11 @@ fn k_hd(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
         let twin = prims[pb + 79u] != 0u;
         var on = act && !(e.x < hf(sc) || e.x >= hf(sc + 1u) || e.y < hf(sc + 2u) || e.y >= hf(sc + 3u)) && !(np == 4u && idx >= SPS);
         var o: HV;
+        var zp = 0.0;
         if (on) {
             o = hd_geom(pb, e);
             on = hgo;
+            zp = hgz;
         }
         // The texture: twin and not magnified pixels here, magnified ones in the block passes below.
         var t = vec4<f32>(0.0);
@@ -2771,7 +2788,32 @@ fn k_hd(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
         }
         if (on) {
             let s = hd_shade(pb, o, t);
-            if (s.ok) {
+            // The Z test of an overlay prim (hd_z.rs: record word R_ZB, 0 = none; P1 prims have R_ZB + 5 set and draw no sharp pixel here).
+            let zw = select(0u, prims[pb + R_ZB], prims[pb + R_ZB + 5u] == 0u && np < 4u && idx < HPS);
+            var zok = true;
+            var zi = 0u;
+            if (zw != 0u) {
+                let zs = (zw >> 4u) & 3u;
+                let zmax = select(select(65535.0, 16777215.0, zs == 1u), 4294967040.0, zs == 0u);
+                zi = u32(clamp(zp, 0.0, zmax));
+                let zd = hdp[HZ + idx];
+                switch ((zw >> 1u) & 3u) {
+                    case 0u: {
+                        zok = false;
+                    }
+                    case 2u: {
+                        zok = zi >= zd;
+                    }
+                    case 3u: {
+                        zok = zi > zd;
+                    }
+                    default: {}
+                }
+            }
+            if (s.ok && zok) {
+                if (zw != 0u && (zw & 8u) == 0u) {
+                    hdp[HZ + idx] = zi;
+                }
                 if (np != pl) {
                     if (pl != 99u) {
                         hd_st(pl, idx, acc);

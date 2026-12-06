@@ -112,13 +112,14 @@ pub fn ui_aim(down: bool) {
 	}
 }
 
+/// The flag `ui_aim` sets (b104 review m1: `kbm_right` keeps whether its press turned it on).
+pub fn ui_aim_on() -> bool { UI.lock().is_ok_and(|u| u.aim) }
+
 /// Gamepad R2 held (prompts.rs `poll_pad`): aim mode like RMB.
 static PAD_AIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// R2 down / up on the gamepad.
-pub fn pad_aim(down: bool) {
-	PAD_AIM.store(down, std::sync::atomic::Ordering::Relaxed);
-}
+pub fn pad_aim(down: bool) { PAD_AIM.store(down, std::sync::atomic::Ordering::Relaxed); }
 
 /// Wheel lines (positive = away from the user = zoom in).
 pub fn ui_zoom(lines: f32) {
@@ -269,6 +270,8 @@ impl Lv {
 	/// The follow camera's eye and retail's water flag (water_path.rs).
 	fn cam_pos(&self) -> u32 { self.g(0x1671c0) }
 	fn water_flag(&self) -> u32 { self.g(0x167414) }
+	/// The follow camera's marker moby slot (`MARKER_SLOT`, mapped here so the raw address stays in this file).
+	fn marker_slot(&self) -> u32 { self.g(MARKER_SLOT) }
 }
 
 /// The row of the running level (every one of the 19 overlays), from the level byte or, failing that, from the pc.
@@ -492,12 +495,8 @@ static ST: Mutex<St> = Mutex::new(St {
 /// The moby the last `seg` hit (0 = terrain or no hit), for traces.
 static HIT_MOBY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-fn rf(cpu: &mut Cpu, a: u32) -> f32 {
-	f32::from_bits(cpu.mem.rd32(a))
-}
-fn wf(cpu: &mut Cpu, a: u32, v: f32) {
-	cpu.mem.wr32(a, v.to_bits());
-}
+fn rf(cpu: &mut Cpu, a: u32) -> f32 { f32::from_bits(cpu.mem.rd32(a)) }
+fn wf(cpu: &mut Cpu, a: u32, v: f32) { cpu.mem.wr32(a, v.to_bits()); }
 fn rv(cpu: &mut Cpu, a: u32) -> [f32; 3] {
 	[rf(cpu, a), rf(cpu, a + 4), rf(cpu, a + 8)]
 }
@@ -662,68 +661,16 @@ fn put(c: &mut Cpu, a: u32, b: &[u8]) {
 	c.mem.ram[a..a + b.len()].copy_from_slice(b);
 }
 
-/// Live moby addresses (retail.rs `table`, stride 0x100).
+/// Live moby addresses (ram_globals.rs `moby_span`, stride 0x100; the end word is the START of the last slot, so it is included).
 fn mobys(c: &mut Cpu, level: u32) -> Vec<u32> {
-	let (s, e) = super::table(level);
-	let (s, e) = (c.mem.rd32(s) & 0x01ff_ffff, c.mem.rd32(e) & 0x01ff_ffff);
-	if s == 0 || e < s || e - s > 0x100 * 4096 {
-		return Vec::new();
-	}
-	(s..e).step_by(0x100).collect()
+	let Some((s, e)) = super::ram_globals::moby_span(&mut c.mem, level) else { return Vec::new() };
+	(s..=e).step_by(0x100).collect()
 }
 
 /// Retail's segment test from `a` to `b` (camera mask 0xb4): the contact point on a hit. Its side effects on game
 /// state are undone (result block, terrain cell cache, moby touch ring and the mobys' +0xa4 touch index).
 fn seg(c: &mut Cpu, lv: &Lv, a: [f32; 3], b: [f32; 3]) -> Option<[f32; 3]> {
 	seg_mask(c, lv, a, b, 0xb4)
-}
-
-/// The line test with a mask (`stamps::seg_mask`, also the crosshair cast); `keep` puts the mobys' query stamps back (`stamps.rs`).
-fn seg_raw(c: &mut Cpu, lv: &Lv, a: [f32; 3], b: [f32; 3], mask: u32, keep: bool) -> Option<[f32; 3]> {
-	let res = ram(c, lv.res, 0x80);
-	let ring = ram(c, lv.ring, 0x1000);
-	let ms = mobys(c, lv.level);
-	let touch = stamps::save(c, &ms);
-	let sp = c.g(29) as u32;
-	let buf = (sp.wrapping_sub(0x200)) & !0xf;
-	let stack = ram(c, buf.wrapping_sub(0x400), 0x600);
-	wv(c, buf, a);
-	wf(c, buf + 12, 1.0);
-	wv(c, buf + 0x10, b);
-	wf(c, buf + 0x1c, 1.0);
-	c.s(29, buf.wrapping_sub(0x40) as i32 as i64 as u64);
-	c.s(4, buf as i32 as i64 as u64);
-	c.s(5, (buf + 0x10) as i32 as i64 as u64);
-	c.s(6, mask as u64);
-	// The hero's own moby is not a wall.
-	let hero = c.mem.rd32(HERO_MOBY);
-	c.s(7, hero as i32 as i64 as u64);
-	// No collision-event record (t0 = 0, as retail's plain line tests pass): with a stale t0 the test copies 0x24 bytes from
-	// it into the event ring when it meets a moby with flag 0x4000 (FUN_001e24d8 tail), a fault when t0 holds no pointer.
-	c.s(8, 0);
-	// Nor is the follow camera's hidden marker (class 1007, slot 0x166fd4 Eudora / 0x1672d4 Rilgar, created at the
-	// camera position by cam_helper_sync FUN_001ddcd0 and kept there by its update): it rides on the eye, so a boom
-	// test that sees it pulls in, the marker follows, the boom releases into it again: the camera pulsed (cam_pulse.md).
-	// Retail's own end sphere passes it as the ignored moby (FUN_001e35c8 a3, overlay.elf.c:172530); here the hero takes
-	// that argument, so its collision pointer +0x94 (seg_collide skips mobys whose +0x94 is 0) is cleared for the call.
-	let mk = c.mem.rd32(lv.g(MARKER_SLOT)) & 0x01ff_ffff;
-	let mk_col = (mk != 0).then(|| c.mem.rd32(mk + 0x94));
-	if mk != 0 {
-		c.mem.wr32(mk + 0x94, 0);
-	}
-	c.call(lv.seg);
-	if let Some(v) = mk_col {
-		c.mem.wr32(mk + 0x94, v);
-	}
-	let hit = c.g(2) as u32 & 1 != 0;
-	let p = rv(c, lv.res + 0x20);
-	shoulder::note_hit(c, lv, hit);
-	put(c, lv.res, &res);
-	put(c, lv.ring, &ring);
-	stamps::restore(c, &ms, &touch, keep);
-	put(c, buf.wrapping_sub(0x400), &stack);
-	c.s(29, sp as i32 as i64 as u64);
-	hit.then_some(p)
 }
 
 /// The first hand-back gate that holds (modcam.md 1.4), or None when the modern camera may drive.
@@ -1546,7 +1493,7 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 fn face(c: &mut Cpu, st: &St, want: f32) {
 	let st_hero = c.mem.rd32(HERO_STATE);
 	let idle = st.lstick.iter().all(|&v| (v as i32 - 128).abs() < 40);
-	let strafe = std::env::var("RAC_MODCAM_STRAFE").map_or(true, |v| v != "0");
+	let strafe = *{ static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); S.get_or_init(|| std::env::var("RAC_MODCAM_STRAFE").map_or(true, |v| v != "0")) };
 	let m = c.mem.rd32(HERO_MOBY) & 0x01ff_ffff;
 	if idle && matches!(st_hero, 0 | 0x1e) {
 		wf(c, HERO_YAW, wrap(want));
@@ -1628,6 +1575,14 @@ pub fn sprite_queue(level: u32) -> Option<(u32, u32)> {
 /// Worker, before each field: the field's input, the F7 toggle, and the gun aim override while aiming.
 pub fn pre_field(m: &mut ee_oracle::Machine, fin: &super::FieldIn) {
 	if !enabled() {
+		// Turned off at run time (a camera mod finished loading, omni/clash.rs) while the aim override was on: take back the
+		// word this code set, or the guns keep the last aim yaw for the session.
+		if let Ok(mut st) = ST.lock() {
+			if st.aim_poked {
+				m.cpu.mem.wr32(AIM_ON, 0);
+				st.aim_poked = false;
+			}
+		}
 		return;
 	}
 	let Ok(mut st) = ST.lock() else { return };

@@ -20,6 +20,24 @@ static ANY_WITHDRAWN: AtomicBool = AtomicBool::new(false);
 /// Row notes found out at run time (`set_note`).
 static NOTES: Mutex<Vec<(&'static str, &'static super::T5)>> = Mutex::new(Vec::new());
 
+/// [b59 M] Rows shown dimmed: they have no effect right now, keep their value and cannot be changed (`set_dim`).
+static DIM: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Row `id` is dimmed from now on (`on`) or normal again. Default: no row is dim (R&C1's pictures stay as they are).
+pub fn set_dim(id: &'static str, on: bool) {
+	let mut d = DIM.lock().unwrap_or_else(|e| e.into_inner());
+	d.retain(|e| *e != id);
+	if on {
+		d.push(id);
+	}
+}
+
+/// Whether row `id` is dimmed (ui/screen.rs draws its label dim; model_edit.rs `put` refuses to change it).
+pub fn dim(id: &str) -> bool {
+	let d = DIM.lock().unwrap_or_else(|e| e.into_inner());
+	!d.is_empty() && d.contains(&id)
+}
+
 /// Value `v` of row `id` is offered from now on (`on`) or withdrawn (not offered: skipped, read as the row's default).
 pub fn offer(id: &'static str, v: i32, on: bool) {
 	let mut w = WITHDRAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -28,6 +46,25 @@ pub fn offer(id: &'static str, v: i32, on: bool) {
 		w.push((id, v));
 	}
 	ANY_WITHDRAWN.store(!w.is_empty(), Ordering::Relaxed);
+}
+
+/// (row id, probe) of every row whose value the engine can answer "what really runs" for (J4: the Upscaler row; a chosen upscaler
+/// the driver refused at run time is Off in the picture while the row still holds the choice).
+static RUNNING: Mutex<Vec<(&'static str, fn() -> Option<i32>)>> = Mutex::new(Vec::new());
+
+/// Row `id` has a probe that answers what really runs (None: the row's own value is what runs). Once per row.
+pub fn probe_running(id: &'static str, f: fn() -> Option<i32>) {
+	let mut p = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+	if !p.iter().any(|e| e.0 == id) {
+		p.push((id, f));
+	}
+}
+
+/// What really runs for row `id` when it differs from the row's value (None: the row's value). The dead-row rules read this
+/// (`Dead.by`), so a row that is only dead under a running upscaler stays live while the upscaler is refused.
+pub fn running(id: &str) -> Option<i32> {
+	let f = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == id).map(|e| e.1)?;
+	f()
 }
 
 /// Row `id`'s note reads `note` from now on (None: its static note again; fgen choice.rs: "Not supported on this graphics card").
@@ -118,6 +155,16 @@ mod tests {
 		let _ = get("live watched row", 0);
 		assert!(seen("live watched row"));
 		assert!(!seen("live watched row"), "cleared by the first call");
+	}
+
+	#[test]
+	fn a_row_can_be_dimmed_and_normal_again() {
+		assert!(!dim("live dim row"));
+		set_dim("live dim row", true);
+		set_dim("live dim row", true);
+		assert!(dim("live dim row") && !dim("live other row"));
+		set_dim("live dim row", false);
+		assert!(!dim("live dim row"));
 	}
 
 	#[test]

@@ -31,6 +31,7 @@ local DATA = {
 	-- Rilgar Blarg Umbris Batalia Gaspar Orxon Pokitaru Hoven Gemlik Oltanis Quartu Kalebo Veldin-orbit Veldin-finale). Veldin: 4 hits
 	-- from 10 points (as the game's 4 orbs); later about 6 to 8 hits at the expected level.
 	damage = { [0] = 3, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 18, 19, 20, 20, 20, 20 },
+	min_hits = 4, -- 0.3.4: the most a normal hit takes is 1 / min_hits of the full pool (the game: 4 orbs, 1 per hit)
 	ng_damage = 2.0, -- New Game+: enemy hits x this
 	hard_damage = 1.3, -- Hard rebalance: x this (instead of the extra orb of every second hit)
 	base_orbs = 4, -- the game's maximum without upgrades
@@ -125,6 +126,9 @@ end
 local function damage_per_hit()
 	local lvl = omni.level() or 0
 	local d = DATA.damage[lvl] or DATA.damage[#DATA.damage]
+	-- 0.3.4 (rac-rs#41): a hit never takes more than 1 / min_hits of a full pool, so a player below the expected level still
+	-- survives as many hits as the game's 4 orbs (the table assumed 6 to 8 hits at levels most players have not reached).
+	if pmax ~= nil and pmax > 0 then d = math.min(d, pmax / DATA.min_hits) end
 	if levels.ng_plus() then d *= DATA.ng_damage end
 	if omni.setting("rebalance") == "hard" then d *= DATA.hard_damage end
 	d *= ratio("enemy_damage")

@@ -44,7 +44,7 @@ impl Gpu {
 		let under_in = water_frame.as_ref().map(|f| super::underwater::frame(cam, aspect, under_look, self.under_surf, &wrec, f.fog, f.key.map(|k| k.0), f.level, wfar));
 		// [PC] Volumetric fog (volfog.rs): after the water pass, before bloom and the grade; not under water (its own look).
 		let fog = super::volfog::Input::new(&self.post, &self.sun, dc.sun.as_ref(), dc.fog, u, (self.level, self.config.width, self.config.height), (cam, aspect, wfar), &self.sun_rows());
-		let fog = fog.map(|mut f| { f.water = water.then(|| self.waterfx.gi_mask().map(|m| m.0)).flatten(); f });
+		let fog = fog.filter(|_| !crate::viewer::no_world::on()).map(|mut f| { f.water = water.then(|| self.waterfx.gi_mask().map(|m| m.0)).flatten(); f });
 		let smoke_in = if smoke_on { super::volsmoke::Input::new(&self.post, &self.sun, dc.sun.as_ref(), u, (self.level, self.config.width, self.config.height), (cam, aspect, wfar), &self.sun_rows()) } else { None };
 		// [PC] Heat haze (heathaze.rs; Fire Medium / High): over the fires and the lava oceans, last in `mid`; not under water. Its
 		// sources are only gathered while it may draw, and the fire cores once for the smoke and the haze (review N1 / N2).
@@ -101,6 +101,7 @@ impl Gpu {
 		let lava = |pos: &mut dyn Iterator<Item = [f32; 3]>| super::waterfx::lava_ocean_box(self.level, pos);
 		let level_ocean = (self.ocean_tex.is_some() && !super::waterfx::fog_sheet_ocean(self.level)).then(|| lava(&mut self.ocean_draws.iter().filter(|s| s.pos.len() >= 3).flat_map(|s| s.pos.iter().copied()))).flatten();
 		let ram = self.ocean_ram.iter().flat_map(|b| [(!b.idx.is_empty()).then_some(&b.verts), (!b.pidx.is_empty()).then_some(&b.pverts)]).flatten();
-		level_ocean.into_iter().chain(ram.filter_map(|v| lava(&mut v.iter().map(|x| x.pos)))).collect()
+		// [b47 X2] + the pack's lava boxes (viewer/haze_lava.rs: R&C2's lava sheet; none for R&C1).
+		level_ocean.into_iter().chain(ram.filter_map(|v| lava(&mut v.iter().map(|x| x.pos)))).chain(crate::viewer::haze_lava::boxes()).collect()
 	}
 }

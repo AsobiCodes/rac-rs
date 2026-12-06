@@ -57,7 +57,7 @@ pub(super) fn lockstr_step(cur: u8, step: Step) -> u8 {
 pub(super) fn lockstr_string(id: u32, lang: usize) -> Option<Vec<u8>> {
 	match id {
 		ID_LOCKSTR => Some(LABEL[lang.min(4)].to_vec()),
-		ID_LPCT => Some(pct_text(lockon_strength())),
+		ID_LPCT => Some(pct_text(lockon_strength())).map(|t| if deadrows::value_dead(ID_LPCT) { deadrows::dim(&t) } else { t }), // J4
 		_ => None,
 	}
 }
@@ -83,7 +83,7 @@ pub(super) fn lockstr_field(mem: &mut Mem, level: u32, dir: [bool; 2], s: &mut S
 	let sel = mem.rd8(LOCKSTRSEL);
 	let seen = LOCKSTRSEL_SEEN.swap(sel, Ordering::Relaxed);
 	let cross = seen != 0xff && seen != sel;
-	if (cross || dir[0] != dir[1]) && on_row(mem, level, LOCKSTR_ROW) {
+	if (cross || dir[0] != dir[1]) && !deadrows::row_dead(ID_LOCKSTR) && on_row(mem, level, LOCKSTR_ROW) { // J4: dead while Strafe aiming is Off
 		let next = lockstr_step(now, step_of(cross, dir));
 		if next != now {
 			lockstr_set(s, next);

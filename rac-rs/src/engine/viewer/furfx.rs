@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 mod noise;
 mod params;
 mod pick;
+pub(in crate::viewer) mod prop;
 pub(super) mod pipes;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,8 @@ pub(crate) struct FurScene {
 	/// (`pick::ghost_cut`); empty = all of them (the draw list did not match the face list).
 	cut: Vec<u32>,
 	gpu: OnceLock<Option<FurMarker>>,
+	/// [PC] The hero drawn as a prop slot (`prop.rs`, `Pack::fur_prop`): the shells come from its own batch instead of the marker.
+	prop: Option<prop::FurProp>,
 }
 
 /// The built fur of a marker: the part of each marker draw (index into the spec's parts + 1; 0 = no fur), the per-part uniforms
@@ -115,23 +118,31 @@ impl Gpu {
 	/// pass sets its own pipeline, group 1 and buffers (read 2026-10-31: oceans, world quads, art, shop models, particles), group 0
 	/// is the same `ubind` this sets, and no later pipeline reads group 2.
 	pub(in crate::viewer) fn fur_draw(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool) {
-		let Some(fs) = scene.marker_fur.as_ref().filter(|_| fur_wanted(scene.marker_shown, warp, self.marker_fur_off)) else { return };
+		let Some(fs) = scene.marker_fur.as_ref() else { return };
+		// The hero prop (`prop.rs`) or the marker: its batch, model and whether it is shown and whole this frame.
+		let (src, model, shown, collapsed) = match &fs.prop {
+			Some(fp) => (&fp.batch, &fp.model[..], fp.shown, false),
+			None => (&scene.marker, &scene.marker_model[..], scene.marker_shown, self.marker_fur_off),
+		};
+		if !fur_wanted(shown, warp, collapsed) {
+			return;
+		}
 		let g = crate::gfx::graphics();
 		let (q, fluffy) = level(g);
 		let Some(spec) = (crate::pack::get().fur)().filter(|_| crate::splitview::fx(g.enhanced() && q > 0) && !pipe_guard::off(pipe_guard::Effect::Fur)) else { return };
 		let layout = self.fur.layout.get_or_init(|| pipes::layout(&self.device));
 		let Some(p) = self.fur.pipes.get_or_init(|| pipe_guard::guard(&self.device, pipe_guard::Effect::Fur, || { let p = pipes::Pipes::new(&self.device, &self.pipeline, &self.tex_layout, layout, self.config.format, self.depth_format); p.pipeline.fls(); p })).as_ref() else { return };
-		let Some(fm) = fs.gpu.get_or_init(|| pick::realise(&self.device, &self.queue, fs, &scene.marker, &scene.marker_model, layout)).as_ref() else { return };
+		let Some(fm) = fs.gpu.get_or_init(|| pick::realise(&self.device, &self.queue, fs, src, model, layout)).as_ref() else { return };
 		let key = 1 | (q as u16) << 1 | (fluffy as u16) << 4;
 		if fm.written.swap(key, Ordering::Relaxed) != key {
 			self.queue.write_buffer(&fm.params, 0, &params::block(spec, q, fluffy, fm.weld));
 		}
 		pass.set_pipeline(p.pipeline.fls());
 		pass.set_bind_group(0, &self.ubind, &[]);
-		pass.set_vertex_buffer(0, scene.marker.vbuf.slice(..));
-		pass.set_index_buffer(scene.marker.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+		pass.set_vertex_buffer(0, src.vbuf.slice(..));
+		pass.set_index_buffer(src.ibuf.slice(..), wgpu::IndexFormat::Uint32);
 		let shells = crate::furspec::shells(q, fluffy);
-		for (di, ((d, &part), bind)) in scene.marker.draws.iter().zip(&fm.part).zip(&fm.bind).enumerate() {
+		for (di, ((d, &part), bind)) in src.draws.iter().zip(&fm.part).zip(&fm.bind).enumerate() {
 			let Some(bind) = bind.as_ref().filter(|_| part != 0) else { continue };
 			// The hero's afterimage copies (hidden or not) are the tail of each draw's index range: no shells for them.
 			let count = pick::fur_count(&fs.cut, di, d.count);

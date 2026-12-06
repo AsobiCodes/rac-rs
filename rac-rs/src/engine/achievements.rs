@@ -31,7 +31,7 @@ pub use store::{iso_to_unix, unix_to_iso, Entry, Loaded, Store};
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -182,18 +182,46 @@ pub fn available() -> bool {
 pub(crate) struct Latch {
 	cheated: AtomicBool,
 	owns_f6: AtomicBool,
+	cause: AtomicU8,
+}
+
+/// [b60 S] Why the session is latched (review R7): one value read by every place that says so. The strongest cause wins
+/// (Debug over OldSave over Other), so a session with Debug mode on is never blamed on its save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CheatCause {
+	/// Not cheated.
+	None = 0,
+	/// The game started from a state / test start that is not the player's own play.
+	Other = 1,
+	/// A quick save without the own-play mark (older version, made while cheated, copied in).
+	OldSave = 2,
+	/// The game's cheating tools (Debug mode, debug keys, dev tools) were on.
+	Debug = 3,
 }
 
 impl Latch {
 	pub(crate) const fn new() -> Latch {
-		Latch { cheated: AtomicBool::new(false), owns_f6: AtomicBool::new(false) }
+		Latch { cheated: AtomicBool::new(false), owns_f6: AtomicBool::new(false), cause: AtomicU8::new(0) }
 	}
 	/// One field's look at the switches: `on` latches, `owns_f6` follows the switch live.
 	pub(crate) fn note(&self, on: bool, owns_f6: bool) {
+		self.note_why(on, owns_f6, CheatCause::Debug);
+	}
+	/// [b60 S] `note` with the cause that applies when `on`.
+	pub(crate) fn note_why(&self, on: bool, owns_f6: bool, why: CheatCause) {
 		if on {
 			self.cheated.store(true, Ordering::Relaxed);
+			self.cause.fetch_max(why as u8, Ordering::Relaxed);
 		}
 		self.owns_f6.store(owns_f6, Ordering::Relaxed);
+	}
+	pub(crate) fn cause(&self) -> CheatCause {
+		match self.cause.load(Ordering::Relaxed) {
+			3 => CheatCause::Debug,
+			2 => CheatCause::OldSave,
+			1 => CheatCause::Other,
+			_ => CheatCause::None,
+		}
 	}
 	pub(crate) fn cheated(&self) -> bool {
 		self.cheated.load(Ordering::Relaxed)
@@ -208,6 +236,16 @@ static CHEATS: Latch = Latch::new();
 /// The game's call every field in real play, before `field`: are cheating tools on now, and do they own F6 now.
 pub fn note_cheats(on: bool, owns_f6: bool) {
 	CHEATS.note(on, owns_f6);
+}
+
+/// [b60 S] `note_cheats` with the cause (R&C2: Debug mode / old quick save / state start).
+pub fn note_cheats_why(on: bool, owns_f6: bool, why: CheatCause) {
+	CHEATS.note_why(on, owns_f6, why);
+}
+
+/// [b60 S] Why the session is latched cheated (`CheatCause::None` = it is not).
+pub fn cheat_cause() -> CheatCause {
+	CHEATS.cause()
 }
 
 /// Cheating tools were on at some point of this session: achievements are off until the game is restarted.

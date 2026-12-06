@@ -13,6 +13,13 @@ use rac_engine::ui::kit::text::{upper, TextMeasure};
 use rac_engine::ui::prim::{Align, Border, FontRole, Rect};
 use rac_engine::ui::theme::*;
 
+// The Modern 2.0 skin of the page (build 100): a child so it sees the private items.
+#[path = "pause_help2.rs"]
+mod help2;
+#[cfg(test)]
+#[path = "pause_help2_tests.rs"]
+mod help2_tests;
+
 /// The tab (index in `TAB_IDS`) of the Help page.
 const TAB_HELP: usize = 4;
 /// The Help page's picture panel in the 512 x 448 overlay picture (x, y, w, h; `frontend.rs` layout of `Page::Help`), cut down by
@@ -37,6 +44,9 @@ pub(super) fn build(f: &Facts, m: &dyn TextMeasure) -> Option<GridBuilt> {
 		return None;
 	}
 	let sel = shown(f.local, l.cursor, f.now).min(labels.len() - 1);
+	if rac_engine::ui::skin::v2() {
+		return Some(help2::build(f, m, &labels, &l, sel));
+	}
 	let mut out = Vec::new();
 	fill_b(&mut out, GRID_PANEL, 16.0, PANEL, 1.0, HAIRLINE);
 	let inner = GRID_PANEL.inset(PAD);
@@ -72,5 +82,5 @@ pub(super) fn build(f: &Facts, m: &dyn TextMeasure) -> Option<GridBuilt> {
 		BUTTON
 	});
 	let groups = vec![GridGroup { addr: l.addr, rows: labels.len() as u32, cols: 1, first: 0 }];
-	Some(GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel: l.cursor, button, ring: None })
+	Some(GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel: l.cursor, button, ring: None, upgrade: None })
 }

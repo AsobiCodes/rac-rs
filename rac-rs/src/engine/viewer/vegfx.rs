@@ -25,9 +25,14 @@ use rayon::prelude::*;
 pub(super) mod burn;
 pub(super) mod burnmap;
 mod cover;
-mod meshes;
+mod meshes; pub mod plain; // [PC] plain-mesh terrain (R&C2): vegfx/plain.rs
 pub(super) mod pipes;
 mod shader;
+mod spots; // [b56 Q6] pure moves out of this file
+mod leaves;
+pub mod census; // [b85 F] disc census of the leaf and ground rules (rac-rs#123)
+use spots::*;
+use leaves::*;
 use meshes::{clump, kelp, leaf_cluster};
 
 pub struct Cfg {
@@ -49,21 +54,48 @@ pub fn toggle() {
 	SHOWN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// RAC_VEG_DEBUG read once (0 = unset / other): the debug checks below run per candidate / blade at level load.
+fn debug_mode() -> u8 {
+	static M: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+	*M.get_or_init(|| match std::env::var("RAC_VEG_DEBUG").as_deref() {
+		Ok("1") => 1,
+		Ok("2") => 2,
+		Ok("3") => 3,
+		_ => 0,
+	})
+}
+
+/// RAC_VEG_PROBE_COL set (read once).
+fn debug_probe_col() -> bool {
+	static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*M.get_or_init(|| std::env::var("RAC_VEG_PROBE_COL").is_ok())
+}
+
+/// RAC_VEG_LEAFLOG (read once): 0 unset, 1 set, 2 = "2".
+fn leaf_log() -> u8 {
+	static M: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+	*M.get_or_init(|| match std::env::var("RAC_VEG_LEAFLOG").as_deref() {
+		Ok("2") => 2,
+		Ok(_) => 1,
+		Err(_) => 0,
+	})
+}
+
 /// Debug: RAC_VEG_DEBUG=1 colours each blade clump by its terrain texture index.
 fn debug_tex() -> bool {
-	std::env::var("RAC_VEG_DEBUG").is_ok_and(|v| v == "1")
+	debug_mode() == 1
 }
 
 /// Debug: RAC_VEG_DEBUG=2 keeps every candidate clump, coloured by why it was dropped (kept: white, not grass: magenta,
 /// decal or terrain cover: cyan, no ground: red, ground off: blue, bad surface: black, dirt margin: orange).
 fn debug_why() -> bool {
-	std::env::var("RAC_VEG_DEBUG").is_ok_and(|v| v == "2")
+	debug_mode() == 2
 }
 
 /// Debug: RAC_VEG_DEBUG=3 colours the kept clumps by the nearest shrub face over them in XY (`decal_probe_col`; with
 /// RAC_VEG_PROBE_COL set, by that face's texel as drawn).
 fn debug_probe() -> bool {
-	std::env::var("RAC_VEG_DEBUG").is_ok_and(|v| v == "3")
+	debug_mode() == 3
 }
 
 /// Debug: what shrub face lies over p (the one nearest in height): 0 none (white), 1 above by more than COVER_DZ (red),
@@ -202,6 +234,17 @@ fn foliage_tex(t: &Texture) -> u8 {
 		2
 	} else {
 		0
+	}
+}
+
+/// [b85 F] `foliage_tex` for a level with terrain fragments (`strict`, R&C1; rac-rs#123): a foliage texture must also look like
+/// leaves (`cover::leaf_like`), not painted metal, glow or glass that only shares the colour. R&C2 (`strict` false) unchanged.
+pub(super) fn foliage_kind(t: &Texture, strict: bool) -> u8 {
+	let k = foliage_tex(t);
+	if k > 0 && strict && !cover::leaf_like(t) {
+		0
+	} else {
+		k
 	}
 }
 
@@ -811,694 +854,6 @@ fn cover_grid(scene: &TfView) -> CoverGrid {
 	g
 }
 
-/// Barycentric weights of `p` in triangle `q` seen from above, if inside.
-fn bary_xy(q: [[f32; 3]; 3], p: [f32; 3]) -> Option<[f32; 3]> {
-	let d = (q[1][1] - q[2][1]) * (q[0][0] - q[2][0]) + (q[2][0] - q[1][0]) * (q[0][1] - q[2][1]);
-	if d.abs() < 1e-9 {
-		return None;
-	}
-	let a = ((q[1][1] - q[2][1]) * (p[0] - q[2][0]) + (q[2][0] - q[1][0]) * (p[1] - q[2][1])) / d;
-	let b = ((q[2][1] - q[0][1]) * (p[0] - q[2][0]) + (q[0][0] - q[2][0]) * (p[1] - q[2][1])) / d;
-	let c = 1.0 - a - b;
-	(a >= -1e-4 && b >= -1e-4 && c >= -1e-4).then_some([a, b, c])
-}
-
-/// Another terrain layer at the point (within `COVER_DZ`) whose texel there is opaque and not leafy as drawn: a path or decal
-/// over it. A leafy layer (Eudora's cut-out leaf borders: a grey texel the vertex colour turns dark green) lets the grass grow
-/// through; read as a raw texel it covered, and the bare borders showed as dark squares in the grass.
-/// `under`: the ground's own colour as drawn at p.
-fn covered(scene: &TfView, textures: &HashMap<u32, &Texture>, cover: &Cover, own: (usize, usize), p: [f32; 3], under: [f32; 3]) -> bool {
-	if decal_over(cover, p, under) {
-		return true;
-	}
-	let cell = ((p[0] / COVER_CELL).floor() as i32, (p[1] / COVER_CELL).floor() as i32);
-	let Some(list) = cover.tf.get(&cell) else { return false };
-	for &(tj, fj) in list {
-		if (tj as usize, fj as usize) == own {
-			continue;
-		}
-		let m = &scene.set[tj as usize].near;
-		let (key, f) = m.faces[fj as usize];
-		let q = f.map(|i| m.positions[i as usize]);
-		let Some(w) = bary_xy(q, p) else { continue };
-		let z = q[0][2] * w[0] + q[1][2] * w[1] + q[2][2] * w[2];
-		if (z - p[2]).abs() > COVER_DZ {
-			continue;
-		}
-		let Some(img) = textures.get(&(key & 0xff)) else { continue };
-		let (seen, _) = terrain_seen(scene, img, tj as usize, f, w);
-		if seen[3] >= 128.0 && !leafy(seen) {
-			return true;
-		}
-	}
-	false
-}
-
-/// The terrain colour as drawn at a near-LOD face point (barycentric `w`): texel x the relit vertex colour of the vertices'
-/// position records (`terrain::pose`; byte scale), the batch colour for a fragment without lit colours.
-fn terrain_seen(scene: &TfView, img: &Texture, ti: usize, f: [u32; 3], w: [f32; 3]) -> ([f32; 4], [f32; 3]) {
-	let t = &scene.set[ti];
-	let m = &t.near;
-	let ix = f.map(|i| i as usize);
-	let uv: [f32; 2] = std::array::from_fn(|j| (0..3).map(|v| m.uvs[ix[v]][j] * w[v]).sum());
-	let cols = &scene.cols[ti];
-	let vr = scene.vranges.get(ti).map_or(0, |r| r[2].start);
-	let vcol = |v: usize, j: usize| match t.vert_pos.get(ix[v]).and_then(|&q| cols.get(q as usize)) {
-		Some(c) => (c[j] / 128.0).min(255.0 / 128.0),
-		None => scene.verts.get(vr + ix[v]).map_or(1.0, |x| x.colour[j]),
-	};
-	let shade: [f32; 3] = std::array::from_fn(|j| (0..3).map(|v| vcol(v, j) * w[v]).sum::<f32>().max(0.0));
-	let tx = texel3(img, uv[0], uv[1]);
-	([tx[0] * shade[0], tx[1] * shade[1], tx[2] * shade[2], tx[3]].map(|x| x.min(255.0)), shade)
-}
-
-/// Whether the ground at p (XY; the near terrain face nearest p's height, within 1 m, that is not see-through there) is drawn
-/// as grass: a grass texture opaque and green as drawn, or a leafy layer (`leafy`), no decal over it. No face: not grass (a
-/// cliff edge, the water).
-fn grass_at(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &HashMap<u32, f32>, cover: &Cover, p: [f32; 3]) -> bool {
-	let cell = ((p[0] / COVER_CELL).floor() as i32, (p[1] / COVER_CELL).floor() as i32);
-	let mut best: Option<(f32, f32, Option<[f32; 3]>)> = None;
-	for &(tj, fj) in cover.tf.get(&cell).map_or(&[][..], |v| &v[..]) {
-		let m = &scene.set[tj as usize].near;
-		let (key, f) = m.faces[fj as usize];
-		let q = f.map(|i| m.positions[i as usize]);
-		let Some(w) = bary_xy(q, p) else { continue };
-		let z = q[0][2] * w[0] + q[1][2] * w[1] + q[2][2] * w[2];
-		let dz = (z - p[2]).abs();
-		if dz > 1.0 || best.is_some_and(|b| b.0 <= dz) {
-			continue;
-		}
-		let tex = key & 0xff;
-		let Some(img) = textures.get(&tex) else { continue };
-		let (seen, sh) = terrain_seen(scene, img, tj as usize, f, w);
-		if seen[3] < 128.0 {
-			continue;
-		}
-		let ok = if grass.contains_key(&tex) { seen[3] >= 200.0 && cover.lit_green(seen, sh) } else { leafy(seen) };
-		best = Some((dz, z, ok.then_some([seen[0], seen[1], seen[2]])));
-	}
-	// The grass-topped ties are ground as well (Eudora's raised grass blocks).
-	for &(ii, fi) in cover.tg.get(&cell).map_or(&[][..], |v| &v[..]) {
-		let m = &cover.ties[ii as usize].lods[0];
-		let q = m.faces[fi as usize].1.map(|i| m.positions[i as usize]);
-		let Some(w) = bary_xy(q, p) else { continue };
-		let z = q[0][2] * w[0] + q[1][2] * w[1] + q[2][2] * w[2];
-		let dz = (z - p[2]).abs();
-		if dz > 1.0 || best.is_some_and(|b| b.0 <= dz) {
-			continue;
-		}
-		let (seen, sh) = cover.tie_seen(ii as usize, fi as usize, w);
-		if seen[3] < 128.0 {
-			continue;
-		}
-		best = Some((dz, z, (seen[3] >= 200.0 && cover.lit_green(seen, sh)).then_some([seen[0], seen[1], seen[2]])));
-	}
-	best.is_some_and(|(_, z, ok)| ok.is_some_and(|under| !decal_over(cover, [p[0], p[1], z], under)))
-}
-
-/// Whether the shrub decals drawn over p (within `COVER_DZ`) turn the ground there (`under`, as drawn) from green to not green:
-/// each decal blended over it by its texel alpha (a dirt path, a stepping stone; a faint dry patch or a shade blob keeps the
-/// grass).
-fn decal_over(cover: &Cover, p: [f32; 3], under: [f32; 3]) -> bool {
-	let mut col = under;
-	let mut any = false;
-	let cell = ((p[0] / COVER_CELL).floor() as i32, (p[1] / COVER_CELL).floor() as i32);
-	for &(si, fi) in cover.sh.get(&cell).map_or(&[][..], |v| &v[..]) {
-		let m = &cover.shrubs[si as usize].mesh;
-		let (key, f) = m.faces[fi as usize];
-		let q = f.map(|i| m.positions[i as usize]);
-		let Some(w) = bary_xy(q, p) else { continue };
-		let z = q[0][2] * w[0] + q[1][2] * w[1] + q[2][2] * w[2];
-		if (z - p[2]).abs() > COVER_DZ {
-			continue;
-		}
-		let (Some(img), wrap) = cover.shrub_tex(key) else { continue };
-		let ix = f.map(|i| i as usize);
-		let uv: [f32; 2] = std::array::from_fn(|j| {
-			let x: f32 = (0..3).map(|v| m.uvs[ix[v]][j] * w[v]).sum();
-			if wrap >> j & 1 != 0 { x.clamp(0.0, 0.9999) } else { x }
-		});
-		let t = texel3(img, uv[0], uv[1]);
-		// As drawn: texel x baked vertex colour (byte scale, 0x80 = 1; `shrub_rgba`); the path decals get their brown from it.
-		let shade: [f32; 3] = std::array::from_fn(|j| (0..3).map(|v| m.colours.get(ix[v]).map_or(128.0, |c| c[j]).min(255.0) / 128.0 * w[v]).sum());
-		let a = (t[3] / 255.0).min(1.0);
-		col = std::array::from_fn(|j| col[j] + ((t[j] * shade[j]).min(255.0) - col[j]) * a);
-		any = true;
-	}
-	any && !leafy([col[0], col[1], col[2], 255.0])
-}
-
-/// Candidate spots at `per_m2` over the grass faces of every near-LOD terrain fragment (salt separates the kinds' streams).
-fn spots(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &HashMap<u32, f32>, cover: &Cover, world: &World, per_m2: f32, salt: u64) -> (Vec<Spot>, Census) {
-	let r: Vec<(Vec<Spot>, Census)> = scene
-		.set
-		.par_iter()
-		.enumerate()
-		.map(|(ti, t)| {
-			let (mut out, mut cs) = (Vec::new(), Census::default());
-			let Some(vr) = scene.vranges.get(ti).map(|r| r[2].clone()) else { return (out, cs) };
-			let m = &t.near;
-			for (fi, &(key, f)) in m.faces.iter().enumerate() {
-				let tex = key & 0xff;
-				if !grass.contains_key(&tex) {
-					continue;
-				}
-				let Some(img) = textures.get(&tex) else { continue };
-				let [a, b, c] = f.map(|i| m.positions[i as usize]);
-				let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-				let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-				let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-				if len < 1e-6 || (n[2] / len).abs() < COS_SLOPE {
-					continue;
-				}
-				let s = n[2].signum();
-				let n = n.map(|x| x * s / len);
-				let want = len * 0.5 * per_m2;
-				let mut rng = Rng::new((ti as u64) << 24 | fi as u64, salt);
-				let mut k = want.floor() as usize;
-				if rng.next() < want.fract() {
-					k += 1;
-				}
-				for _ in 0..k {
-					let (r1, r2) = (rng.next(), rng.next());
-					let rs: [f32; 6] = std::array::from_fn(|_| rng.next());
-					let q = r1.sqrt();
-					let w = [1.0 - q, q * (1.0 - r2), q * r2];
-					let ix = f.map(|i| i as usize);
-					let p: [f32; 3] = std::array::from_fn(|j| a[j] * w[0] + b[j] * w[1] + c[j] * w[2]);
-					let uv: [f32; 2] = std::array::from_fn(|j| (0..3).map(|v| m.uvs[ix[v]][j] * w[v]).sum());
-					// The drawn vertex colour: the relit record of the vertex's position (`terrain::pose`, `cols` = the tfrag's lit
-					// colours, byte scale); the batch vertex colour stands in for a fragment without lit colours.
-					let cols = &scene.cols[ti];
-					let vcol = |v: usize, j: usize| match t.vert_pos.get(ix[v]).and_then(|&q| cols.get(q as usize)) {
-						Some(c) => (c[j] / 128.0).min(255.0 / 128.0),
-						None => scene.verts.get(vr.start + ix[v]).map_or(1.0, |x| x.colour[j]),
-					};
-					let shade: [f32; 3] = std::array::from_fn(|j| (0..3).map(|v| vcol(v, j) * w[v]).sum());
-					cs.tried += 1;
-					let tx = texel3(img, uv[0], uv[1]);
-					// The ground as drawn: texel x baked vertex colour (the levels paint their paths and dry patches brown over the
-					// grass texture with the vertex colours).
-					let seen = [tx[0] * shade[0].max(0.0), tx[1] * shade[1].max(0.0), tx[2] * shade[2].max(0.0), tx[3]].map(|x| x.min(255.0));
-					// Why the spot is dropped (0 kept, 1 not grass, 2 covered, 3 no ground, 4 ground off, 5 bad surface, 6 dirt margin).
-					let why = if tx[3] < 200.0 || !cover.grows(seen, shade, p, rs[5]) {
-						1
-					} else if covered(scene, textures, cover, (ti, fi), p, [seen[0], seen[1], seen[2]]) {
-						2
-					} else {
-						match world.line([p[0], p[1], p[2] + RAY_UP], [p[0], p[1], p[2] - RAY_DOWN], crate::physics::qmask::TWO_SIDED) {
-							None => 3,
-							Some(h) if (h.p[2] - p[2]).abs() > GROUND_TOL => 4,
-							Some(h) if BAD_SURF.contains(&(h.kind & 0x1f)) || cover.under_slab(p) => 5,
-							_ => 0,
-						}
-					};
-					// The dirt margin: every point of a ring of `EDGE_R` around the clump must be grass too.
-					let ring = |r: f32, n: usize| {
-						(0..n).all(|k| {
-							let a = (k as f32 + rs[4]) * std::f32::consts::TAU / n as f32;
-							grass_at(scene, textures, grass, cover, [p[0] + r * a.cos(), p[1] + r * a.sin(), p[2]])
-						})
-					};
-					let why = if why == 0 && !ring(EDGE_R, 6) { 6 } else { why };
-					let short = why == 0 && !ring(EDGE_SHORT, 8);
-					match why {
-						1 => cs.not_green += 1,
-						2 => cs.covered += 1,
-						3 => cs.no_hit += 1,
-						4 => cs.far += 1,
-						5 => cs.bad += 1,
-						6 => cs.edge += 1,
-						_ => {}
-					}
-					if why != 0 && !debug_why() {
-						continue;
-					}
-					if debug_probe() {
-						const PROBE: [[f32; 3]; 6] = [[1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.2, 1.0], [1.0, 1.0, 0.0], [0.3, 1.0, 0.0], [0.0, 1.0, 1.0]];
-						let (code, seen) = decal_probe_col(cover, p);
-						let col = if std::env::var("RAC_VEG_PROBE_COL").is_ok() { seen } else { PROBE[code] };
-						out.push(Spot { p, slope: [0.0, 0.0], col, lum: 1.0, r: rs, tex: u32::MAX - code as u32, short });
-						continue;
-					}
-					if why != 0 {
-						const WHY: [[f32; 3]; 7] = [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.2, 1.0], [0.0, 0.0, 0.0], [1.0, 0.5, 0.0]];
-						out.push(Spot { p, slope: [0.0, 0.0], col: WHY[why], lum: 1.0, r: rs, tex: u32::MAX - why as u32, short });
-						continue;
-					}
-					cs.kept += 1;
-					let col = cover.tint(seen, shade, std::array::from_fn(|j| tx[j] / 255.0 * shade[j].max(0.0)));
-					out.push(Spot { p, slope: [-n[0] / n[2].max(0.2), -n[1] / n[2].max(0.2)], col, lum: lum(shade), r: rs, tex, short });
-				}
-			}
-			(out, cs)
-		})
-		.collect();
-	let mut all = Vec::new();
-	let mut cs = Census::default();
-	for (v, c) in r.into_iter().chain(tie_spots(scene, textures, grass, cover, world, per_m2, salt)) {
-		all.extend(v);
-		cs = cs.add(c);
-	}
-	(all, cs)
-}
-
-/// Candidate spots on the grass-topped ties (`Cover::tg`; Eudora's raised grass blocks, drawn as ties, not terrain): the same
-/// tests as the terrain spots, the decals only for cover (the terrain under a block is not over it).
-fn tie_spots(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &HashMap<u32, f32>, cover: &Cover, world: &World, per_m2: f32, salt: u64) -> Vec<(Vec<Spot>, Census)> {
-	let mut faces: Vec<(u32, u32)> = cover.tg.values().flatten().copied().collect();
-	faces.sort_unstable();
-	faces.dedup();
-	faces
-		.par_chunks(256)
-		.map(|chunk| {
-			let (mut out, mut cs) = (Vec::new(), Census::default());
-			for &(ii, fi) in chunk {
-				let m = &cover.ties[ii as usize].lods[0];
-				let f = m.faces[fi as usize].1;
-				let [a, b, c] = f.map(|i| m.positions[i as usize]);
-				let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-				let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-				let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-				// Up only: a block's sides and its underside get nothing.
-				if len < 1e-6 || n[2] / len < COS_SLOPE {
-					continue;
-				}
-				let n = n.map(|x| x / len);
-				let want = len * 0.5 * per_m2;
-				let mut rng = Rng::new(1 << 62 | (ii as u64) << 24 | fi as u64, salt);
-				let mut k = want.floor() as usize;
-				if rng.next() < want.fract() {
-					k += 1;
-				}
-				for _ in 0..k {
-					let (r1, r2) = (rng.next(), rng.next());
-					let rs: [f32; 6] = std::array::from_fn(|_| rng.next());
-					let q = r1.sqrt();
-					let w = [1.0 - q, q * (1.0 - r2), q * r2];
-					let p: [f32; 3] = std::array::from_fn(|j| a[j] * w[0] + b[j] * w[1] + c[j] * w[2]);
-					cs.tried += 1;
-					let (seen, shade) = cover.tie_seen(ii as usize, fi as usize, w);
-					let why = if seen[3] < 200.0 || !cover.grows(seen, shade, p, rs[5]) {
-						1
-					} else if decal_over(cover, p, [seen[0], seen[1], seen[2]]) {
-						2
-					} else {
-						let block = cover.blocks.contains(&ii);
-						match world.line([p[0], p[1], p[2] + RAY_UP], [p[0], p[1], p[2] - RAY_DOWN], crate::physics::qmask::TWO_SIDED) {
-							// A grass block's top: no floor of its own; only a floor over it (the block buried) keeps it bare.
-							None if block && !cover.under_slab(p) => 0,
-							Some(h) if block && h.p[2] < p[2] - GROUND_TOL && !cover.under_slab(p) => 0,
-							None => 3,
-							Some(h) if (h.p[2] - p[2]).abs() > GROUND_TOL => 4,
-							Some(h) if BAD_SURF.contains(&(h.kind & 0x1f)) || cover.under_slab(p) => 5,
-							_ => 0,
-						}
-					};
-					let ring = |r: f32, n: usize| {
-						(0..n).all(|k| {
-							let a = (k as f32 + rs[4]) * std::f32::consts::TAU / n as f32;
-							grass_at(scene, textures, grass, cover, [p[0] + r * a.cos(), p[1] + r * a.sin(), p[2]])
-						})
-					};
-					let why = if why == 0 && !ring(EDGE_R, 6) { 6 } else { why };
-					let short = why == 0 && !ring(EDGE_SHORT, 8);
-					match why {
-						1 => cs.not_green += 1,
-						2 => cs.covered += 1,
-						3 => cs.no_hit += 1,
-						4 => cs.far += 1,
-						5 => cs.bad += 1,
-						6 => cs.edge += 1,
-						_ => {}
-					}
-					if why != 0 && !debug_why() {
-						continue;
-					}
-					if why != 0 {
-						const WHY: [[f32; 3]; 7] = [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.2, 1.0], [0.0, 0.0, 0.0], [1.0, 0.5, 0.0]];
-						out.push(Spot { p, slope: [0.0, 0.0], col: WHY[why], lum: 1.0, r: rs, tex: u32::MAX - why as u32, short });
-						continue;
-					}
-					cs.kept += 1;
-					let col = cover.tint(seen, shade, std::array::from_fn(|j| seen[j] / 255.0));
-					out.push(Spot { p, slope: [-n[0] / n[2].max(0.2), -n[1] / n[2].max(0.2)], col, lum: lum(shade), r: rs, tex: 0x1_0000 | ii, short });
-				}
-			}
-			(out, cs)
-		})
-		.collect()
-}
-
-/// Smooth value noise in 0..1 at p / `SEA_PATCH` (the seaweed patches).
-fn patch_noise(x: f32, y: f32) -> f32 {
-	let (fx, fy) = (x / SEA_PATCH, y / SEA_PATCH);
-	let (ix, iy) = (fx.floor(), fy.floor());
-	let h = |a: f32, b: f32| Rng::new(((a as i64 as u64) << 32) ^ (b as i64 as u64 & 0xffff_ffff), 77).next();
-	let (tx, ty) = (fx - ix, fy - iy);
-	let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
-	let a = h(ix, iy) + (h(ix + 1.0, iy) - h(ix, iy)) * sx;
-	let b = h(ix, iy + 1.0) + (h(ix + 1.0, iy + 1.0) - h(ix, iy + 1.0)) * sx;
-	a + (b - a) * sy
-}
-
-/// Seaweed points: on the near terrain faces facing up (normal z >= 0.6, any texture) in noise patches, where the first thing
-/// a collision ray from 16 m above meets is a water surface (`WATER_SURF`) between `SEA_DEPTH` above the point, and the bed
-/// has collision right there. Spot.r[2] carries the water depth (m).
-fn sea_spots(scene: &TfView, world: &World, per_m2: f32) -> (Vec<Spot>, [usize; 4]) {
-	let r: Vec<(Vec<Spot>, [usize; 4])> = scene
-		.set
-		.par_iter()
-		.enumerate()
-		.map(|(ti, t)| {
-			let (mut out, mut cs) = (Vec::new(), [0usize; 4]);
-			let m = &t.near;
-			for (fi, &(key, f)) in m.faces.iter().enumerate() {
-				let [a, b, c] = f.map(|i| m.positions[i as usize]);
-				let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-				let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-				let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-				if len < 1e-6 || (n[2] / len).abs() < 0.6 {
-					continue;
-				}
-				let s = n[2].signum();
-				let n = n.map(|x| x * s / len);
-				let want = len * 0.5 * per_m2;
-				let mut rng = Rng::new((ti as u64) << 24 | fi as u64, 5);
-				let mut k = want.floor() as usize;
-				if rng.next() < want.fract() {
-					k += 1;
-				}
-				for _ in 0..k {
-					let (r1, r2) = (rng.next(), rng.next());
-					let rs: [f32; 6] = std::array::from_fn(|_| rng.next());
-					let q = r1.sqrt();
-					let w = [1.0 - q, q * (1.0 - r2), q * r2];
-					let p: [f32; 3] = std::array::from_fn(|j| a[j] * w[0] + b[j] * w[1] + c[j] * w[2]);
-					let nz = patch_noise(p[0], p[1]);
-					let cover = ((nz - SEA_COVER.0) / (SEA_COVER.1 - SEA_COVER.0)).clamp(0.0, 1.0);
-					if rs[5] >= cover {
-						continue;
-					}
-					cs[0] += 1;
-					let depth = match world.line([p[0], p[1], p[2] + 16.0], [p[0], p[1], p[2] + 0.15], crate::physics::qmask::TWO_SIDED) {
-						Some(h) if WATER_SURF.contains(&(h.kind & 0x1f)) => h.p[2] - p[2],
-						_ => continue,
-					};
-					if !(SEA_DEPTH.0..=SEA_DEPTH.1).contains(&depth) {
-						continue;
-					}
-					cs[1] += 1;
-					match world.line([p[0], p[1], p[2] + 0.5], [p[0], p[1], p[2] - 0.8], crate::physics::qmask::TWO_SIDED) {
-						Some(h) if (h.p[2] - p[2]).abs() <= GROUND_TOL => {}
-						_ => continue,
-					}
-					cs[2] += 1;
-					let mut r = rs;
-					r[2] = depth;
-					out.push(Spot { p, slope: [-n[0] / n[2].max(0.2), -n[1] / n[2].max(0.2)], col: [0.0; 3], lum: SEA_LUM, r, tex: key & 0xff, short: false });
-				}
-			}
-			(out, cs)
-		})
-		.collect();
-	let mut all = Vec::new();
-	let mut cs = [0usize; 4];
-	for (v, c) in r {
-		all.extend(v);
-		for k in 0..4 {
-			cs[k] += c[k];
-		}
-	}
-	(all, cs)
-}
-
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn norm3(a: [f32; 3]) -> [f32; 3] {
-	let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-9);
-	a.map(|x| x / l)
-}
-
-/// A leaf cluster spot on a crown: point, outward normal, the crown's colour as drawn there (texel 0..1 x shade), its shade
-/// luminance, randoms.
-struct LeafSpot {
-	p: [f32; 3],
-	n: [f32; 3],
-	col: [f32; 3],
-	lum: f32,
-	r: [f32; 4],
-	/// Cluster scale (1, or `SLOPE_LEAF` on grass-block slopes).
-	s: f32,
-}
-
-/// Leaf cluster points on one tree crown or bush (`tree_spots`), or None when `m` is not one: at least `TREE_LEAFY` (mostly
-/// autumn crowns: `TREE_LEAFY_AUTUMN`) of its
-/// surface leafy as drawn (texel x baked colour green in hue, opaque) and at least `TREE_M2` m2 of it. On its leafy faces,
-/// `per_m2` points per m2 where the texel is leafy and opaque, the normal turned away from the leafy centre. `slopes`
-/// (grass blocks on the ground): only the faces steeper than `SLOPE_NZ` (the leafy borders draping over ledges), no share
-/// test, smaller clusters; the flat tops keep their grass.
-fn mesh_leaves<'t>(m: &Mesh, img_of: &dyn Fn(u32) -> Option<&'t Texture>, seed: u64, per_m2: f32, slopes: bool) -> Option<Vec<LeafSpot>> {
-	let seen_at = |key: u32, ix: [usize; 3], w: [f32; 3]| -> Option<([f32; 4], [f32; 3])> {
-		let img = img_of(key)?;
-		let uv: [f32; 2] = std::array::from_fn(|j| (0..3).map(|v| m.uvs[ix[v]][j] * w[v]).sum());
-		let shade: [f32; 3] = std::array::from_fn(|j| (0..3).map(|v| m.colours.get(ix[v]).map_or(128.0, |c| c[j]) / 128.0 * w[v]).sum::<f32>().max(0.0));
-		let tx = texel3(img, uv[0], uv[1]);
-		Some(([tx[0] * shade[0], tx[1] * shade[1], tx[2] * shade[2], tx[3]].map(|x| x.min(255.0)), shade))
-	};
-	let (mut total, mut green_a, mut autumn_a, mut cen) = (0.0f32, 0.0f32, 0.0f32, [0.0f32; 3]);
-	let mut leafy_faces = Vec::new();
-	let log_on = std::env::var("RAC_VEG_LEAFLOG").is_ok();
-	let mut by_tex: HashMap<u32, f32> = HashMap::new();
-	let mut tex_g: HashMap<u32, u8> = HashMap::new();
-	for (fi, &(key, f)) in m.faces.iter().enumerate() {
-		let q = f.map(|i| m.positions[i as usize]);
-		let nn = cross3(std::array::from_fn(|k| q[1][k] - q[0][k]), std::array::from_fn(|k| q[2][k] - q[0][k]));
-		let a = 0.5 * (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]).sqrt();
-		if a < 1e-6 {
-			continue;
-		}
-		total += a;
-		if slopes && (nn[2] / (2.0 * a)).abs() >= SLOPE_NZ {
-			continue;
-		}
-		let kind = *tex_g.entry(key).or_insert_with(|| img_of(key).map_or(0, foliage_tex));
-		if kind > 0 && seen_at(key, f.map(|i| i as usize), [1.0 / 3.0; 3]).is_some_and(|(c, _)| foliage_seen(c, kind)) {
-			green_a += a;
-			if kind == 2 {
-				autumn_a += a;
-			}
-			for k in 0..3 {
-				cen[k] += (q[0][k] + q[1][k] + q[2][k]) / 3.0 * a;
-			}
-			leafy_faces.push((fi, a));
-			if log_on {
-				*by_tex.entry(key & 0xffff).or_insert(0.0) += a;
-			}
-		}
-	}
-	if std::env::var("RAC_VEG_LEAFLOG").is_ok() && green_a >= TREE_M2 {
-		let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-		for p in &m.positions {
-			for k in 0..3 {
-				lo[k] = lo[k].min(p[k]);
-				hi[k] = hi[k].max(p[k]);
-			}
-		}
-		let mut tx: Vec<(u32, f32)> = by_tex.into_iter().collect();
-		tx.sort_by(|a, b| b.1.total_cmp(&a.1));
-		let tl: Vec<String> = tx.iter().take(3).map(|&(k, a)| {
-			let st = img_of(k).map(tex_stats).map_or("-".into(), |(g, c, mn)| format!("g{g:.2} c{c:.2} m{:.0},{:.0},{:.0}", mn[0], mn[1], mn[2]));
-			format!("{k:#x}:{a:.0}:{st}")
-		}).collect();
-		eprintln!("veg: leafcand {seed} leafy {green_a:.0}/{total:.0} x {:.1} {:.1} y {:.1} {:.1} z {:.1} {:.1} tex {}", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], tl.join(" "));
-	}
-	// Autumn crowns (Eudora's mushroom trees 1093-1117: 53-57 %) sit on a thick bark trunk and root base.
-	let share = if autumn_a * 2.0 >= green_a { TREE_LEAFY_AUTUMN } else { TREE_LEAFY };
-	if green_a < TREE_M2 || (!slopes && green_a < share * total) {
-		return None;
-	}
-	let (per_m2, scale) = if slopes { (per_m2 * 1.5, SLOPE_LEAF) } else { (per_m2, 1.0) };
-	let cen = cen.map(|x| x / green_a);
-	let mut out = Vec::new();
-	for (fi, a) in leafy_faces {
-		let (key, f) = m.faces[fi];
-		let q = f.map(|i| m.positions[i as usize]);
-		let mut n = norm3(cross3(std::array::from_fn(|k| q[1][k] - q[0][k]), std::array::from_fn(|k| q[2][k] - q[0][k])));
-		let fc: [f32; 3] = std::array::from_fn(|k| (q[0][k] + q[1][k] + q[2][k]) / 3.0);
-		if (0..3).map(|k| n[k] * (fc[k] - cen[k])).sum::<f32>() < 0.0 {
-			n = n.map(|x| -x);
-		}
-		let want = a * per_m2;
-		let mut rng = Rng::new(seed << 24 | fi as u64, 11);
-		let mut k = want.floor() as usize;
-		if rng.next() < want.fract() {
-			k += 1;
-		}
-		for _ in 0..k {
-			let (r1, r2) = (rng.next(), rng.next());
-			let rs: [f32; 4] = std::array::from_fn(|_| rng.next());
-			let sq = r1.sqrt();
-			let w = [1.0 - sq, sq * (1.0 - r2), sq * r2];
-			let Some((seen, shade)) = seen_at(key, f.map(|i| i as usize), w) else { continue };
-			let kind = tex_g.get(&key).copied().unwrap_or(0);
-			if !foliage_seen(seen, kind) {
-				continue;
-			}
-			let p: [f32; 3] = std::array::from_fn(|j| q[0][j] * w[0] + q[1][j] * w[1] + q[2][j] * w[2]);
-			out.push(LeafSpot { p, n, col: [seen[0], seen[1], seen[2]].map(|x| x / 255.0), lum: lum(shade).max(0.05), r: rs, s: scale });
-		}
-	}
-	Some(out)
-}
-
-/// Leaf cluster points on the tree crowns and bushes (`mesh_leaves`): the ties and the shrubs, with the textures as drawn
-/// (the authored chain's top level). A grass block (`Cover::blocks`) counts only when it floats at least `CROWN_UP` m over
-/// the floor round its middle (3 of 4 probes; a floor must be found: a pillar's sunk foot starts the probe under the ground): Eudora's
-/// round crowns are flat-topped leafy ties on a trunk, stacked about 1.2 m apart; its rock pillars stand on the ground. Also the number of ties and shrubs that got leaves.
-fn tree_spots(cover: &Cover, world: &World, textures: &HashMap<u32, Texture>, tie_chains: &[Option<Vec<Texture>>], per_m2: f32) -> (Vec<LeafSpot>, usize, usize) {
-	let floats = |m: &Mesh| {
-		let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-		for p in &m.positions {
-			for k in 0..3 {
-				lo[k] = lo[k].min(p[k]);
-				hi[k] = hi[k].max(p[k]);
-			}
-		}
-		// Four probes round the middle (the middle itself is the trunk).
-		let probe = |fx: f32, fy: f32| {
-			let (x, y) = (lo[0] + (hi[0] - lo[0]) * fx, lo[1] + (hi[1] - lo[1]) * fy);
-			world.line([x, y, lo[2] - 0.05], [x, y, lo[2] - 60.0], crate::physics::qmask::TWO_SIDED).is_some_and(|h| lo[2] - h.p[2] >= CROWN_UP)
-		};
-		[(0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8)].iter().filter(|&&(fx, fy)| probe(fx, fy)).count() >= 3
-	};
-	let tie_img = |key: u32| {
-		let tk = key & crate::mobies::KEY_MASK;
-		tie_chains.get((tk & 0xff) as usize).and_then(|c| c.as_ref()).and_then(|c| c.first()).or_else(|| textures.get(&tk))
-	};
-	let shrub_img = |key: u32| {
-		let tk = key & crate::mobies::KEY_MASK & !shrubs::MATERIAL_BITS;
-		cover.schains.get((tk & 0xff) as usize).and_then(|c| c.as_ref()).and_then(|c| c.first()).or_else(|| cover.stex.get(&tk))
-	};
-	if std::env::var("RAC_VEG_LEAFLOG").is_ok_and(|v| v == "2") {
-		for (ii, t) in cover.ties.iter().enumerate() {
-			let m = &t.lods[0];
-			let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-			for p in &m.positions {
-				for k in 0..3 {
-					lo[k] = lo[k].min(p[k]);
-					hi[k] = hi[k].max(p[k]);
-				}
-			}
-			let mut by: HashMap<u32, (f32, [f32; 3])> = HashMap::new();
-			for &(key, f) in &m.faces {
-				let q = f.map(|i| m.positions[i as usize]);
-				let nn = cross3(std::array::from_fn(|k| q[1][k] - q[0][k]), std::array::from_fn(|k| q[2][k] - q[0][k]));
-				let a = 0.5 * (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]).sqrt();
-				let e = by.entry(key & 0xffff).or_insert((0.0, [0.0; 3]));
-				e.0 += a;
-				for v in f {
-					let c = m.colours.get(v as usize).copied().unwrap_or([128.0; 4]);
-					for k in 0..3 {
-						e.1[k] += c[k] * a / 3.0;
-					}
-				}
-			}
-			let mut tx: Vec<(u32, (f32, [f32; 3]))> = by.into_iter().collect();
-			tx.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0));
-			let tl: Vec<String> = tx.iter().take(3).map(|&(k, (a, c))| {
-				let st = tie_img(k).map(tex_stats).map_or("-".into(), |(g, cu, mn)| format!("g{g:.2} c{cu:.2} m{:.0},{:.0},{:.0}", mn[0], mn[1], mn[2]));
-				format!("{k:#x}:{a:.0}:{st}:v{:.0},{:.0},{:.0}", c[0] / a.max(1e-6), c[1] / a.max(1e-6), c[2] / a.max(1e-6))
-			}).collect();
-			eprintln!("veg: tie {ii} x {:.1} {:.1} y {:.1} {:.1} z {:.1} {:.1} tex {}", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], tl.join(" "));
-		}
-	}
-	// A grass block on the ground (meadow block, terrace, ledge) gets small clusters on its leafy slopes only.
-	let a: Vec<Vec<LeafSpot>> = cover.ties.par_iter().enumerate().filter_map(|(ii, t)| {
-		let slopes = cover.blocks.contains(&(ii as u32)) && !floats(&t.lods[0]);
-		mesh_leaves(&t.lods[0], &tie_img, ii as u64, per_m2, slopes)
-	}).collect();
-	let b: Vec<Vec<LeafSpot>> = cover.shrubs.par_iter().enumerate().filter_map(|(si, t)| mesh_leaves(&t.mesh, &shrub_img, (1 << 20) + si as u64, per_m2, false)).collect();
-	let (nt, ns) = (a.len(), b.len());
-	(a.into_iter().chain(b).flatten().collect(), nt, ns)
-}
-
-/// Small leaf clusters (`SLOPE_LEAF`) on the grass-textured terrain where no grass can stand: faces steeper than
-/// `COS_SLOPE` (the grassy hillsides and banks round the play area) and grass faces with no floor under them in the
-/// collision (the hills out of bounds), leafy as drawn and not covered by another layer. User's Eudora screenshots
-/// 2026-10-17: the big bare green hills at the map edges.
-fn terrain_leaves(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &HashMap<u32, f32>, cover: &Cover, world: &World, per_m2: f32) -> Vec<LeafSpot> {
-	let per_m2 = per_m2 * 1.5;
-	// Only a meadow-coloured grass texture (mean green over red and blue, not neon): Quartu's glowing green and teal panels
-	// (3,175,1 / 20,142,121) and pale or olive rock (Eudora 152,161,145, Novalis 98,101,68) pass the blades' grass share but
-	// would leaf whole walls.
-	let meadow: std::collections::HashSet<u32> = grass
-		.keys()
-		.copied()
-		.filter(|t| textures.get(t).is_some_and(|img| {
-			let (g, _, [r, gg, b]) = tex_stats(img);
-			g >= 0.5 && gg >= r * 1.15 && r >= gg * 0.3 && b <= gg * 0.7
-		}))
-		.collect();
-	let r: Vec<Vec<LeafSpot>> = scene
-		.set
-		.par_iter()
-		.enumerate()
-		.map(|(ti, t)| {
-			let mut out = Vec::new();
-			let m = &t.near;
-			for (fi, &(key, f)) in m.faces.iter().enumerate() {
-				let tex = key & 0xff;
-				if !meadow.contains(&tex) {
-					continue;
-				}
-				let Some(img) = textures.get(&tex) else { continue };
-				let q = f.map(|i| m.positions[i as usize]);
-				let nn = cross3(std::array::from_fn(|k| q[1][k] - q[0][k]), std::array::from_fn(|k| q[2][k] - q[0][k]));
-				let len = (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]).sqrt();
-				if len < 1e-6 {
-					continue;
-				}
-				let steep = (nn[2] / len).abs() < COS_SLOPE;
-				let s = if nn[2] < 0.0 { -1.0 } else { 1.0 };
-				let n = nn.map(|x| x * s / len);
-				let want = len * 0.5 * per_m2;
-				let mut rng = Rng::new((ti as u64) << 24 | fi as u64, 23);
-				let mut k = want.floor() as usize;
-				if rng.next() < want.fract() {
-					k += 1;
-				}
-				for _ in 0..k {
-					let (r1, r2) = (rng.next(), rng.next());
-					let rs: [f32; 4] = std::array::from_fn(|_| rng.next());
-					let sq = r1.sqrt();
-					let w = [1.0 - sq, sq * (1.0 - r2), sq * r2];
-					let (seen, shade) = terrain_seen(scene, img, ti, f, w);
-					if !foliage_seen(seen, 1) {
-						continue;
-					}
-					let p: [f32; 3] = std::array::from_fn(|j| q[0][j] * w[0] + q[1][j] * w[1] + q[2][j] * w[2]);
-					if covered(scene, textures, cover, (ti, fi), p, [seen[0], seen[1], seen[2]]) {
-						continue;
-					}
-					// A flat grass face with a floor under it in the collision gets the grass blades instead.
-					if !steep && world.line([p[0], p[1], p[2] + RAY_UP], [p[0], p[1], p[2] - RAY_DOWN], crate::physics::qmask::TWO_SIDED).is_some_and(|h| (h.p[2] - p[2]).abs() <= GROUND_TOL) {
-						continue;
-					}
-					out.push(LeafSpot { p, n, col: [seen[0], seen[1], seen[2]].map(|x| x / 255.0), lum: lum(shade).max(0.05), r: rs, s: SLOPE_LEAF });
-				}
-			}
-			out
-		})
-		.collect();
-	r.into_iter().flatten().collect()
-}
-
 /// What the planner reads of the terrain: the near mesh of every terrain fragment and the lit colours the scene draws it with.
 #[derive(Clone, Copy)]
 struct TfRef<'a> {
@@ -1552,6 +907,8 @@ struct VegIn<'a> {
 	foot: &'a HashMap<u32, f32>,
 	n_mobies: usize,
 	level: usize,
+	/// [b56 Q6] R&C2's plain-mesh terrain (`plan_veg_plain`): the ground rule `cover::grass_like` applies. R&C1: false.
+	plain: bool,
 }
 
 /// `VegIn` kept after the level load (`Gpu::keep_veg_src`) so a Vegetation change replans without a reload.
@@ -1565,11 +922,12 @@ pub(super) struct VegSrc {
 	foot: HashMap<u32, f32>,
 	n_mobies: usize,
 	level: usize,
+	plain: bool,
 }
 
 impl VegSrc {
 	fn as_in(&self) -> VegIn<'_> {
-		VegIn { shrub_set: &self.shrub_set, textures: &self.textures, terrain_chains: &self.terrain_chains, shrub_chains: &self.shrub_chains, tie_set: &self.tie_set, tie_chains: &self.tie_chains, foot: &self.foot, n_mobies: self.n_mobies, level: self.level }
+		VegIn { shrub_set: &self.shrub_set, textures: &self.textures, terrain_chains: &self.terrain_chains, shrub_chains: &self.shrub_chains, tie_set: &self.tie_set, tie_chains: &self.tie_chains, foot: &self.foot, n_mobies: self.n_mobies, level: self.level, plain: self.plain }
 	}
 }
 
@@ -1588,6 +946,42 @@ struct PlanCpu {
 	t0: std::time::Instant,
 }
 
+/// The terrain textures the near faces use (`terr`: the authored mip chain's top level where there is one, else the level's table)
+/// and among them the ground the planner may plant on (`grass`: a fair share of grass texels; on a swamp level any ground texture).
+fn ground_textures<'a>(scene: &TfView, terrain_chains: &'a [Option<Vec<Texture>>], textures: &'a HashMap<u32, Texture>, level: usize, log: bool, plain: bool) -> (HashMap<u32, &'a Texture>, HashMap<u32, f32>) {
+	// Grass textures: the terrain textures the near faces use with a fair share of grass texels.
+	let mut used: Vec<u32> = scene.set.iter().flat_map(|t| t.near.faces.iter().map(|&(k, _)| k & 0xff)).collect();
+	used.sort_unstable();
+	used.dedup();
+	// The terrain pass samples each texture's authored mip chain (gpu.rs `batch_instances`, TerrainRule): its top level is the
+	// picture on the ground; the level's texture table only stands in where a chain is missing.
+	let terr: HashMap<u32, &Texture> = used.iter().filter_map(|&t| terrain_chains.get(t as usize).and_then(|c| c.as_ref()).and_then(|c| c.first()).or_else(|| textures.get(&t)).map(|x| (t, x))).collect();
+	let mut grass = HashMap::new();
+	for &t in &used {
+		let Some(&img) = terr.get(&t) else { continue };
+		let (g, cut, mean) = tex_stats(img);
+		if log {
+			eprintln!("veg: terrain tex {t:3} {}x{} grass {g:.2} moss {:.2} cut {cut:.2} mean {:.0} {:.0} {:.0}", img.w, img.h, cover::moss_share(img), mean[0], mean[1], mean[2]);
+			if g >= 0.25 {
+				// Debug: the authored chain's levels (the terrain pass samples GS LOD levels of it).
+				if let Some(ch) = terrain_chains.get(t as usize).and_then(|c| c.as_ref()) {
+					let lv: Vec<String> = ch.iter().map(|l| { let (g, c, m) = tex_stats(l); format!("{}x{} g{g:.2} c{c:.2} m{:.0},{:.0},{:.0}", l.w, l.h, m[0], m[1], m[2]) }).collect();
+					eprintln!("veg:   chain {}", lv.join(" | "));
+				} else {
+					eprintln!("veg:   no chain");
+				}
+			}
+		}
+		// [b55 N3] Plain-mesh terrain (R&C2, no chains): green-tinted metal and sand are no grass (`cover::grass_like`). [b85 F] R&C1's
+		// swamp (Umbris): no plants on its metal ledges and plates (`cover::swamp_ground_like`); R&C1's other levels unchanged.
+		let shaped = if plain { cover::grass_like(img, mean) } else { !cover::is_swamp(level) || cover::swamp_ground_like(img) };
+		if (g >= 0.25 || cover::mossy(level, img)) && shaped {
+			grass.insert(t, g);
+		}
+	}
+	(terr, grass)
+}
+
 /// The plant plan for density `on` (1 moderate, 2 lush): placement, models and cells, no GPU calls (runs on the load thread
 /// or on the replan thread). None: nothing placed.
 fn plan_cpu(scene: &TfView, world: &World, src: &VegIn, on: u8) -> Option<PlanCpu> {
@@ -1595,33 +989,7 @@ fn plan_cpu(scene: &TfView, world: &World, src: &VegIn, on: u8) -> Option<PlanCp
 		let (shrub_set, textures, terrain_chains, shrub_chains, tie_set, tie_chains, level) = (src.shrub_set, src.textures, src.terrain_chains, src.shrub_chains, src.tie_set, src.tie_chains, src.level);
 		let t0 = std::time::Instant::now();
 		let d = dens(on);
-		// Grass textures: the terrain textures the near faces use with a fair share of grass texels.
-		let mut used: Vec<u32> = scene.set.iter().flat_map(|t| t.near.faces.iter().map(|&(k, _)| k & 0xff)).collect();
-		used.sort_unstable();
-		used.dedup();
-		// The terrain pass samples each texture's authored mip chain (gpu.rs `batch_instances`, TerrainRule): its top level is the
-		// picture on the ground; the level's texture table only stands in where a chain is missing.
-		let terr: HashMap<u32, &Texture> = used.iter().filter_map(|&t| terrain_chains.get(t as usize).and_then(|c| c.as_ref()).and_then(|c| c.first()).or_else(|| textures.get(&t)).map(|x| (t, x))).collect();
-		let mut grass = HashMap::new();
-		for &t in &used {
-			let Some(&img) = terr.get(&t) else { continue };
-			let (g, cut, mean) = tex_stats(img);
-			if c.log {
-				eprintln!("veg: terrain tex {t:3} {}x{} grass {g:.2} moss {:.2} cut {cut:.2} mean {:.0} {:.0} {:.0}", img.w, img.h, cover::moss_share(img), mean[0], mean[1], mean[2]);
-				if g >= 0.25 {
-					// Debug: the authored chain's levels (the terrain pass samples GS LOD levels of it).
-					if let Some(ch) = terrain_chains.get(t as usize).and_then(|c| c.as_ref()) {
-						let lv: Vec<String> = ch.iter().map(|l| { let (g, c, m) = tex_stats(l); format!("{}x{} g{g:.2} c{c:.2} m{:.0},{:.0},{:.0}", l.w, l.h, m[0], m[1], m[2]) }).collect();
-						eprintln!("veg:   chain {}", lv.join(" | "));
-					} else {
-						eprintln!("veg:   no chain");
-					}
-				}
-			}
-			if g >= 0.25 || cover::mossy(level, img) {
-				grass.insert(t, g);
-			}
-		}
+		let (terr, grass) = ground_textures(scene, terrain_chains, textures, level, c.log, src.plain);
 		// The model footprint (m, horizontal radius) of every moby class with a model: the drawn mobys' touch (`VegFx::actors`).
 		// Only drawn ones count: a load-time rule over the placements left bare circles round objects retail hides at the time
 		// (Eudora, by the ship).
@@ -1848,7 +1216,7 @@ fn plan_cpu(scene: &TfView, world: &World, src: &VegIn, on: u8) -> Option<PlanCp
 		let mut leaf_n = 0;
 		if c.trees {
 			let lush = (on >= 2) as usize;
-			let (mut lsp, tie_n, shrub_n2) = tree_spots(&cover, world, textures, tie_chains, LEAF_M2[lush]);
+			let (mut lsp, tie_n, shrub_n2) = tree_spots(&cover, world, textures, tie_chains, LEAF_M2[lush], !src.plain);
 			let hill = terrain_leaves(scene, &terr, &grass, &cover, world, LEAF_M2[lush]);
 			if c.log {
 				eprintln!("veg: terrain slope leaves: {}", hill.len());
@@ -1932,7 +1300,7 @@ impl Gpu {
 		// (Eudora, by the ship).
 		let foot: HashMap<u32, f32> = prop_meshes.iter().filter(|(_, x)| !x.faces.is_empty()).map(|(&k, x)| (k, x.positions.iter().map(|v| v[0].hypot(v[1])).fold(0.0, f32::max))).collect();
 		let view = TfView::of(scene);
-		let src = VegIn { shrub_set, textures, terrain_chains, shrub_chains, tie_set, tie_chains, foot: &foot, n_mobies: mobies.len(), level };
+		let src = VegIn { shrub_set, textures, terrain_chains, shrub_chains, tie_set, tie_chains, foot: &foot, n_mobies: mobies.len(), level, plain: false };
 		let cpu = plan_cpu(&view, world, &src, on);
 		self.finish_veg(cpu);
 		self.veg.trail.clear();
@@ -1953,7 +1321,7 @@ impl Gpu {
 			let chains = |c: &[Option<Vec<Texture>>]| c.iter().flatten().flatten().map(mb).sum::<f64>();
 			eprintln!("veg: kept for replans: textures {:.1} MB, terrain chains {:.1} MB, shrub chains {:.1} MB, tie chains {:.1} MB, {} shrubs, {} ties", textures.values().map(mb).sum::<f64>(), chains(&tc), chains(&sc), chains(&ic), shrub_set.len(), tie_set.len());
 		}
-		self.veg.src = Some(std::sync::Arc::new(VegSrc { shrub_set, textures, terrain_chains: tc, shrub_chains: sc, tie_set, tie_chains: ic, foot: plan.foot.clone(), n_mobies, level }));
+		self.veg.src = Some(std::sync::Arc::new(VegSrc { shrub_set, textures, terrain_chains: tc, shrub_chains: sc, tie_set, tie_chains: ic, foot: plan.foot.clone(), n_mobies, level, plain: false }));
 		None
 	}
 
@@ -1989,7 +1357,7 @@ impl Gpu {
 			return;
 		}
 		let t = std::time::Instant::now();
-		let (owned, world, src) = (TfOwned::of(scene), world.clone(), src.clone());
+		let (owned, world, src) = (plain::owned(scene), world.clone(), src.clone());
 		let copy_ms = t.elapsed().as_secs_f64() * 1e3;
 		let (tx, rx) = std::sync::mpsc::channel();
 		let started = super::bgpool::spawn("veg plan", 16 << 20, move || { // [PC] its par_iters on a pool of its own (bgpool.rs)

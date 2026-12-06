@@ -11,6 +11,7 @@
 /oracle/src/vu0_prog1.rs
 /oracle/src/vu0_prog9hi.rs
 /oracle/src/skinff_ee.rs
+/oracle/src/skinff_ee_rc2.rs
 /oracle/src/skinff_vu.rs
 /rac-rs/src/engine/gsfull/vu1_prog*.rs
 /rac-rs/src/engine/gsfull/vu1aot_gen.rs

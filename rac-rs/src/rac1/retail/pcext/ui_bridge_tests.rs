@@ -17,6 +17,8 @@ pub(in crate::retail::pcext) fn reset_globals() {
 	crate::retail::pcmetal::init_detail(&opts);
 	rac_engine::viewer::aspect_box::init(&opts);
 	rac_engine::viewer::upscale_choice::init(&opts);
+	rac_engine::detail_option::init(&opts); // [b104 BM-1] a preset test leaves Surface detail at its level; the Preset row checks it
+	rac_engine::snow_option::init(&opts); // [b91] a preset test leaves Snow & sand at its level; the Preset row now checks it
 }
 
 /// The test lock, and `reset_globals` when the test ends (also when it panics).
@@ -102,6 +104,7 @@ fn bridge_preset_writes_same_bytes_as_classic_choose() {
 		}
 		drain(&mut a, &mut sa);
 		let filter_a = texfilter::get();
+		let (snow_a, detail_a) = (rac_engine::snow_option::setting(), rac_engine::detail_option::setting());
 		let (mut b, mut sb) = fresh();
 		sb.opts.texfilter = Some(false);
 		texfilter::set(false);
@@ -111,6 +114,8 @@ fn bridge_preset_writes_same_bytes_as_classic_choose() {
 		assert_eq!(sa.glast, Some(ga));
 		assert_eq!(sa.opts.texfilter, sb.opts.texfilter, "preset {p}: texture filter in the options");
 		assert_eq!(filter_a, texfilter::get(), "preset {p}: texture filter applied");
+		assert_eq!((snow_a, detail_a), (rac_engine::snow_option::setting(), rac_engine::detail_option::setting()), "preset {p}: Snow & sand and Surface detail as the classic preset");
+		assert_eq!(sa.opts.extra_get("surfdetail"), sb.opts.extra_get("surfdetail"), "preset {p}: Surface detail in the options");
 		assert_eq!(sa.opts.texfilter, Some(true), "preset {p}: every preset has texfilter = smooth");
 	}
 }
@@ -249,6 +254,28 @@ fn the_aspect_row_is_options_file_only() {
 	set("aspect", 0);
 	drain(&mut mem, &mut s);
 	assert_eq!(s.opts.extra_get("aspect"), Some("auto"));
+}
+
+/// [b104 BM-1] Surface detail: options file and the engine's live setting only (no RAM byte); the key round-trips through the file.
+#[test]
+fn the_surface_detail_row_is_options_file_only_and_round_trips() {
+	use rac_engine::detail_option;
+	let _g = globals();
+	let (mut mem, mut s) = fresh();
+	let (ram, glast) = (mem.ram.clone(), s.glast);
+	assert_eq!(publish_ui("surfdetail", &mut mem), Some(2), "Detail + Bump by default");
+	for (v, name) in [(0, "off"), (1, "detail"), (2, "bump")] {
+		set("surfdetail", v);
+		drain(&mut mem, &mut s);
+		assert_eq!(detail_option::setting(), v as u8);
+		assert_eq!(s.opts.extra_get("surfdetail"), Some(name));
+		assert_eq!(publish_ui("surfdetail", &mut mem), Some(v));
+		detail_option::init(&PcOptions::parse(&s.opts.to_text()));
+		assert_eq!(detail_option::setting(), v as u8, "the file keeps {name}");
+	}
+	assert!(mem.ram == ram && s.glast == glast, "no RAM byte changes");
+	detail_option::init(&PcOptions::parse("hud=on\n"));
+	assert_eq!(detail_option::setting(), detail_option::MAX, "an older file without the key is Detail + Bump");
 }
 
 /// Pack `reset_sizes` (engine gpu_errors.rs escalation) in a level: FSR, Render scale 200 % and 21:9 go back to Off, 100 % and

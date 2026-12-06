@@ -179,7 +179,8 @@ impl Worker {
 				draw_on = draw;
 			}
 		}
-		if field % 100 == 0 && std::env::var_os("RAC_TITLE_TRACE").is_some() {
+		static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // read once (RV6-F2)
+		if field % 100 == 0 && *TRACE.get_or_init(|| std::env::var_os("RAC_TITLE_TRACE").is_some()) {
 			let rw = |a: usize| i32::from_le_bytes(m.cpu.mem.ram[a..a + 4].try_into().unwrap());
 			eprintln!("title: ram field {field}: level {} bolts {} slot summaries {:?} autosave {}", rw(0x15ed84), rw(0x15ed98), (0..6).map(|i| rw(0x13d2b0 + i * 0x1c)).collect::<Vec<_>>(), rw(0x13d384));
 			eprintln!("title: ram field {field}: front mode {:#x} req level {} req flag {:#x} loader {:#x} pc {:08x} 15f5a4 {:#x}", rw(va(0x15f5e4)), rw(va(0x15f5a0)), rw(va(0x15f5b8)), rw(0x15ee48) & 0xffff, m.cpu.pc, rw(va(0x15f5a4)));

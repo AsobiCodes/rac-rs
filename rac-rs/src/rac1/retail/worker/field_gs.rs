@@ -32,7 +32,8 @@ impl Worker {
 			crate::achievements::field(&m.cpu.mem.ram[..]);
 		}
 		let own = efx_own::field_end(&mut m.cpu);
-		if std::env::var_os("RAC_EFX_LOG").is_some() {
+		static EFX_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // read once (RV6-F2)
+		if *EFX_LOG.get_or_init(|| std::env::var_os("RAC_EFX_LOG").is_some()) {
 			eprintln!("efxown field {field}: {:x?}", own);
 			for o in &own {
 				let p = efx_own::walk(&m.cpu, o);

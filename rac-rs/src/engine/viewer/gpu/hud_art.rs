@@ -119,6 +119,27 @@ impl Gpu {
 		self.write_overlay_tex(&self.retail_hd.as_ref().unwrap().0, w, rows, px);
 	}
 
+	/// [b108 F2] `set_retail_hd` with the caller's buffer moved in (a GS picture's `Hd::rgba` it is done with): the same bytes reach the
+	/// texture in the same place of the write order, without the 14.7 MB copy (at 1440p) into the deferred list; the buffer goes back to
+	/// the capture's pool (`gscap::hd_recycle`) once the present thread has written it. `px` must hold `w` x `rows` texels or more, as
+	/// for `set_retail_hd`.
+	pub fn set_retail_hd_owned(&mut self, w: u32, rows: u32, px: Vec<[u8; 4]>) {
+		if !self.retail_hd.as_ref().is_some_and(|o| o.2 == w && o.3 == rows) {
+			self.retail_hd = Some(self.overlay_tex(w, rows, "retail sharp hud"));
+		}
+		self.queue.write_texture_owned(
+			self.retail_hd.as_ref().unwrap().0.as_image_copy(),
+			bytemuck::allocation::cast_vec(px),
+			wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(rows) },
+			wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+			|v| {
+				if let Ok(t) = bytemuck::allocation::try_cast_vec::<u8, [u8; 4]>(v) {
+					crate::gscap::hd_recycle(t);
+				}
+			},
+		);
+	}
+
 	/// No sharp HUD picture: the overlay has the whole HUD.
 	pub fn clear_retail_hd(&mut self) {
 		self.retail_hd = None;

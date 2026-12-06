@@ -291,7 +291,7 @@ pub fn u32_at(ram: &[u8], a: usize) -> u32 {
 
 /// The moby (masked address) if it is the hero cell's moby and a class-0 body: and its joint count (the class record's byte at +8).
 pub fn hero_joints(ram: &[u8], moby: u32) -> Option<u32> {
-	let hero = u32_at(ram, game::get().hero_cell as usize) & MASK;
+	let hero = hero_addr(ram);
 	if hero == 0 || moby & MASK != hero {
 		return None;
 	}
@@ -304,7 +304,11 @@ pub fn hero_joints(ram: &[u8], moby: u32) -> Option<u32> {
 
 /// The hero cell's moby (masked address), 0 when the cell is empty.
 pub(super) fn hero_addr(ram: &[u8]) -> u32 {
-	u32_at(ram, game::get().hero_cell as usize) & MASK
+	// [b58 O] (review O1) a game with no hero cell (`hero_cell` 0) has no hero: word 0 of RAM is not a pointer.
+	match game::get().hero_cell {
+		0 => 0,
+		cell => u32_at(ram, cell as usize) & MASK,
+	}
 }
 
 /// Whether the game is in a movie, cutscene or vendor scene (`mode` of events.rs).
@@ -333,7 +337,7 @@ pub fn tick(ram: &[u8], level: i32, exit: bool, mode: u32) {
 			pose_capture::forget_snapshots();
 		}
 	}
-	let hero = u32_at(ram, game::get().hero_cell as usize) & MASK;
+	let hero = hero_addr(ram);
 	s.hero = hero;
 	s.retain_moby(hero);
 	if hero_dead(ram) {

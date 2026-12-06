@@ -227,8 +227,8 @@ impl App {
 				}
 			}
 			// RAC_SHOT_TICK: hold the capture until that many play ticks have run.
-			let wait = std::env::var("RAC_SHOT_TICK").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|t| self.play_ticks < t) && !paused // play ticks stop while paused
-				|| (if super::shot_movie::enabled() { super::shot_movie::wait() } else { self.retail.as_ref().is_some_and(|r| (r.travelling() && std::env::var_os("RAC_SHOT_FIELD").is_none()) || r.shot_field_wait()) });
+			static TICK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new(); static FIELD_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); let wait = TICK.get_or_init(|| std::env::var("RAC_SHOT_TICK").ok().and_then(|v| v.parse::<u32>().ok())).is_some_and(|t| self.play_ticks < t) && !paused // play ticks stop while paused
+				|| (if super::shot_movie::enabled() { super::shot_movie::wait() } else { self.retail.as_ref().is_some_and(|r| (r.travelling() && !*FIELD_SET.get_or_init(|| std::env::var_os("RAC_SHOT_FIELD").is_some())) || r.shot_field_wait()) });
 			if let Some(s) = &mut self.shot {
 				s.1 = if wait { s.1.max(6) } else { s.1.saturating_sub(1) };
 			}

@@ -9,6 +9,10 @@ use crate::ui::input::{Device, GlyphSet};
 use crate::ui::keycaps::{self, Cap};
 use crate::ui::prim::{FontRole, Rect, Symbol};
 
+/// [b100] Modern 2.0 of this screen (declared here: `kit/mod.rs` belongs to the skin widgets' package).
+#[path = "screen2/mod.rs"]
+pub mod screen2;
+
 pub const LIST: Rect = Rect::new(48.0, 116.0, 760.0, 540.0);
 pub const DETAIL: Rect = Rect::new(832.0, 116.0, 400.0, 540.0);
 pub const CONTENT_X: f32 = 61.0;
@@ -182,9 +186,14 @@ pub struct Layout {
 	pub pill: Rect,
 	pub pill_leads: Vec<Lead>,
 	pub pill_text: Line,
+	/// [b100] What only Modern 2.0 draws (empty in Modern 1.0).
+	pub extra: screen2::Extra,
 }
 
 pub fn build(s: &Screen, m: &dyn TextMeasure) -> Layout {
+	if crate::ui::skin::v2() {
+		return screen2::layout(s, m);
+	}
 	let max_scroll = list_max_scroll(s);
 	let scroll = s.scroll.clamp(0.0, max_scroll);
 	let (items, pass_max) = list_pass(s, m, scroll);
@@ -202,6 +211,7 @@ pub fn build(s: &Screen, m: &dyn TextMeasure) -> Layout {
 		pill,
 		pill_leads,
 		pill_text,
+		extra: screen2::Extra::default(),
 	}
 }
 

@@ -28,10 +28,20 @@
 //! that pass (the fast path redoes the good passes before it first).
 //!
 //! SKINFF=0 turns it off; SKINFF=diff predicts each pass (then undoes it), lets the compiled code run it and compares the
-//! whole state at the next loop head (`SkinFf` counters, first differences on stderr).
+//! whole state at the next loop head (`SkinFf` counters, first differences on stderr). SKINFF=stats runs it as normal and
+//! prints the counters (calls that ran, passes, bad runs, loop heads refused by `skin_ok`) to stderr at every power of two
+//! of the loop-head count from 1024 on (build 99: is the fast path running, and how often).
+//!
+//! R&C2 (build 99): its boot ELF holds a twin of the loop (PAL 0x2e13e0, the same 166 words on USA v2.00): 157 of the
+//! 166 words are R&C1's, the rest read the joint index from v0 (POR) instead of loading it per pass and count the passes
+//! down in t8. Its VU0 prog0 is byte-identical to R&C1's (tools/rc2_stubs.py), so the VU half (`skinff_vu.rs`) serves
+//! both. The EE half of each game is its own generated module (`skinff_ee.rs`, `skinff_ee_rc2.rs`: a stub where that
+//! game's generator did not run); the runtime below is generic over `Loop` and picks the module by `ver::rc2()`.
 
 #[path = "skinff_ee.rs"]
 mod ee;
+#[path = "skinff_ee_rc2.rs"]
+mod ee2;
 #[path = "skinff_vu.rs"]
 mod vu;
 
@@ -58,6 +68,15 @@ pub struct SkinFf {
     pub calls: u64,
     pub passes: u64,
     pub bad: u64,
+    /// Loop heads the fast path did not take in run mode (off by `skin_ok` or `resume_at`), and SKINFF=stats / stats0 (print
+    /// them; stats0 = with the fast path off). Stats mode only: time inside fast-path calls, and the compiled code's time per
+    /// pass (head to head at the same pc, exactly one pass of instructions apart).
+    pub refused: u64,
+    pub stats: bool,
+    run_ns: u64,
+    comp_ns: u64,
+    comp_passes: u64,
+    last_head: Option<(u32, u64, std::time::Instant)>,
     /// Store log of the current call: (host pointer, bytes, old bytes); `nlog` entries are in use (fixed size: a run stops
     /// at a pass boundary when fewer than one pass of stores would still fit).
     log: Vec<LogEnt>,
@@ -73,7 +92,7 @@ pub struct SkinFf {
 impl Default for SkinFf {
     fn default() -> SkinFf {
         let mode = match std::env::var("SKINFF").as_deref() {
-            Ok("0") | Ok("off") => MODE_OFF,
+            Ok("0") | Ok("off") | Ok("stats0") => MODE_OFF,
             Ok("diff") => MODE_DIFF,
             _ => MODE_RUN,
         };
@@ -83,6 +102,12 @@ impl Default for SkinFf {
             calls: 0,
             passes: 0,
             bad: 0,
+            refused: 0,
+            stats: matches!(std::env::var("SKINFF").as_deref(), Ok("stats") | Ok("stats0")),
+            run_ns: 0,
+            comp_ns: 0,
+            comp_passes: 0,
+            last_head: None,
             log: vec![(0, 0, [0; 16]); LOG_CAP],
             nlog: 0,
             dsave: Vec::with_capacity(0x1000),
@@ -109,11 +134,78 @@ struct Pred {
     w: Vec<(usize, u8, [u8; 16])>,
 }
 
-/// The loop's state while it runs natively.
+/// The registers one game's loop touches (the generated `Regs`, whose inherent `load` / `store` these forward to).
+pub trait LoopRegs {
+    fn load(r: &[u128; 32]) -> Self;
+    fn store(&self, r: &mut [u128; 32]);
+}
+
+/// One game's generated EE half: its pass constants and its five blocks.
+pub trait Loop {
+    type R: LoopRegs;
+    const PASS_INSNS: u64;
+    const PASS_STORES: usize;
+    const LOOP_END: u32;
+    /// The loop head's offset in the function (BLOCKS[0]).
+    const HEAD: u32;
+    fn b0(st: &mut St<Self::R>) -> (bool, u64, u32);
+    fn b1(st: &mut St<Self::R>) -> (bool, u64, u32);
+    fn b2(st: &mut St<Self::R>) -> (bool, u64, u32);
+    fn b3(st: &mut St<Self::R>) -> (bool, u64, u32);
+    fn b4(st: &mut St<Self::R>) -> (bool, u64, u32);
+}
+
+macro_rules! game_loop {
+    ($t:ident, $m:ident) => {
+        pub struct $t;
+        impl LoopRegs for $m::Regs {
+            #[inline(always)]
+            fn load(r: &[u128; 32]) -> Self {
+                $m::Regs::load(r)
+            }
+            #[inline(always)]
+            fn store(&self, r: &mut [u128; 32]) {
+                $m::Regs::store(self, r)
+            }
+        }
+        impl Loop for $t {
+            type R = $m::Regs;
+            const PASS_INSNS: u64 = $m::PASS_INSNS;
+            const PASS_STORES: usize = $m::PASS_STORES;
+            const LOOP_END: u32 = $m::LOOP_END;
+            const HEAD: u32 = $m::BLOCKS[0];
+            #[inline(always)]
+            fn b0(st: &mut St<Self::R>) -> (bool, u64, u32) {
+                $m::block_0(st)
+            }
+            #[inline(always)]
+            fn b1(st: &mut St<Self::R>) -> (bool, u64, u32) {
+                $m::block_1(st)
+            }
+            #[inline(always)]
+            fn b2(st: &mut St<Self::R>) -> (bool, u64, u32) {
+                $m::block_2(st)
+            }
+            #[inline(always)]
+            fn b3(st: &mut St<Self::R>) -> (bool, u64, u32) {
+                $m::block_3(st)
+            }
+            #[inline(always)]
+            fn b4(st: &mut St<Self::R>) -> (bool, u64, u32) {
+                $m::block_4(st)
+            }
+        }
+    };
+}
+game_loop!(Rc1, ee);
+game_loop!(Rc2, ee2);
+
+/// The loop's state while it runs natively (`R`: the game's loop registers; R&C1's by default, which its generated
+/// module relies on; R&C2's module names `St<Regs>` itself).
 #[repr(C, align(16))]
-pub struct St {
+pub struct St<R = ee::Regs> {
     pub vf: [V; 32],
-    pub e: ee::Regs,
+    pub e: R,
     pub lo: V,
     pub hi: V,
     pub vi: [u32; 32],
@@ -142,7 +234,7 @@ fn at_slow(mem: *mut ee_core::mem::Mem, a: u32, n: usize) -> Option<*mut u8> {
     unsafe { (*mem).fbuf(a, n).map(|b| b.as_mut_ptr()) }
 }
 
-impl St {
+impl<R> St<R> {
     #[inline(always)]
     fn at(&mut self, a: u32, n: usize) -> Option<*mut u8> {
         // RAM and scratchpad alternate in the loop, so choose the base with selects (cmov) instead of two branches that
@@ -305,6 +397,11 @@ pub fn pcpyld(a: V, b: V) -> V {
 pub fn pcpyud(a: V, b: V) -> V {
     unsafe { _mm_unpackhi_epi64(a, b) }
 }
+/// POR rs, rt (ee-core mmi3 sa 18; R&C2's loop copies its joint index with `por rd, v0, zero`).
+#[inline(always)]
+pub fn por(a: V, b: V) -> V {
+    unsafe { _mm_or_si128(a, b) }
+}
 /// PEXTLB rs, rt: bytes rt[0], rs[0], rt[1], rs[1], ...
 #[inline(always)]
 pub fn pextlb(a: V, b: V) -> V {
@@ -389,54 +486,94 @@ impl Cpu {
     /// The recompiled loop head (`pc` = function + 0x694) offers the loop: true when passes ran natively (pc / npc
     /// then point to where the compiled code continues).
     pub fn skin_ff(&mut self, pc: u32) -> bool {
+        if crate::ver::rc2() {
+            self.skin_ff_g::<Rc2>(pc)
+        } else {
+            self.skin_ff_g::<Rc1>(pc)
+        }
+    }
+
+    fn skin_ff_g<L: Loop>(&mut self, pc: u32) -> bool {
+        if self.skinff.stats {
+            return self.skin_ff_timed::<L>(pc);
+        }
+        self.skin_ff_mode::<L>(pc)
+    }
+
+    /// SKINFF=stats / stats0: `skin_ff_mode` with its time, and the compiled code's time per pass measured head to head.
+    #[inline(never)]
+    fn skin_ff_timed<L: Loop>(&mut self, pc: u32) -> bool {
+        let t0 = std::time::Instant::now();
+        if let Some((p, ic, t)) = self.skinff.last_head {
+            if p == pc && self.icount.wrapping_sub(ic) == L::PASS_INSNS {
+                self.skinff.comp_ns += t0.duration_since(t).as_nanos() as u64;
+                self.skinff.comp_passes += 1;
+            }
+        }
+        let ran = self.skin_ff_mode::<L>(pc);
+        let t1 = std::time::Instant::now();
+        if ran {
+            self.skinff.run_ns += t1.duration_since(t0).as_nanos() as u64;
+        }
+        self.skinff.last_head = Some((pc, self.icount, t1));
+        ran
+    }
+
+    #[inline(always)]
+    fn skin_ff_mode<L: Loop>(&mut self, pc: u32) -> bool {
         let mode = self.skinff.mode;
-        if mode == MODE_OFF || self.icount < self.skinff.resume_at || !self.skin_ok() {
+        if mode == MODE_OFF || self.icount < self.skinff.resume_at || !self.skin_ok::<L>() {
             if mode == MODE_DIFF {
                 self.skin_diff_check(pc);
+            } else {
+                self.skinff.refused += 1;
+                self.skin_stats_tick();
             }
             return false;
         }
         if mode == MODE_DIFF {
-            self.skin_diff(pc);
+            self.skin_diff::<L>(pc);
             return false;
         }
         let _chop = crate::fpu::ChopGuard::new();
-        let mut st = self.skin_st();
+        let mut st = self.skin_st::<L>();
         self.skin_begin();
-        let (e, bad) = self.skin_run(&mut st, u64::MAX);
+        let (e, bad) = self.skin_run::<L>(&mut st, u64::MAX);
         if let Some(k) = bad {
             // Undo the whole call, then redo its good passes (deterministic: same state, same result).
             self.skin_undo();
             self.skinff.bad += 1;
-            self.skinff.resume_at = self.icount + (k + 1) * ee::PASS_INSNS;
+            self.skinff.resume_at = self.icount + (k + 1) * L::PASS_INSNS;
             if k == 0 {
                 return false;
             }
-            return self.skin_redo(pc, k);
+            return self.skin_redo::<L>(pc, k);
         }
         if e.blocks == 0 {
             return false;
         }
-        self.skin_commit(&st, &e, pc);
+        self.skin_commit::<L>(&st, &e, pc);
         true
     }
 
     /// Redo after an undone bad run: the first `k` (good) passes. Out of line, so the hot `skin_ff` holds only one
     /// inlined copy of `skin_run`.
     #[inline(never)]
-    fn skin_redo(&mut self, pc: u32, k: u64) -> bool {
-        let mut st = self.skin_st();
+    fn skin_redo<L: Loop>(&mut self, pc: u32, k: u64) -> bool {
+        let mut st = self.skin_st::<L>();
         self.skin_begin();
-        let (e, bad) = self.skin_run_cold(&mut st, k);
+        let (e, bad) = self.skin_run_cold::<L>(&mut st, k);
         debug_assert!(bad.is_none());
-        self.skin_commit(&st, &e, pc);
+        self.skin_commit::<L>(&st, &e, pc);
         true
     }
 
     /// The conditions that hold for the whole call (see the module comment); the per-pass ones are in `skin_run`.
-    fn skin_ok(&self) -> bool {
+    fn skin_ok<L: Loop>(&self) -> bool {
         let a = &self.vu0_aot;
-        !self.mem.irq_dirty
+        // A stub module (PASS_INSNS 1: that game's generator did not run) never runs: its blocks are empty.
+        L::PASS_INSNS > 1
+            && !self.mem.irq_dirty
             && a.mode == MODE_ON
             && a.checked
             && a.ok
@@ -450,16 +587,16 @@ impl Cpu {
             && self.vi[16] & 0xc0 == 0xc0
             && self.vi[1] & 0xffff != 0
             && left((self.vi[29] >> 16) as usize, &self.vi) >= 4
-            && self.icount + ee::PASS_INSNS <= self.mem.due
+            && self.icount + L::PASS_INSNS <= self.mem.due
     }
 
     #[inline(always)]
-    fn skin_st(&mut self) -> St {
+    fn skin_st<L: Loop>(&mut self) -> St<L::R> {
         let mem: *mut ee_core::mem::Mem = &mut self.core_mut().mem;
         let logp: *mut LogEnt = self.skinff.log.as_mut_ptr();
         St {
             vf: unsafe { std::mem::transmute(self.vf) },
-            e: ee::Regs::load(&self.r),
+            e: L::R::load(&self.r),
             lo: m(self.lo),
             hi: m(self.hi),
             vi: self.vi,
@@ -496,9 +633,9 @@ impl Cpu {
 
     /// Up to `max` passes. Returns the end and, when an access was not plain memory, the pass it happened in.
     #[inline(always)]
-    fn skin_run(&mut self, st: &mut St, max: u64) -> (RunEnd, Option<u64>) {
+    fn skin_run<L: Loop>(&mut self, st: &mut St<L::R>, max: u64) -> (RunEnd, Option<u64>) {
         let due = self.mem.due;
-        let mut e = RunEnd { off: ee::BLOCKS[0], icount: self.icount, passes: 0, blocks: 0 };
+        let mut e = RunEnd { off: L::HEAD, icount: self.icount, passes: 0, blocks: 0 };
         macro_rules! blk {
             ($f:path) => {{
                 let (tk, n, tg) = $f(st);
@@ -512,56 +649,56 @@ impl Cpu {
                 (tk, tg)
             }};
         }
-        while e.passes < max && e.icount + ee::PASS_INSNS <= due
-            && st.nlog + ee::PASS_STORES <= LOG_CAP
+        while e.passes < max && e.icount + L::PASS_INSNS <= due
+            && st.nlog + L::PASS_STORES <= LOG_CAP
             && left(st.park, &st.vi) >= 4
         {
-            let (tk, tg) = blk!(ee::block_0);
+            let (tk, tg) = blk!(L::b0);
             if tk {
                 e.off = tg;
                 self.skinff.nlog = st.nlog;
                 return (e, None);
             }
-            let (tk, tg) = blk!(ee::block_1);
+            let (tk, tg) = blk!(L::b1);
             if tk {
                 e.off = tg;
                 self.skinff.nlog = st.nlog;
                 return (e, None);
             }
-            let (tk, tg) = blk!(ee::block_2);
+            let (tk, tg) = blk!(L::b2);
             if tk {
                 e.off = tg;
                 self.skinff.nlog = st.nlog;
                 return (e, None);
             }
-            let (tk, tg) = blk!(ee::block_3);
+            let (tk, tg) = blk!(L::b3);
             if tk {
                 e.off = tg;
                 self.skinff.nlog = st.nlog;
                 return (e, None);
             }
-            let (tk, _) = blk!(ee::block_4);
+            let (tk, _) = blk!(L::b4);
             e.passes += 1;
             if !tk {
                 // The loop's bne fell through: the code after it.
-                e.off = ee::LOOP_END;
+                e.off = L::LOOP_END;
                 self.skinff.nlog = st.nlog;
                 return (e, None);
             }
         }
-        e.off = ee::BLOCKS[0];
+        e.off = L::HEAD;
         self.skinff.nlog = st.nlog;
         (e, None)
     }
 
     /// The one out-of-line copy of `skin_run` (redo and diff mode).
     #[inline(never)]
-    fn skin_run_cold(&mut self, st: &mut St, max: u64) -> (RunEnd, Option<u64>) {
-        self.skin_run(st, max)
+    fn skin_run_cold<L: Loop>(&mut self, st: &mut St<L::R>, max: u64) -> (RunEnd, Option<u64>) {
+        self.skin_run::<L>(st, max)
     }
 
     #[inline(always)]
-    fn skin_commit(&mut self, st: &St, e: &RunEnd, pc: u32) {
+    fn skin_commit<L: Loop>(&mut self, st: &St<L::R>, e: &RunEnd, pc: u32) {
         st.e.store(&mut self.r);
         self.lo = u(st.lo);
         self.hi = u(st.hi);
@@ -569,7 +706,7 @@ impl Cpu {
         self.vi = st.vi;
         unsafe { crate::vu0aot::stv(self.vacc.as_mut_ptr(), st.acc) };
         self.icount = e.icount;
-        let base = pc.wrapping_sub(ee::BLOCKS[0]);
+        let base = pc.wrapping_sub(L::HEAD);
         self.pc = base.wrapping_add(e.off);
         self.npc = self.pc.wrapping_add(4);
         let n = st.na + st.nb;
@@ -584,6 +721,27 @@ impl Cpu {
         }
         self.skinff.calls += 1;
         self.skinff.passes += e.passes;
+        self.skin_stats_tick();
+    }
+
+    /// SKINFF=stats: the counters at every power of two of the loop-head count (from 1024 on).
+    #[inline(always)]
+    fn skin_stats_tick(&self) {
+        let s = &self.skinff;
+        let k = s.calls + s.refused;
+        if s.stats && k >= 1024 && k.is_power_of_two() {
+            eprintln!(
+                "skinff stats: {} calls ran ({} passes, {} bad), {} loop heads refused | fast path {:.0} ns/call {:.1} ns/pass | compiled {:.1} ns/pass over {} passes",
+                s.calls,
+                s.passes,
+                s.bad,
+                s.refused,
+                s.run_ns as f64 / s.calls.max(1) as f64,
+                s.run_ns as f64 / s.passes.max(1) as f64,
+                s.comp_ns as f64 / s.comp_passes.max(1) as f64,
+                s.comp_passes
+            );
+        }
     }
 
     /// Differential mode: compares the pending prediction (if any) with the state the compiled code reached.
@@ -643,18 +801,18 @@ impl Cpu {
 
     /// Differential mode: checks the last prediction, predicts one pass (then undoes it) for the compiled code to run.
     #[inline(never)]
-    fn skin_diff(&mut self, pc: u32) {
+    fn skin_diff<L: Loop>(&mut self, pc: u32) {
         self.skin_diff_check(pc);
         let _chop = crate::fpu::ChopGuard::new();
-        let mut st = self.skin_st();
+        let mut st = self.skin_st::<L>();
         self.skin_begin();
-        let (e, bad) = self.skin_run_cold(&mut st, 1);
-        if bad.is_some() || e.passes != 1 || e.off != ee::BLOCKS[0] {
+        let (e, bad) = self.skin_run_cold::<L>(&mut st, 1);
+        if bad.is_some() || e.passes != 1 || e.off != L::HEAD {
             self.skin_undo();
             return;
         }
         let save = (self.r, self.lo, self.hi, self.vf, self.vi, self.vacc, self.icount, self.pc, self.npc, self.vu0_stats, self.vu0_aot.n_native);
-        self.skin_commit(&st, &e, pc);
+        self.skin_commit::<L>(&st, &e, pc);
         let w = self
             .skinff
             .log[..self.skinff.nlog]
@@ -719,6 +877,8 @@ mod tests {
             assert_eq!(u(ppach(m(a), m(b))), uh8([y[0], y[2], y[4], y[6], x[0], x[2], x[4], x[6]]));
             assert_eq!(u(pcpyld(m(a), m(b))), (b & LO64) | (a << 64));
             assert_eq!(u(pcpyud(m(a), m(b))), (a >> 64) | (b & HI64));
+            assert_eq!(u(por(m(a), m(b))), a | b);
+            assert_eq!(u(por(m(a), zero())), a);
             assert_eq!(u(setlo(m(a), b as u64)), (a & HI64) | (b as u64 as u128));
             assert_eq!(lo64v(m(a)), a as u64);
             let (xb, yb) = (a.to_le_bytes(), b.to_le_bytes());
@@ -761,6 +921,22 @@ mod tests {
     }
 
     /// itof4 / ftoi4 (vector) against the scalar definitions they replaced, under the same MXCSR as the fast path.
+    /// Both games' generated loops (where not a stub: PASS_INSNS 1) have R&C1's shape, which `left` and the VU half rely on:
+    /// 166 instructions, five blocks from +0x694, the end at +0x92c, the same store bound.
+    #[test]
+    fn generated_loops_have_the_known_shape() {
+        for (insns, head, end, stores) in [
+            (Rc1::PASS_INSNS, Rc1::HEAD, Rc1::LOOP_END, Rc1::PASS_STORES),
+            (Rc2::PASS_INSNS, Rc2::HEAD, Rc2::LOOP_END, Rc2::PASS_STORES),
+        ] {
+            if insns == 1 {
+                continue;
+            }
+            assert_eq!((insns, head, end), (166, 0x694, 0x92c));
+            assert!(stores <= 16, "{stores}");
+        }
+    }
+
     #[test]
     fn itof_ftoi_match_scalar() {
         use crate::fpu::{cvt_w, cvtsi2ss_nc, fin, fout, mulss_nc};

@@ -138,7 +138,7 @@ fn scrim_ramp_matches_the_mockup() {
 	assert!(scrim_alpha(960.0).abs() < 1e-5 && scrim_alpha(1200.0) == 0.0);
 	let prims = frame(&new_page(), &FixedAdvance(0.5)).1;
 	let strips = prims.iter().filter(|p| matches!(p, Prim::RRect { radius, border: None, .. } if *radius == 0.0)).count();
-	assert_eq!(strips, 32);
+	assert_eq!(strips, super::page_draw::SCRIM_STRIPS);
 	assert!(!prims.iter().any(|p| matches!(p, Prim::Backdrop { .. })), "no blur backdrop: the scene stays sharp");
 }
 

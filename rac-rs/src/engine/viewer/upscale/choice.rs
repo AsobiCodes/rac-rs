@@ -56,6 +56,7 @@ pub fn init(opts: &PcOptions) {
 	Q.store(index(opts.extra_get(KEY_Q), &QUALITIES, DEFAULT_Q), Ordering::Relaxed);
 	super::dlss_preset::init(opts); // [PC] the DLSS preset (lane disp worker 8; the launcher's row)
 	crate::ui::live::watch(KEY); // [PC] the menu showing the row = the moment to name the FidelityFX version (upscale.rs)
+	crate::ui::live::probe_running(KEY, running_probe); // J4: the dead-row rules ask what really runs (a refused slot, the env override)
 	label_quality(kind());
 	crate::viewer::fgen::follow::refresh(); // lane fglive: Frame Generation follows the Upscaler
 	if kind() != 0 {
@@ -72,6 +73,22 @@ pub fn kind() -> u8 {
 /// refused by the driver or its upscaler cannot run here). Lane fglive: Frame Generation follows this (fgen/follow.rs).
 pub fn kind_in_force() -> u8 {
 	value_of_setting(super::slot::active())
+}
+
+/// J4: the row value that really runs when it is not the row's own (`kind`): a chosen upscaler the driver refused at run time (slot.rs
+/// `active`) runs Off, the dev env RAC_UPSCALE runs what it names. None while they agree (pure).
+pub(in crate::viewer) fn running_gap(shown: u8, in_force: u8) -> Option<i32> {
+	(shown != in_force).then_some(in_force as i32)
+}
+
+/// ui/live.rs `probe_running` for the Upscaler row. Before the slot is known (no window yet) the setting is the option, so no gap.
+fn running_probe() -> Option<i32> {
+	running_gap(kind(), kind_in_force())
+}
+
+/// Hook for the dead-row rules (the classic menu's too): what the Upscaler really runs, 0 Off / 1 FSR / 2 DLSS.
+pub fn running_kind() -> u8 {
+	running_probe().map_or_else(kind, |v| v as u8)
 }
 
 /// The Upscaler row value of a slot setting (pure; None = Off).
@@ -115,6 +132,7 @@ pub(in crate::viewer) fn set_runs(v: i32, runs: bool) {
 	crate::ui::live::offer(KEY, v, runs);
 	label_quality(kind());
 	crate::viewer::fgen::follow::refresh();
+	crate::viewer::scene_msaa::refresh(); // J2
 	let name = KINDS.get(v.max(0) as usize).copied().unwrap_or("?");
 	eprintln!("upscale: {name} {}", if runs { "runs on this PC again: offered" } else { "cannot run on this PC: not offered, Off while chosen" });
 }
@@ -158,6 +176,7 @@ pub fn set_kind(opts: &mut PcOptions, v: i32) -> bool {
 	let changed = put(&KIND, opts, KEY, &KINDS, v);
 	label_quality(kind());
 	crate::viewer::fgen::follow::refresh(); // lane fglive: Frame Generation pauses / resumes with the Upscaler, no restart
+	crate::viewer::scene_msaa::refresh(); // J2: the row says "restart" while the scene's MSAA count differs from what the choice wants
 	changed
 }
 
@@ -187,6 +206,14 @@ pub(in crate::viewer) fn setting() -> Option<Setting> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// J4: what really runs differs from the row only when the slot was refused (shown DLSS, runs Off) or the env names another.
+	#[test]
+	fn running_gap_names_a_refused_upscaler() {
+		assert_eq!(running_gap(2, 0), Some(0), "DLSS chosen, the driver refused the slot: Off runs");
+		assert_eq!(running_gap(0, 1), Some(1), "env RAC_UPSCALE runs FSR over an Off choice");
+		assert_eq!((running_gap(0, 0), running_gap(1, 1), running_gap(2, 2)), (None, None, None));
+	}
 
 	#[test]
 	fn file_values_map_to_rows_and_unknown_ones_to_the_default() {

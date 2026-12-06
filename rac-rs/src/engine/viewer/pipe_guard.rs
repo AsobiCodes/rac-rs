@@ -68,6 +68,8 @@ pub enum Effect {
 	ResScale,
 	/// The tie depth pre-pass (`tiez.rs`, speed only): refused = the tie batch is drawn without it (the same picture).
 	TieZ,
+	/// Snow & sand (`groundfx/`): refused = no footprints, the ground as before.
+	Snow,
 }
 
 impl Effect {
@@ -105,6 +107,7 @@ impl Effect {
 			Effect::Grade => "brightness / contrast (the picture stays ungraded)",
 			Effect::ResScale => "resolution scaling (the frame is drawn at the screen size)",
 			Effect::TieZ => "tie depth pre-pass (the ties are drawn without it, same picture)",
+			Effect::Snow => "snow & sand footprints",
 		}
 	}
 }
@@ -280,7 +283,7 @@ Caused by:
 
 	#[test]
 	fn bits_are_distinct_and_marking_is_once() {
-		let all = [Effect::VolFog, Effect::VolClouds, Effect::VolSmoke, Effect::Water, Effect::Underwater, Effect::Veg, Effect::SunShadow, Effect::ShadowVol, Effect::Post, Effect::Star, Effect::Starfield, Effect::HudSharp, Effect::RenderScale, Effect::Reshade, Effect::TieGpu, Effect::WaterBedMin, Effect::Fur, Effect::Fire, Effect::GroundFire, Effect::Ui, Effect::Upscale, Effect::AspectBox, Effect::MenuArt, Effect::HeatHaze, Effect::Grade, Effect::ResScale, Effect::TieZ];
+		let all = [Effect::VolFog, Effect::VolClouds, Effect::VolSmoke, Effect::Water, Effect::Underwater, Effect::Veg, Effect::SunShadow, Effect::ShadowVol, Effect::Post, Effect::Star, Effect::Starfield, Effect::HudSharp, Effect::RenderScale, Effect::Reshade, Effect::TieGpu, Effect::WaterBedMin, Effect::Fur, Effect::Fire, Effect::GroundFire, Effect::Ui, Effect::Upscale, Effect::AspectBox, Effect::MenuArt, Effect::HeatHaze, Effect::Grade, Effect::ResScale, Effect::TieZ, Effect::Snow];
 		let mut seen = 0u32;
 		for e in all {
 			assert_eq!(seen & e.bit(), 0, "{e:?} shares a bit");

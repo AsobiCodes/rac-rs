@@ -9,6 +9,7 @@ mod texpack_extra;
 mod fire_defs_tests;
 mod hero_fur_discs;
 mod planet_names_discs;
+mod veg_census;
 
 mod omni_data_map;
 mod omni_window;
@@ -30,3 +31,4 @@ mod omni_input;
 mod omni_draw_demo;
 
 mod awake_src;
+mod runlog_phase;

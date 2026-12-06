@@ -12,10 +12,13 @@
 //! game-pixel pictures (omni/draw_mask.rs, exact coverage, in submit order) that take the same sampler, so a shape a mod builds from stacked
 //! rects (a cut corner) is smoothed like retail art; the pictures are kept between frames while the rects stay the same (`MASKS`). A picture
 //! too large for that falls back to plain quads. HUD = Original (or a window below 896 px): plain quads, nearest sampling, the classic look.
+//! [b82 E] Sharp mod text (omni/draw_font.rs, R&C2): glyph quads (`GLYPH_TEX`) bind the glyph atlas, uploaded only when it changed
+//! (`glyph_atlas`), with the plain HUD pipeline: they are placed 1:1 on window pixels, no reconstruction needed.
 
 use super::*;
 use crate::omni::draw_mask::{self, Piece, Run, Solid};
 use crate::omni::draw_quads::build as plain_build;
+use crate::omni::draw_font::TEX as GLYPH_TEX;
 use crate::overlay::{Quad, FONT};
 use std::sync::Mutex;
 
@@ -43,6 +46,28 @@ static MASKS: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
 /// its own before the main one, so the uploads never overlap a draw that is still waiting.
 static BUFFERS: Mutex<(Option<wgpu::Buffer>, Option<wgpu::Buffer>)> = Mutex::new((None, None));
 
+/// [b82 E] The sharp-text glyph atlas on the GPU (omni/draw_font.rs): its generation, bind group (linear, clamped: 1:1 placed glyphs sample
+/// exactly their texels, a HUD-scaled one is filtered), side and texture (b104 RV4-F1: kept; new glyphs write only their rows). MAIN only,
+/// like `MASKS`.
+static GLYPH_ATLAS: Mutex<Option<(u64, wgpu::BindGroup, f32, wgpu::Texture)>> = Mutex::new(None);
+/// [PC] b106 FPS1 (RV4-F4): the mods' images uploaded once: per step of `draw_images::decoded` (flattened, in `append`'s order) its
+/// bind group, made with the sampler kept here (a sampler of another device never matches: the cache starts again).
+static MOD_IMAGES: Mutex<Option<(wgpu::Sampler, Vec<Option<wgpu::BindGroup>>)>> = Mutex::new(None);
+
+/// [b104 RV4-F2] The quads and draw calls built for the last frame and what they were built from: the same list (`Arc` pointer), overlay
+/// layout, window, sharp switches, game art and glyph-atlas generation give the same build, so it is reused instead of laid out again
+/// (the lists change once per game tick, the display runs faster). MAIN only, like `MASKS`.
+struct Built {
+	frame: std::sync::Arc<crate::omni::draw::Frame>,
+	art: Option<std::sync::Arc<crate::omni::draw_art::Art>>,
+	layout: crate::omni::draw_map::Layout,
+	key: [u64; 4],
+	quads: Vec<Quad>,
+	items: Vec<Item>,
+}
+
+static BUILT: Mutex<Option<Built>> = Mutex::new(None);
+
 /// A buffer of at least `need` bytes for `usage`: the kept one while it is big enough, else a new one of the next power of two (at least 64 KiB,
 /// at most the device's largest buffer).
 fn kept_buffer(device: &wgpu::Device, slot: &mut Option<wgpu::Buffer>, label: &str, need: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -64,6 +89,7 @@ enum Src {
 }
 
 /// A draw call: the quads up to `to` (from the end of the previous item).
+#[derive(Clone, Copy)]
 struct Item {
 	to: usize,
 	src: Src,
@@ -79,6 +105,81 @@ fn add_item(items: &mut Vec<Item>, quads: &[Quad], src: Src) {
 }
 
 impl Gpu {
+	/// [b82 E] `set_hud_art` with the textures from index `smooth_from` on (a pack's mod images, omni/draw_images.rs `append`) sampled
+	/// LINEAR (clamped): an image the size chain shrinks (up to 1.41 : 1) is filtered instead of taking every n-th texel, so a plate's edges
+	/// stay smooth. Magnified, the sharp HUD's filter reads texels directly (unchanged); with HUD = Original a magnified mod image is now
+	/// bilinear instead of nearest. Slots as `set_hud_art` (texture i = slot 1 + i).
+	/// [PC] b106 FPS1 (RV4-F4): a smooth texture whose size and texels equal step `i - smooth_from` of the decoded mod images (what
+	/// `append` copies there) takes that step's bind group, uploaded at the first publish and kept, instead of a new upload per level.
+	pub fn set_hud_art_smooth(&mut self, ts: &[crate::level::Texture], smooth_from: usize) {
+		self.hud_textures.truncate(1);
+		let flat: Vec<&crate::level::Texture> = crate::omni::draw_art::images::decoded_ready().map_or_else(Vec::new, |d| d.iter().flatten().collect());
+		let mut kept = MOD_IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+		if !kept.as_ref().is_some_and(|k| k.0 == self.clamp_sampler) {
+			*kept = Some((self.clamp_sampler.clone(), Vec::new()));
+		}
+		let cache = &mut kept.as_mut().expect("set above").1;
+		cache.resize(flat.len(), None);
+		for (i, t) in ts.iter().enumerate() {
+			let b = if i >= smooth_from {
+				let k = i - smooth_from;
+				match flat.get(k).filter(|f| f.w == t.w && f.h == t.h && bytemuck::cast_slice::<[u8; 4], u8>(&f.rgba) == bytemuck::cast_slice::<[u8; 4], u8>(&t.rgba)) {
+					Some(_) => cache[k].get_or_insert_with(|| self.upload(Some(t), &self.clamp_sampler)).clone(),
+					None => self.upload(Some(t), &self.clamp_sampler),
+				}
+			} else {
+				self.upload(Some(t), &self.nearest)
+			};
+			self.hud_textures.push(b);
+		}
+	}
+
+	/// [b82 E] The glyph atlas of the sharp mod text, uploaded again when it changed; (bind group, side) or None (never drawn).
+	fn glyph_atlas(&self) -> Option<(wgpu::BindGroup, f32)> {
+		let mut kept = GLYPH_ATLAS.lock().unwrap_or_else(|e| e.into_inner());
+		let era = kept.as_ref().map_or(0, |k| k.0);
+		if let Some(u) = crate::omni::draw_font::upload_due(era) {
+			let rows = u.rgba.len() as u32 / u.size.max(1);
+			let fits = kept.as_ref().is_some_and(|k| k.2 == u.size as f32);
+			if u.whole || !fits {
+				// First upload, growth or clear: a new texture at the atlas size (the rows are then the whole atlas: `kept` era 0 or `whole`).
+				let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+					label: Some("omni glyph atlas"),
+					size: wgpu::Extent3d { width: u.size, height: u.size, depth_or_array_layers: 1 },
+					mip_level_count: 1,
+					sample_count: 1,
+					dimension: wgpu::TextureDimension::D2,
+					format: wgpu::TextureFormat::Rgba8Unorm,
+					usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+					view_formats: &[],
+				});
+				let view = tex.create_view(&Default::default());
+				let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+					label: Some("omni glyph atlas"),
+					layout: &self.tex_layout,
+					entries: &[
+						wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+						wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp_sampler) },
+					],
+				});
+				*kept = Some((u.era, bind, u.size as f32, tex));
+			}
+			if let Some(k) = kept.as_mut() {
+				// Only changed rows for a texture of another size (cannot happen: growth and clear send all rows): ask for all of it next time.
+				k.0 = if u.whole || fits { u.era } else { 0 };
+				if rows > 0 && (u.whole || fits) {
+					self.queue.write_texture(
+						wgpu::TexelCopyTextureInfo { texture: &k.3, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: u.y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+						bytemuck::cast_slice(&u.rgba),
+						wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(u.size * 4), rows_per_image: Some(rows) },
+						wgpu::Extent3d { width: u.size, height: rows, depth_or_array_layers: 1 },
+					);
+				}
+			}
+		}
+		kept.as_ref().map(|k| (k.1.clone(), k.2))
+	}
+
 	/// The previews, then the mods' layer (called in place of `pass_previews` by `draw_passes`).
 	pub(super) fn pass_previews_omni(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, sw: f32, sh: f32) {
 		self.pass_previews(pass, scene, sw, sh);
@@ -157,7 +258,20 @@ impl Gpu {
 		// A fixed budget (64K quads, a few MB of buffers that stay allocated), and never more than the device's largest buffer holds.
 		let max_quads = crate::omni::draw_quads::quad_budget(self.device.limits().max_buffer_size, std::mem::size_of::<Vertex>() as u64);
 		let mut cache = MASKS.lock().unwrap_or_else(|e| e.into_inner());
-		let (mut quads, items) = if sharp {
+		crate::omni::draw_font::begin_frame(layout.scale()[1]); // [b82 E] a new window scale / a full atlas starts the glyphs over
+		// [b104 RV4-F2] the build of the last frame when nothing it depends on changed (the glyph generation after `begin_frame`: a clear misses).
+		let key = [(sw.to_bits() as u64) << 32 | sh.to_bits() as u64, sharp as u64 | (crate::omni::draw_font::sharp_on() as u64) << 1 | (crate::omni::draw_quads::square_text() as u64) << 2, max_quads as u64, crate::omni::draw_font::generation()];
+		let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+		let same = built.as_ref().is_some_and(|b| {
+			std::sync::Arc::ptr_eq(&b.frame, &frame) && b.layout == layout && b.key == key && match (&b.art, &art) {
+				(Some(a), Some(c)) => std::sync::Arc::ptr_eq(a, c),
+				(None, None) => true,
+				_ => false,
+			}
+		});
+		let (mut quads, items) = if let Some(b) = built.as_ref().filter(|_| same) {
+			(b.quads.clone(), b.items.clone())
+		} else if sharp {
 			let [gx0, gy0] = layout.to_game(0.0, 0.0);
 			let [gx1, gy1] = layout.to_game(sw, sh);
 			let clip = [gx0.min(gx1).floor() as i32, gy0.min(gy1).floor() as i32, gx0.max(gx1).ceil() as i32, gy0.max(gy1).ceil() as i32];
@@ -171,8 +285,21 @@ impl Gpu {
 			}
 			(quads, items)
 		};
+		if !same {
+			// The generation AFTER the build (new glyphs raised it): the next frame with the same list then matches.
+			let key = [key[0], key[1], key[2], crate::omni::draw_font::generation()];
+			*built = Some(Built { frame: frame.clone(), art: art.clone(), layout, key, quads: quads.clone(), items: items.clone() });
+		}
+		drop(built);
 		if quads.is_empty() {
 			return;
+		}
+		// [b82 E] Sharp-text quads carry their UV in atlas texels: the atlas as uploaded now (it can grow while the list is built).
+		let glyphs = if quads.iter().any(|q| q.tex == GLYPH_TEX) { self.glyph_atlas() } else { None };
+		if let Some((_, side)) = &glyphs {
+			for q in quads.iter_mut().filter(|q| q.tex == GLYPH_TEX) {
+				q.uv = q.uv.map(|v| v / side);
+			}
 		}
 		// [PC] HUD position / scale (Display rows, handler/hud_place.rs): a mod's HUD in a top corner moves with the retail HUD there.
 		if let Some(p) = self.hud_place {
@@ -190,7 +317,7 @@ impl Gpu {
 			let [x, y, w, h] = q.rect;
 			let base = verts.len() as u32;
 			for (px, py, u, v) in [(x, y, q.uv[0], q.uv[1]), (x + w, y, q.uv[2], q.uv[1]), (x + w, y + h, q.uv[2], q.uv[3]), (x, y + h, q.uv[0], q.uv[3])] {
-				verts.push(Vertex { pos: [px / sw * 2.0 - 1.0, 1.0 - py / sh * 2.0, 0.0], uv: [u, v], normal: [0.0; 3], colour: q.colour, light: if sharp && q.tex != FONT { q.uv } else { [0.0; 4] } });
+				verts.push(Vertex { pos: [px / sw * 2.0 - 1.0, 1.0 - py / sh * 2.0, 0.0], uv: [u, v], normal: [0.0; 3], colour: q.colour, light: if sharp && q.tex != FONT && q.tex != GLYPH_TEX { q.uv } else { [0.0; 4] } });
 			}
 			idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 		}
@@ -212,6 +339,7 @@ impl Gpu {
 		let mut from = 0;
 		for it in &items {
 			let (bind, sharp_here) = match it.src {
+				Src::Slot(GLYPH_TEX) => (glyphs.as_ref().map(|g| &g.0), false),
 				Src::Slot(tex) => (self.hud_textures.get(tex), tex != FONT),
 				Src::Mask(n, j) => (cache.get(n).and_then(|c| c.pieces.get(j)).and_then(|k| if let Kept::Mask { bind, .. } = k { Some(bind) } else { None }), true),
 			};

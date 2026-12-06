@@ -40,7 +40,9 @@ pub enum Phase {
 	End,
 }
 
-const PHASES: [Phase; 13] = [Phase::Input, Phase::Ticks, Phase::Post, Phase::Hero, Phase::Props, Phase::Hud, Phase::Upload, Phase::Audio, Phase::Cull, Phase::Acquire, Phase::Encode, Phase::Present, Phase::End];
+/// [b52 H3] Number of CPU phases (diag/stats.rs `PHASES` must equal it: checked in the tests).
+pub const N_PHASES: usize = 13;
+const PHASES: [Phase; N_PHASES] = [Phase::Input, Phase::Ticks, Phase::Post, Phase::Hero, Phase::Props, Phase::Hud, Phase::Upload, Phase::Audio, Phase::Cull, Phase::Acquire, Phase::Encode, Phase::Present, Phase::End];
 
 fn name(p: Phase) -> &'static str {
 	match p {
@@ -67,7 +69,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 pub(super) struct Totals {
 	pub frames: u32,
 	pub ticks: u32,
-	pub phase: [Duration; 13],
+	pub phase: [Duration; N_PHASES],
 	/// Nested spans by name: (time, count).
 	pub spans: Vec<(&'static str, Duration, u32)>,
 	/// Whole redraw (first lap to frame end) and the slowest one.
@@ -87,7 +89,7 @@ pub(super) struct Totals {
 pub(super) struct FrameRec {
 	pub ms: f32,
 	pub ticks: u32,
-	pub phase: [Duration; 13],
+	pub phase: [Duration; N_PHASES],
 	pub spans: Vec<(&'static str, Duration, u32)>,
 	/// [PC] RAC_FRAME_CSV only: the render thread's own CPU cycles per span name (`thread_cycles`), to tell work from stalls.
 	pub cyc: Vec<(&'static str, u64)>,
@@ -183,6 +185,8 @@ struct State {
 	print: bool,
 	/// `thread_cycles` at the frame start (RAC_FRAME_CSV).
 	cyc0: u64,
+	/// [b51 G5] This redraw's gap from the last frame end (ms; RAC_DIAG detail record).
+	gap_ms: f32,
 }
 
 thread_local! {
@@ -203,7 +207,7 @@ pub fn init_from_env() {
 /// Turns profiling on for this thread (`print`: the once-per-second stderr line).
 pub(super) fn enable(print: bool) {
 	let now = Instant::now();
-	STATE.with(|s| *s.borrow_mut() = Some(State { mark: now, start: now, window_start: now, window: Totals::default(), all: Totals::default(), cur: FrameRec::default(), last_end: None, print, cyc0: 0 }));
+	STATE.with(|s| *s.borrow_mut() = Some(State { mark: now, start: now, window_start: now, window: Totals::default(), all: Totals::default(), cur: FrameRec::default(), last_end: None, print, cyc0: 0, gap_ms: 0.0 }));
 	if super::framecsv::on() {
 		let _ = cycles_per_us(); // the one 20 ms calibration spin, before the first frame
 	}
@@ -229,7 +233,9 @@ pub fn frame_start() {
 			if super::framecsv::on() {
 				s.cyc0 = thread_cycles();
 			}
+			s.gap_ms = 0.0;
 			if let Some(e) = s.last_end.take() {
+				s.gap_ms = (now - e).as_secs_f32() * 1000.0;
 				s.window.gap += now - e;
 				s.window.worst_gap = s.window.worst_gap.max(now - e);
 			}
@@ -371,7 +377,7 @@ fn meter_frame(ticks: u32) {
 		if secs >= 0.5 && m.frames > 1 {
 			let ms = |d: Duration| d.as_secs_f32() * 1000.0;
 			let steps = m.ticks as f32 / secs;
-			let pct = 100.0 * steps / ee_oracle::ver::field_hz() as f32;
+			let pct = 100.0 * steps / crate::field::field_rate(); // [b51 G5] the field clock's rate (the same value as ver::field_hz)
 			let colour = if pct >= 98.0 { [0.55, 1.0, 0.55, 1.0] } else if pct >= 80.0 { [1.0, 0.9, 0.4, 1.0] } else { [1.0, 0.45, 0.4, 1.0] };
 			let a = format!("{:.0} FPS  {:.1} MS  MAX {:.1}", m.frames as f32 / secs, ms(m.sum) / (m.frames - 1).max(1) as f32, ms(m.worst));
 			let b = format!("GAME SPEED {pct:.0}%  {steps:.0} STEPS/S");
@@ -418,7 +424,7 @@ pub fn frame_end(ticks: u32) {
 		cur.ms = d.as_secs_f32() * 1000.0;
 		cur.ticks = ticks;
 		if crate::diag::on() {
-			crate::diag::frame(&PHASES.map(name), &std::array::from_fn(|k| cur.phase[k].as_secs_f32() * 1000.0), cur.ms, ticks, &cur.spans);
+			crate::diag::frame(&PHASES.map(name), &std::array::from_fn(|k| cur.phase[k].as_secs_f32() * 1000.0), cur.ms, ticks, &cur.spans, s.gap_ms);
 		}
 		super::framecsv::frame(s.start, cur.ms, ticks, cur.phase[9].as_secs_f32() * 1000.0, cur.phase[10].as_secs_f32() * 1000.0, cur.phase[11].as_secs_f32() * 1000.0, super::smooth_lead::last_ms());
 		if super::framecsv::on() {
@@ -466,11 +472,4 @@ pub fn frame_end(ticks: u32) {
 			s.window_start = now;
 		}
 	});
-}
-
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
 }

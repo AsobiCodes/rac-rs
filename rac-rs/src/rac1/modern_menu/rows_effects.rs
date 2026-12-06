@@ -5,7 +5,10 @@ use rac_engine::ui::{Cost, Needs, NeedsRule, UiRow, T5};
 
 const FUR_STYLES: &[T5] = &[["Soft", "Doux", "Weich", "Suave", "Morbido"], ["Fluffy", "Duveteux", "Flauschig", "Esponjoso", "Soffice"]];
 
-pub static EFFECTS: [UiRow; 7] = [
+/// Surface detail's values by level (`rac_engine::detail_option`: 0 Off, 1 Detail, 2 Detail + Bump).
+const SURF: &[T5] = &[OFF, ["Detail", "D\u{e9}tail", "Detail", "Detalle", "Dettaglio"], ["Detail + Bump", "D\u{e9}tail + relief", "Detail + Relief", "Detalle + relieve", "Grana + rilievo"]]; // it: "Dettaglio + rilievo" is wider than the value box
+
+pub static EFFECTS: [UiRow; 9] = [
 	row(
 		"particles",
 		CH,
@@ -120,6 +123,42 @@ pub static EFFECTS: [UiRow; 7] = [
 		FUR_STYLES,
 		0,
 		Cost::None,
+		LIGHT,
+	),
+	// [PC] Snow & sand (engine/snow_option.rs, viewer/groundfx): no Lighting Enhanced needed; no preset entry (the presets keep their keys).
+	row(
+		"snow",
+		CH,
+		["Snow & sand", "Neige et sable", "Schnee und Sand", "Nieve y arena", "Neve e sabbia"],
+		[
+			"Knee-deep snow and sand that take footprints and kick up powder. Fire melts snow, rockets leave craters in sand. Off is the original ground.",
+			"Neige profonde et sable qui gardent les empreintes et soul\u{e8}vent de la poudre. Le feu fait fondre la neige, les roquettes creusent le sable. Avec Non, c'est le sol d'origine.",
+			"Kniehoher Schnee und Sand mit Fu\u{df}abdr\u{fc}cken und aufgewirbeltem Pulver. Feuer schmilzt Schnee, Raketen rei\u{df}en Krater in den Sand. Aus ist der Originalboden.",
+			"Nieve hasta la rodilla y arena con huellas y polvo levantado. El fuego derrite la nieve y los cohetes abren cr\u{e1}teres en la arena. Con No se mantiene el suelo original.",
+			"Neve alta fino al ginocchio e sabbia con impronte e polvere sollevata. Il fuoco scioglie la neve, i razzi scavano crateri nella sabbia. Con No resta il terreno originale.",
+		],
+		Q4,
+		3,
+		Cost::Low,
+		None,
+	),
+	// [PC] [b104 BM-1] Surface detail (engine detail_option.rs, viewer/detailfx: a fine grain and bump relief on world surfaces;
+	// rac-rs2#10): Off = the original surfaces, Detail = grain only, Detail + Bump (default). Drawn only with Lighting Enhanced
+	// (viewer/detailfx.rs `uniform`: zero when the pass is Classic), so the row is greyed under Classic [b105].
+	row(
+		"surfdetail",
+		CH,
+		["Surface detail", "D\u{e9}tail des surfaces", "Oberfl\u{e4}chendetail", "Detalle de superficies", "Dettaglio delle superfici"],
+		[
+			"Fine grain and relief on walls and floors.",
+			"Grain fin et relief sur les murs et les sols.",
+			"Feine K\u{f6}rnung und Relief auf W\u{e4}nden und B\u{f6}den.",
+			"Grano fino y relieve en paredes y suelos.",
+			"Grana fine e rilievo su muri e pavimenti.",
+		],
+		SURF,
+		2,
+		Cost::Low,
 		LIGHT,
 	),
 ];

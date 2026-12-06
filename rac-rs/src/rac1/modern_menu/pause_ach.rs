@@ -13,6 +13,10 @@ use rac_engine::ui::kit::data::{Hint, HintKind};
 use rac_engine::ui::kit::page::{MenuButton, PageRow, PageScreen, Panel, Stat};
 use rac_engine::ui::T5;
 
+// The Modern 2.0 skin of the card texts (build 100): a child so it sees this module's types.
+#[path = "pause_ach2.rs"]
+pub(super) mod ach2;
+
 // Not retail text (lane nach): the page's own words. Native-speaker review wanted.
 pub const BANNER: T5 = [
 	"Achievements are off for this session: Debug mode was on",
@@ -51,6 +55,8 @@ pub struct AchCard {
 	pub desc: String,
 	pub grade: [f32; 3],
 	pub unlocked: bool,
+	/// The counter's fraction (progress / max) of a locked entry that counts; the 2.0 card draws it as a bar.
+	pub prog: Option<f32>,
 }
 
 /// The page's state as built: what the host scrolls and what it draws over the kit's cards.
@@ -104,7 +110,7 @@ pub fn status(r: &RowView, lang: usize) -> String {
 /// The card texts of row `i`: a hidden locked entry keeps its secret.
 fn card_of(i: usize, r: &RowView, lang: usize) -> AchCard {
 	let (name, desc) = if r.masked { (word(&HIDDEN_NAME, lang).to_string(), word(&HIDDEN_DESC, lang).to_string()) } else { (r.name.to_string(), r.desc.to_string()) };
-	AchCard { index: i, name, desc, grade: r.grade.colour(), unlocked: r.unlocked }
+	AchCard { index: i, name, desc, grade: r.grade.colour(), unlocked: r.unlocked, prog: (!r.unlocked && r.max > 0 && !r.masked).then(|| (r.progress as f32 / r.max as f32).clamp(0.0, 1.0)) }
 }
 
 /// The page for the open list. `f.view.page` is the pause page under it (its tab stays marked).

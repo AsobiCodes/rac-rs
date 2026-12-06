@@ -44,6 +44,24 @@ mod tests {
 		}
 	}
 
+	/// [b85 R] reverse() answers only when every run that holds the address agrees: build 84's first-match answer for level 1 (USA) 0x1b00c6 was
+	/// 0x1afc46 where the other run says 0x1b0046.
+	#[test]
+	fn reverse_refuses_overlapping_runs() {
+		crate::omni_bind::for_tests();
+		let m = DataMap::parse("usa 1
+0x1afc00 0x1afd00 0x480
+0x1b0000 0x1b0100 0x80
+").unwrap();
+		assert_eq!(m.reverse(true, 1, 0x1b0046 + 0x80), None, "two runs, two answers");
+		assert_eq!(m.reverse(true, 1, 0x1afc46 + 0x480 + 0x1000), None);
+		let one = DataMap::parse("usa 1
+0x1b0000 0x1b0100 0x80
+").unwrap();
+		assert_eq!(one.reverse(true, 1, 0x1b00c6), Some(0x1b0046));
+		assert_ne!(builtin().reverse(true, 1, 0x1b00c6), Some(0x1afc46));
+	}
+
 	#[test]
 	fn no_level_loaded_maps_only_the_head() {
 		crate::omni_bind::for_tests();
@@ -51,5 +69,48 @@ mod tests {
 		assert_eq!(m.lookup(false, -1, 0x15_F5C4), Some(0x15_F5A4));
 		assert_eq!(m.lookup(false, -1, 0x16_6DD8), None);
 		assert!(m.runs(false, 0) > 10 && m.runs(true, 3) > 10);
+	}
+
+	/// [b86 O, review b85 A2 m1] `lookup` answers only one-to-one: two runs that disagree, or an address another run also claims, give None.
+	#[test]
+	fn lookup_refuses_an_address_two_runs_claim() {
+		crate::omni_bind::for_tests();
+		// 0x100..0x200 +0x100 lands on 0x200..0x300, where the identity run 0x200..0x300 also lands: both refused there
+		let m = DataMap::parse("pal 2\n0x100 0x200 0x100\n0x200 0x300 0\n0x400 0x500 0x10\n").unwrap();
+		assert_eq!(m.lookup_first(false, 2, 0x180), Some(0x280));
+		assert_eq!(m.lookup(false, 2, 0x180), None);
+		assert_eq!(m.lookup(false, 2, 0x280), None);
+		assert_eq!(m.lookup(false, 2, 0x410), Some(0x420), "a run no other run claims");
+		// two runs holding the same reference address with other deltas
+		let two = DataMap::parse("pal 2\n0x100 0x200 0x10\n0x180 0x280 0x20\n").unwrap();
+		assert_eq!(two.lookup(false, 2, 0x110), Some(0x120));
+		assert_eq!(two.lookup(false, 2, 0x190), None);
+	}
+
+	/// [b86 O] The strict rule changes NO answer R&C1's mods get (coordinator's rule: R&C1 stays as it is): the binding's field addresses
+	/// (both columns), the OpenRAC mods' globals in their NTSC numbering (difficulty-mod, lock-strafe, xbox-icons) and `seg_record`, in every
+	/// section of the built-in map. `b86\o\strict_check.py` counts the rest: 1.47 MB of R&C1's reference space (mostly 4-byte islands and the
+	/// overlapping tails of USA levels 1, 5..9, 11..14, 17, 18) is refused now where the first run answered, none of it an address in use.
+	#[test]
+	fn the_strict_lookup_changes_no_r_and_c1_address_in_use() {
+		crate::omni_bind::for_tests();
+		let m = builtin();
+		let mut addrs: Vec<u32> = vec![
+			0x15F464, 0x18DB40, 0x18DC40, 0x15F5C4, 0x1C40B0, 0x173E00, 0x15FFD8, 0x15F638, 0x178100, // difficulty-mod (ntsc)
+			0x166DD8, 0x15EF40, 0x166E00, // lock-strafe (ntsc, level 0's program)
+			0x15F460, 0x18D440, // xbox-icons (ntsc)
+			0x173E40, // Game::seg_record
+		];
+		let b = crate::omni::binding::Binding::parse(crate::omni_bind::RAC1.binding).unwrap();
+		addrs.extend(b.fields.iter().flat_map(|f| [f.pal, f.ntsc]).map(|a| a & 0x1ff_ffff));
+		let end = crate::omni_bind::RAC1.exe_data_end;
+		let mut checked = 0;
+		for (usa, level) in m.sections().collect::<Vec<_>>() {
+			for &a in addrs.iter().filter(|&&a| a >= end) {
+				assert_eq!(m.lookup(usa, level, a), m.lookup_first(usa, level, a), "0x{a:x} usa={usa} level {level}");
+				checked += 1;
+			}
+		}
+		assert!(checked > 1000, "{checked}");
 	}
 }

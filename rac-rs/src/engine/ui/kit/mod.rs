@@ -12,11 +12,17 @@ pub mod hit;
 pub mod layout;
 pub mod layout_detail;
 pub mod page;
+pub mod page2;
+mod page2_draw;
+#[cfg(test)]
+mod page2_tests;
 pub mod page_draw;
+mod page_memo;
 #[cfg(test)]
 mod page_tests;
 pub mod scale;
 pub mod shell;
+pub mod skin2;
 pub mod text;
 
 pub use data::{BannerData, BoxData, Chip, Control, Detail, Footer, Hint, HintKind, Item, Meter, RowData, Screen};

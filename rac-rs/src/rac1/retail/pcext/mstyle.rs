@@ -1,5 +1,6 @@
 //! The classic "Menu style" row (Pause / title Options -> Graphics -> System -> Menu style: Modern / Classic), retail side of the modern
-//! menu lane. The modern screen has the same row (`modern_menu/rows_camera.rs`, id "menustyle"); both end in
+//! menu lane ([b87 N] the modern row adds Original between them: an Original file reads 0 here, Modern, and the row is out of
+//! reach then, the Graphics row opening the modern page). The modern screen has the same row (`modern_menu/rows_camera.rs`, id "menustyle"); both end in
 //! `modern_menu::style::set_from_ui` and the options file's key `menustyle=classic` (Modern = no key, the default). The row's byte
 //! lives in the pcctl block (`pcctl::MSTYLEB`, 0 Modern, 1 Classic), so a default RAM stays zero. `RAC_MENU_STYLE` wins over the file
 //! for the pages that open (`style::modern`) but is never written back. The label and the Modern value are two texts of `texts.rs`
@@ -23,7 +24,7 @@ pub fn sync(mem: &mut Mem, opts: &mut PcOptions) -> bool {
 		return false;
 	}
 	eprintln!("retail: PC options: Menu style {}", if classic { "Classic" } else { "Modern" });
-	style::set_from_ui(opts, classic);
+	style::set_from_ui(opts, if classic { style::CLASSIC } else { style::MODERN }); // [b87 N] this row: Modern / Classic only
 	true
 }
 
@@ -52,11 +53,11 @@ mod tests {
 		mem.wr8(pcctl::MSTYLEB, 1);
 		assert!(sync(&mut mem, &mut o) && o.extra_get("menustyle") == Some("classic") && style::file_classic());
 		assert!(!sync(&mut mem, &mut o), "saved once");
-		style::set_from_ui(&mut o, false);
+		style::set_from_ui(&mut o, style::MODERN);
 		pcctl::set_ui_byte(&mut mem, pcctl::UiByte::MenuStyle, false);
 		assert!(!sync(&mut mem, &mut o) && o.extra_get("menustyle").is_none() && mem.rd8(pcctl::MSTYLEB) == 0);
 		let mut fresh = PcOptions::new();
-		style::set_from_ui(&mut fresh, true);
+		style::set_from_ui(&mut fresh, style::CLASSIC);
 		style::init(&fresh);
 		assert_eq!(byte(), 1, "a file that says classic starts the row on Classic");
 		style::init(&PcOptions::new());

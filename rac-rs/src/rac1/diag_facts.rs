@@ -16,6 +16,7 @@ pub fn publish(level: usize, hero: Option<[f32; 3]>, retail: Option<(bool, bool)
 		menu: retail.is_some_and(|r| r.1),
 		hero,
 		camera: if crate::retail::modcam::on() { "modern" } else { "classic" },
+		movie: false, // [b51 G5]
 	};
 	*FACTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
 }

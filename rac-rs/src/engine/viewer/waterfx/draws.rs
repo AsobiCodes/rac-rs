@@ -39,6 +39,23 @@ pub(in crate::viewer) fn lava_ocean_box(level: usize, pos: impl Iterator<Item = 
 	(b[0] <= b[3]).then_some(b)
 }
 
+/// [PC] The quads (4 points each) cut into runs of consecutive quads at one height (`Looks::split_water_quads`): a run ends at a
+/// quad whose height range lies more than `RUN_GAP` from the run's. One flat plane per run: lumped into one draw, a small dense
+/// mesh 2.3 units over R&C2's Dobbo sea (293 points against the sea's 140) won `plane_of`'s vertex count whenever the tide split
+/// the sea's points over two bins, and the sea flipped between the geometric waves and a flat mirror (user, test build 42).
+pub(in crate::viewer) fn height_runs(pos: &[[f32; 3]]) -> Vec<std::ops::Range<usize>> {
+	const RUN_GAP: f32 = 0.5;
+	let mut runs: Vec<(std::ops::Range<usize>, f32, f32)> = Vec::new();
+	for (q, c) in pos.chunks_exact(4).enumerate() {
+		let (lo, hi) = c.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[2]), h.max(p[2])));
+		match runs.last_mut() {
+			Some(r) if lo <= r.2 + RUN_GAP && hi >= r.1 - RUN_GAP => (r.0.end, r.1, r.2) = (q + 1, r.1.min(lo), r.2.max(hi)),
+			_ => runs.push((q..q + 1, lo, hi)),
+		}
+	}
+	runs.into_iter().map(|r| r.0).collect()
+}
+
 impl WaterDraw {
 	pub(in crate::viewer) fn new(vb: wgpu::Buffer, ib: wgpu::Buffer, n: u32, pos: impl Iterator<Item = [f32; 3]> + Clone) -> WaterDraw {
 		let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
@@ -106,5 +123,29 @@ impl WaterDraw {
 			self.plane = None;
 		}
 		self
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::height_runs;
+
+	fn quad(z: f32) -> [[f32; 3]; 4] {
+		[[0.0, 0.0, z], [1.0, 0.0, z], [1.0, 1.0, z], [0.0, 1.0, z + 0.05]]
+	}
+
+	fn runs(zs: &[f32]) -> Vec<std::ops::Range<usize>> {
+		height_runs(&zs.iter().flat_map(|&z| quad(z)).collect::<Vec<_>>())
+	}
+
+	/// Dobbo's case (test build 42): sea quads at 408.3, a small mesh 2 units higher, more sea: three runs, each its own plane.
+	#[test]
+	fn height_runs_cut_at_a_height_gap() {
+		assert_eq!(runs(&[408.27, 408.37, 408.3, 410.3, 410.6, 408.33]), vec![0..3, 3..5, 5..6]);
+		assert_eq!(runs(&[0.0, 0.3, 0.6, 0.9, 1.2]), vec![0..5], "a swell that climbs in small steps stays one run");
+		assert_eq!(runs(&[]), Vec::<std::ops::Range<usize>>::new());
+		let mut odd: Vec<[f32; 3]> = quad(5.0).to_vec();
+		odd.push([0.0, 0.0, 9.0]);
+		assert_eq!(height_runs(&odd), vec![0..1], "a stray point past the last quad is no quad");
 	}
 }

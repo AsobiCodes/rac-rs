@@ -382,6 +382,15 @@ impl VkSwap {
 		Ok([game, q(roles.compute), q(roles.present), q(roles.acquire)])
 	}
 
+	/// [b104 FF] RV1b-B1: whether the window's surface has an area now (after a configure that found none: minimised). A failed
+	/// query or an undefined extent counts as an area: `configure` then decides (and reports an error) as before.
+	pub(super) fn has_area(&self) -> bool {
+		match unsafe { self.surface_fn.get_physical_device_surface_capabilities(self.pd, self.surface) } {
+			Ok(caps) => caps.current_extent.width == u32::MAX || (caps.current_extent.width > 0 && caps.current_extent.height > 0),
+			Err(_) => true,
+		}
+	}
+
 	/// Whether a present or a dropped frame asked for a new swapchain, or there is none.
 	pub(super) fn needs_configure(&self) -> bool {
 		self.chain.is_none() || self.core.stale.load(Ordering::Relaxed)

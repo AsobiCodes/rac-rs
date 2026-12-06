@@ -197,7 +197,14 @@ impl Store {
 			match read(path) {
 				Ok(bytes) => {
 					let text = String::from_utf8_lossy(&bytes);
-					if !self.load_text(text.trim_start_matches('\u{feff}')) && keep {
+					let text = text.trim_start_matches('\u{feff}');
+					// [b104 RV4-B3] A file a NEWER game / launcher wrote (version > 1) is not broken: it is kept as it is and never
+					// written over this session (a downgrade must not lose the unlocks).
+					if newer_version(text) {
+						eprintln!("achievements: {} is from a newer version: it is not overwritten, nothing is saved this session", path.display());
+						return Loaded::Unreadable;
+					}
+					if !self.load_text(text) && keep {
 						keep_broken(path, &bytes);
 					}
 					return Loaded::Read;
@@ -222,6 +229,11 @@ impl Store {
 	pub fn save(&self, path: &Path, now: u64) -> std::io::Result<()> {
 		super::writer::write_atomic(path, &self.to_json(now))
 	}
+}
+
+/// The text parses as JSON and its `version` is a number above 1 (a later format; `read_in` keeps such a file untouched).
+pub(super) fn newer_version(text: &str) -> bool {
+	json::parse(text).ok().and_then(|j| j.get("version").and_then(Json::as_num)).is_some_and(|v| v > 1.0)
 }
 
 /// How many damaged copies are kept next to the file; more are not copied (the first, oldest ones are the ones worth having).

@@ -32,7 +32,7 @@ impl App {
 		let (p, rows) = (&game.player, hero_rows(&game.player));
 		let posed = |fx: &[anim::JointFx]| {
 			let mut mats = self.hero_rig.hero.pose_held(a, fx, None, None, &[None, None]);
-			crate::retail::strafe::twist_mats(&mut mats, a, q.strafe.twist);
+			crate::retail::strafe::pose_mats(&mut mats, a, q.strafe); // [v052 H2] leg twist + the eased upper-body offset of a strafe exit
 			mats
 		};
 		if reads {

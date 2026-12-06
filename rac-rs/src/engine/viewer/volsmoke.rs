@@ -180,11 +180,26 @@ pub(super) struct VolSmoke {
 	flow: flow::Flow,
 	/// The level fires' plumes followed from frame to frame (`columns::gather`).
 	plumes: plume_track::PlumeTrack,
+	/// RV2c-F4: the three bind groups (march, accumulate, apply) per history flip, kept while `SmokeKey` holds (as volfog's `Binds`).
+	binds: Option<(SmokeKey, [Option<[wgpu::BindGroup; 3]>; 2])>,
+}
+
+/// What the smoke's bind groups bind besides the fixed dummies: rebuilt only when one of them is a different object.
+#[derive(PartialEq)]
+struct SmokeKey {
+	layout: wgpu::BindGroupLayout,
+	lin: wgpu::TextureView,
+	sun_map: wgpu::TextureView,
+	sun_cmp: wgpu::Sampler,
+	cur: wgpu::TextureView,
+	ubuf: wgpu::Buffer,
+	gbuf: wgpu::Buffer,
+	vbuf: wgpu::Buffer,
 }
 
 impl VolSmoke {
 	pub(super) fn new(format: wgpu::TextureFormat) -> VolSmoke {
-		VolSmoke { format, pipes: None, ubuf: None, gbuf: None, vbuf: None, t: None, prev: None, frames: 0, flip: 0, raw: Vec::new(), held: Vec::new(), given: Vec::new(), qraw: Vec::new(), qsrc: Vec::new(), qgrp: Vec::new(), qgroups: Vec::new(), took: Vec::new(), vols: Vec::new(), reach: 0.0, track: Track::default(), flow: flow::Flow::default(), plumes: plume_track::PlumeTrack::default() }
+		VolSmoke { format, pipes: None, ubuf: None, gbuf: None, vbuf: None, t: None, prev: None, frames: 0, flip: 0, raw: Vec::new(), held: Vec::new(), given: Vec::new(), qraw: Vec::new(), qsrc: Vec::new(), qgrp: Vec::new(), qgroups: Vec::new(), took: Vec::new(), vols: Vec::new(), reach: 0.0, track: Track::default(), flow: flow::Flow::default(), plumes: plume_track::PlumeTrack::default(), binds: None }
 	}
 
 	/// Takes over a frame's plan (`set_particles`, `part_verts` was just cleared): its volumes and held quads replace the last frame's.
@@ -508,7 +523,10 @@ impl VolSmoke {
 				],
 			})
 		};
-		let groups = [group(&pipes.dummy, &pipes.dummy), group(&tg.cur, &tg.hist[read]), group(&tg.hist[write], &pipes.dummy)];
+		let key = SmokeKey { layout: pipes.layout.clone(), lin: inp.lin.clone(), sun_map: inp.sun_map.clone(), sun_cmp: inp.sun_cmp.clone(), cur: tg.cur.clone(), ubuf: ubuf.clone(), gbuf: gbuf.clone(), vbuf: vbuf.clone() };
+		let mut binds = self.binds.take().filter(|b| b.0 == key).unwrap_or((key, [None, None]));
+		let groups = binds.1[read].get_or_insert_with(|| [group(&pipes.dummy, &pipes.dummy), group(&tg.cur, &tg.hist[read]), group(&tg.hist[write], &pipes.dummy)]).clone();
+		self.binds = Some(binds);
 		let pass = |enc: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, g: &wgpu::BindGroup, load: wgpu::LoadOp<wgpu::Color>| {
 			let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some(label),

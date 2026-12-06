@@ -35,7 +35,7 @@ pub(super) fn active() -> bool {
 }
 
 /// FNV-1a over dimensions (little endian) and RGB, excluding alpha so the identity is independent of the PS2 alpha scaling.
-fn texture_hash(t: &Texture) -> u64 {
+pub fn texture_hash(t: &Texture) -> u64 {
 	let mut h = 0xcbf29ce484222325u64;
 	for b in (t.w as u32).to_le_bytes().into_iter().chain((t.h as u32).to_le_bytes()).chain(t.rgba.iter().flat_map(|p| p[..3].iter().copied())) {
 		h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);

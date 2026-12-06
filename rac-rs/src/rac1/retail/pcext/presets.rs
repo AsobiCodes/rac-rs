@@ -23,7 +23,7 @@ const NAMES: [&str; 4] = ["Low", "Medium", "High", "Custom"];
 const PRESETS: [&str; 3] = ["low", "medium", "high"];
 /// The keys of a preset, in the file's order.
 #[cfg(test)]
-const KEYS: [&str; 18] = ["lighting", "draw", "smoothing", "hud", "ao", "shadows", "water", "particles", "sunrays", "vegetation", "gi", "waves", "fog", "clouds", "texfilter", "fur", "fire", "smoke"];
+const KEYS: [&str; 20] = ["lighting", "draw", "smoothing", "hud", "ao", "shadows", "water", "particles", "sunrays", "vegetation", "gi", "waves", "fog", "clouds", "texfilter", "fur", "fire", "smoke", "snow", "surfdetail"];
 
 /// The values of one preset as levels (`pcopts` numbering: 0 Off / Classic .. 3 High; draw 0 Low .. 2 High).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +100,44 @@ fn parse(text: &str) -> Result<[Vals; 3], String> {
 	Ok([vals[0], vals[1], vals[2]])
 }
 
+/// The Snow & sand level (0 Off .. 3 High) of Low, Medium, High: the `snow` lines of the table. Not in `Vals`: the level is the engine's
+/// live setting (`snow_option`), not a Graphics row byte; `detect_now` compares it and `apply_preset` sets it. A missing line = High.
+fn snow_levels() -> [u8; 3] {
+	static L: OnceLock<[u8; 3]> = OnceLock::new();
+	*L.get_or_init(|| PRESETS.map(|name| snow_level_in(TABLE, name)))
+}
+
+/// `name.snow` in a preset table text (a missing or broken line = High).
+fn snow_level_in(table: &str, name: &str) -> u8 {
+	let key = format!("{name}.snow");
+	table.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == key).and_then(|(_, v)| rac_engine::snow_option::parse(v.trim())).unwrap_or(rac_engine::snow_option::MAX)
+}
+
+/// `detect`'s verdict `p` with the Snow & sand level checked too (it is no Graphics row byte): a preset whose snow line differs from
+/// the live setting is Custom. Shared by `detect_now` (title page) and `show` (pause page).
+fn with_snow(p: u8, snow: u8) -> u8 {
+	if p < 3 && snow_levels()[p as usize] != snow { 3 } else { p }
+}
+
+/// [b104 BM-1] The Surface detail level (0 Off, 1 Detail, 2 Detail + Bump) of Low, Medium, High: the `surfdetail` lines of the table.
+/// Like Snow & sand it is no Graphics row byte but the engine's live setting (`detail_option`). A missing line = Detail + Bump.
+fn detail_levels() -> [u8; 3] {
+	static L: OnceLock<[u8; 3]> = OnceLock::new();
+	*L.get_or_init(|| PRESETS.map(|name| detail_level_in(TABLE, name)))
+}
+
+/// `name.surfdetail` in a preset table text (a missing or broken line = Detail + Bump).
+fn detail_level_in(table: &str, name: &str) -> u8 {
+	let key = format!("{name}.{}", rac_engine::detail_option::KEY);
+	table.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == key).and_then(|(_, v)| rac_engine::detail_option::parse(v.trim())).unwrap_or(rac_engine::detail_option::MAX)
+}
+
+/// `with_snow` with the Surface detail level checked too: a preset whose `surfdetail` line differs from the live setting is Custom.
+fn with_live(p: u8, snow: u8, detail: u8) -> u8 {
+	let p = with_snow(p, snow);
+	if p < 3 && detail_levels()[p as usize] != detail { 3 } else { p }
+}
+
 /// The built-in table, parsed once (a broken file cannot get past the unit test; the fallback is the default picture three times).
 fn table() -> &'static [Vals; 3] {
 	static T: OnceLock<[Vals; 3]> = OnceLock::new();
@@ -156,6 +194,9 @@ pub(super) fn apply_preset(mem: &mut Mem, s: &mut St, p: u8) {
 	}
 	s.opts.texfilter = Some(v.texfilter);
 	s.glast = Some(g);
+	// [b91 P] Snow & sand is set BEFORE apply_graphics: that call saves the options file at once, so the preset's `snow=` is in the same save.
+	rac_engine::snow_option::set_from_ui(&mut s.opts, snow_levels()[p as usize] as i32);
+	rac_engine::detail_option::set_from_ui(&mut s.opts, detail_levels()[p as usize] as i32); // [b104 BM-1] Surface detail, same save
 	apply_graphics(s, g, true);
 	pcctl::set_hud(mem, v.hud_sharp);
 	eprintln!("retail: PC options: preset {}", NAMES[p as usize]);
@@ -178,7 +219,10 @@ pub(super) fn detect_now() -> u8 {
 	g[16] = super::furopt::fluffy() as u8;
 	g[17] = swap_level(super::fireopt::level());
 	g[18] = swap_level(super::smokeopt::level());
-	detect(g, super::HUD_SHARP.load(Ordering::Relaxed), super::texfilter::get())
+	let p = detect(g, super::HUD_SHARP.load(Ordering::Relaxed), super::texfilter::get());
+	// [b90 G] Snow & sand is part of a preset too (it is no Graphics row byte, so it is compared here)
+	// [b104 BM-1] Surface detail too
+	with_live(p, rac_engine::snow_option::setting(), rac_engine::detail_option::setting())
 }
 
 /// The Preset byte the title page last wrote (0xff = its page has not been opened): a press there is the value item changing that
@@ -211,7 +255,7 @@ pub(super) fn choose_title(mem: &mut Mem, s: &mut St) {
 /// Worker, the end of `pcext::sync`: the Preset row shows the preset that matches the rows now.
 pub(super) fn show(mem: &mut Mem, s: &St) {
 	let (Some(g), Some(sharp)) = (s.glast, pcctl::hud_sharp(mem)) else { return };
-	pcctl::preset_show(mem, &ROWS, GTAB, detect(g, sharp, s.opts.texfilter.unwrap_or(true)));
+	pcctl::preset_show(mem, &ROWS, GTAB, with_live(detect(g, sharp, s.opts.texfilter.unwrap_or(true)), rac_engine::snow_option::setting(), rac_engine::detail_option::setting()));
 }
 
 #[cfg(test)]
@@ -222,14 +266,14 @@ mod tests {
 		(swap_rows(PcOptions::new().graphics_rows()), PcOptions::new().hud_sharp())
 	}
 
-	/// The file has the 54 lines (the launcher's 45 plus each preset's `fur`, `fire`, `smoke`, last), preset by preset in the launcher's key order, and nothing else but comments.
+	/// The file has the 60 lines (the launcher's 45 plus each preset's `fur`, `fire`, `smoke`, `snow`, `surfdetail`, last), preset by preset in the launcher's key order, and nothing else but comments.
 	#[test]
 	fn the_table_file_is_complete_and_in_the_launchers_order() {
 		let lines: Vec<&str> = TABLE.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-		assert_eq!(lines.len(), 54);
+		assert_eq!(lines.len(), 60);
 		for (i, l) in lines.iter().enumerate() {
 			let (k, v) = l.split_once('=').expect("key=value");
-			assert_eq!(k, format!("{}.{}", PRESETS[i / 18], KEYS[i % 18]), "line {i}");
+			assert_eq!(k, format!("{}.{}", PRESETS[i / 20], KEYS[i % 20]), "line {i}");
 			assert!(!v.is_empty() && v == v.trim());
 		}
 		let t = parse(TABLE).expect("parses");
@@ -359,7 +403,7 @@ mod tests {
 	/// Fur / Fire / Smoke levels (0 Off, 1 Low, 2 Medium, 3 High) those rows hold. The table is in HANDOFF_FIX3.md "B12 cases".
 	#[test]
 	fn the_launcher_cases_for_a_file_without_the_effect_keys() {
-		let v04 = |preset: &str| -> String { TABLE.lines().filter_map(|l| l.trim().strip_prefix(&format!("{preset}."))).filter(|l| !["fur=", "fire=", "smoke="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect() };
+		let v04 = |preset: &str| -> String { TABLE.lines().filter_map(|l| l.trim().strip_prefix(&format!("{preset}."))).filter(|l| !["fur=", "fire=", "smoke=", "snow=", "surfdetail="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect() };
 		let shown = |text: &str| {
 			let o = PcOptions::parse(text);
 			let g = furopt::rows(&o);
@@ -412,5 +456,34 @@ mod tests {
 		show(&mut mem, &s);
 		assert_eq!(mem.rd8(pcctl::PRESETB), 3);
 		assert_eq!(mem.rd32(GTAB + 24 + 20), pcctl::ID_CUSTOM);
+	}
+
+	#[test]
+	fn snow_line_and_custom_check() {
+		assert_eq!(snow_level_in("low.snow=off
+high.snow=high", "low"), 0);
+		assert_eq!(snow_level_in("high.snow=high", "low"), rac_engine::snow_option::MAX);
+		let l = snow_levels();
+		assert_eq!(with_snow(0, l[0]), 0);
+		assert_eq!(with_snow(2, l[2]), 2);
+		assert_eq!(with_snow(3, 0), 3);
+		let other = if l[2] == 0 { 1 } else { 0 };
+		assert_eq!(with_snow(2, other), 3, "a differing Snow & sand level is Custom");
+	}
+
+	/// [b104 BM-1] Surface detail: Low Off, Medium Detail, High Detail + Bump (= the default of a file without the key); a differing level is Custom.
+	#[test]
+	fn surface_detail_lines_and_custom_check() {
+		assert_eq!(detail_levels(), [0, 1, 2], "Low Off, Medium Detail, High Detail + Bump");
+		assert_eq!(detail_levels()[2], rac_engine::detail_option::from_opts(&PcOptions::parse("")), "High = a new player's setting");
+		assert_eq!(detail_level_in("low.surfdetail=detail", "low"), 1);
+		assert_eq!(detail_level_in("low.surfdetail=nonsense", "low"), rac_engine::detail_option::MAX, "a broken line = Detail + Bump");
+		assert_eq!(detail_level_in("high.surfdetail=off", "low"), rac_engine::detail_option::MAX, "a missing line = Detail + Bump");
+		let (s, d) = (snow_levels(), detail_levels());
+		for p in 0..3u8 {
+			assert_eq!(with_live(p, s[p as usize], d[p as usize]), p, "preset {p} with its own levels");
+			assert_eq!(with_live(p, s[p as usize], (d[p as usize] + 1) % 3), 3, "preset {p} with another Surface detail is Custom");
+		}
+		assert_eq!(with_live(3, s[0], d[0]), 3);
 	}
 }

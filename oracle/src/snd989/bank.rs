@@ -222,13 +222,17 @@ impl Bank {
     }
 }
 
-/// Which load path brought a bank in.
+/// Which load path brought a bank in. The discriminants are stored in snapshots (`kind as u8`): never renumber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BankKind {
     /// RPC fno 3: snd_BankLoadByLoc(lba, 0), read from the disc (boot FUN_0012df20).
-    Global,
+    Global = 0,
     /// RPC fno 0x57: asynchronous load from an EE RAM address (boot FUN_0012e088); the level's own bank.
-    Level,
+    Level = 1,
+    /// R&C2 RPC fno 0x59: a bank the EE parked in IOP RAM (the gadget / weapon sound bank). Not a level bank, so
+    /// `handle_of_kind(Level)` and the level fallback of the snapshot adoption never see it. R&C1 never creates one
+    /// (`of_rpc` does not name it: the driver registers it from `Inner::load_bank_iop`).
+    Iop = 2,
 }
 
 pub const RPC_LOAD_GLOBAL: u32 = 3;

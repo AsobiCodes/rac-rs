@@ -1,0 +1,89 @@
+{
+  "format": 2,
+  "id": "arsenal-mastery-2016",
+  "name": "Arsenal Mastery 2016",
+  "version": "0.7.9",
+  "author": "rac-rs",
+  "description": "Ratchet & Clank (2016) style weapon upgrades for Ratchet & Clank 2 and Ratchet & Clank 1. Every weapon has its own levels (1-5 in the first game, 6-10 in Challenge Mode / New Game+; on Ratchet & Clank 1 the levels come from the damage each weapon deals) and a grid of 37 hexagon cells: damage, ammo, rate of fire, shot speed, blast damage, Shard bonus and XP bonus cells, plus \"?\" cells that give the weapon a new behaviour (twin Lancer bolts, cluster Gravity Bombs, more Bouncer bomblets, twin Minirocket salvos ...). Cells are bought with Raritanium Shards, the mod's own currency: every enemy that gives a reward drops at least one when it dies (bigger enemies drop bigger handfuls), weapon XP only raises the weapon's level. Open the grid for the highlighted weapon with the Upgrade button beside Equip on the pause Weapons page, with U or with R3 (in the pause menu or at a vendor). Cannot run together with Arsenal Mastery. Needs the rac-rs OmniLoader extension.",
+  "license": "MIT",
+  "type": "script",
+  "api": "1.3",
+  "scripts": [
+    "main.luau"
+  ],
+  "games": {
+    "rac1": [
+      "pal",
+      "ntsc"
+    ],
+    "rac2": [
+      "pal",
+      "ntsc",
+      "ntsc2"
+    ]
+  },
+  "conflicts": [
+    { "id": "arsenal-mastery", "reason": "Both change weapon levels, damage and the item table: switch one of them off." }
+  ],
+  "hooks": [],
+  "optional_hooks": [
+    "rac2.omni.weapon.lancer.fire",
+    "rac2.omni.weapon.lancer.heavy_fire",
+    "rac2.omni.weapon.gravity_bomb.throw",
+    "rac2.omni.weapon.bouncer.bomblet",
+    "rac2.omni.weapon.minirocket.fire",
+    "rac2.omni.ui.menu_sound",
+    "rac2.omni.weapon.gravity_bomb.blast",
+    "rac2.omni.weapon.bouncer.split",
+    "rac2.omni.weapon.meteor.blob",
+    "rac2.omni.weapon.sheepinator.morph",
+    "rac2.omni.damage.resolve",
+    "rac2.omni.enemy.kill",
+    "rac1.omni.damage.resolve",
+    "rac1.omni.damage.hit_victim",
+    "rac1.omni.blast.apply",
+    "rac1.omni.ui.menu_sound",
+    "rac1.omni.wrench.update",
+    "rac1.omni.weapon.taunter.update",
+    "rac1.omni.weapon.morph_o_ray.update",
+    "rac1.omni.weapon.blaster.fire",
+    "rac1.omni.weapon.bomb_glove.fire",
+    "rac1.omni.weapon.mine_glove.fire",
+    "rac1.omni.weapon.suck_cannon.update",
+    "rac1.omni.weapon.tesla_claw.update",
+    "rac1.omni.projectile.mine.update",
+    "rac1.omni.collide.sphere_mobys",
+    "rac1.omni.projectile.blaster_shot.update",
+    "rac1.omni.projectile.bomb.update",
+    "rac1.omni.projectile.devastator_rocket.update",
+    "rac1.omni.projectile.doom_agent.update",
+    "rac1.omni.weapon.devastator.fire",
+    "rac1.omni.weapon.flame.create",
+    "rac1.omni.weapon.ryno.fire"
+  ],
+  "settings": [
+    { "key": "gizmo_rate", "name": "Shard drops", "type": "float", "default": 1.0, "min": 0.5, "max": 3.0, "step": 0.1,
+      "description": "How many Raritanium Shards enemies drop (x1.0 = the default rate; also scales the starting Shards a save gets the first time)." },
+    { "key": "min_drop", "name": "Shards per enemy (at least)", "type": "int", "default": 1, "min": 0, "max": 3, "step": 1,
+      "description": "Every enemy that gives a reward drops at least this many Raritanium Shards (bigger enemies drop more). 0 = the 0.5 rule: a random chance per enemy, small enemies often drop none." },
+    { "key": "enemy_count", "name": "Enemies", "type": "choice", "default": "1",
+      "choices": [ { "value": "1", "name": "x1" }, { "value": "2", "name": "x2" }, { "value": "4", "name": "x4" } ],
+      "description": "x2 / x4: every enemy that becomes active near you gets 1 / 3 copies beside it, on its floor 2.5 to 4 m away (enemies with no clear spot beside them are left alone). Copies fight and drop Raritanium Shards; weapon XP: on Ratchet & Clank 1 from the damage as for any enemy, on Ratchet & Clank 2 the mod gives the XP the game gives for that enemy (the game itself gives no bolts for a copy). RAC-RS decides which enemies can be copied and leaves alone those whose copy could break the game (bosses, enemies tied to other objects, scripted fights; the log names the reason). At most 32 / 64 copies live per level. Needs a RAC-RS build with moby copies for mods (otherwise the setting logs why and does nothing). x1 = the game as it is." },
+    { "key": "price_mult", "name": "Cell prices", "type": "float", "default": 1.0, "min": 0.5, "max": 2.0, "step": 0.1,
+      "description": "Multiplies the price of every grid cell." },
+    { "key": "level_power", "name": "Damage from levels", "type": "bool", "default": true,
+      "description": "Levelled weapons hit harder (up to x1.24 at level 4; the evolved weapon up to x1.35 at level 10), on top of the Damage cells." },
+    { "key": "open_key", "name": "Open the grid", "type": "keybind", "default": "KeyU",
+      "description": "Key that opens the weapon grid in the pause menu or at a vendor, on the weapon highlighted on the Weapons page (on a controller: R3). Pick a key the game does not use." },
+    { "key": "cursor_speed", "name": "Mouse cursor speed", "type": "float", "default": 0.55, "min": 0.2, "max": 2.0, "step": 0.05,
+      "description": "Speed of the mouse cursor on the grid screen." },
+    { "key": "gizmo_hud", "name": "Shard counter", "type": "bool", "default": true,
+      "description": "Show the Raritanium Shard counter for a moment when you pick up Shards." }
+  ],
+  "presets": [
+    { "id": "default", "name": "Default",
+      "values": { "gizmo_rate": 1.0, "min_drop": 1, "enemy_count": "1", "price_mult": 1.0, "level_power": true, "open_key": "KeyU", "cursor_speed": 0.55, "gizmo_hud": true } },
+    { "id": "fast", "name": "Fast",
+      "values": { "gizmo_rate": 2.0, "min_drop": 1, "enemy_count": "1", "price_mult": 0.7, "level_power": true, "open_key": "KeyU", "cursor_speed": 0.55, "gizmo_hud": true } }
+  ]
+}

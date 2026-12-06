@@ -13,7 +13,8 @@ fn volfog_shader_parses() {
 }
 
 /// The fog's WGSL is the s140 text: moving the shared helpers into `scatter::HELPERS` (for the volumetric smoke) changed no line.
-/// The hash is FNV-1a 64 of the sorted, trimmed, non-empty lines of the assembled source, taken from the s140 sources.
+/// The hash is FNV-1a 64 of the sorted, trimmed, non-empty lines of the assembled source, taken from the s140 sources; re-pinned
+/// in R&C2 parity wave 4.1 (2026-11-07: the `retail_fog_shape` branches on floor_c.w, which R&C1 leaves 0, so its fog is unchanged).
 #[test]
 fn fog_shader_text_is_unchanged_by_the_helpers_split() {
 	let src = VolFog::source();
@@ -23,7 +24,8 @@ fn fog_shader_text_is_unchanged_by_the_helpers_split() {
 	for b in lines.join("\n").bytes() {
 		h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
 	}
-	assert_eq!((lines.len(), h), (431, 0x9135_8438_aa8e_e954));
+	// Wave 4.1 (par-w4a, 2026-11-07): +7 lines, the `Looks::retail_fog_shape` branches (floor_c.w; off = the s140 text's paths).
+	assert_eq!((lines.len(), h), (438, 0xbd3d_b8a6_b524_96f2));
 }
 
 /// The Rust uniform is the WGSL block: 16-byte multiples, 16 members of the sizes the block lists.

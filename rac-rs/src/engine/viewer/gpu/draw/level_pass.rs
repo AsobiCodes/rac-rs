@@ -11,7 +11,7 @@ impl Gpu {
 			label: Some("level"),
 			// [PC] lane noaa: at 1 sample the resolve is a copy after the pass (scene_msaa.rs `att`, flushed in passes.rs / draw.rs).
 			color_attachments: &[Some(crate::viewer::scene_msaa::att(&self.msaa, Some(self.post.scene().filter(|_| post_on).unwrap_or(&view)), wgpu::Operations {
-					load: wgpu::LoadOp::Clear(self.warp_fx.as_ref().filter(|_| scene.warp_shown).map_or(scene.clear, |w| w.clear)),
+					load: wgpu::LoadOp::Clear(if crate::viewer::no_world::on() { wgpu::Color::BLACK } else { self.warp_fx.as_ref().filter(|_| scene.warp_shown).map_or(scene.clear, |w| w.clear) }), // [R&C2] no world: black (viewer/no_world.rs)
 					store: if part_on || water_on || rs { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
 				}))],
 			depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

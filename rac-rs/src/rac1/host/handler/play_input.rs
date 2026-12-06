@@ -2,6 +2,7 @@
 
 use super::*;
 use rac_engine::input::kbm::{self, Input, Mouse, Wheel};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 impl App {
 	/// Mouse button `b` (0 left, 1 middle) went down or up in play. Retail: left = Circle (fire the weapon), middle =
@@ -81,10 +82,18 @@ impl App {
 			crate::kbm_actions::install();
 			aims = kbm::binds().pc_actions(kbm::table(), Input::Mouse(Mouse::Right)).any(|id| id == crate::kbm_actions::AIM) && crate::retail::modcam::classic::aim_button() && !crate::retail::devtools::free_on();
 		}
-		if aims {
-			crate::retail::modcam::ui_aim(down);
-		} else {
-			self.looking = down;
+		let was_on = crate::retail::modcam::ui_aim_on();
+		let (aim, started) = rmb_aim_edge(down, aims, was_on, RMB_AIM.load(Ordering::Relaxed));
+		RMB_AIM.store(started, Ordering::Relaxed);
+		if let Some(on) = aim {
+			crate::retail::modcam::ui_aim(on);
+		}
+		if down && !aims {
+			self.looking = true;
+		}
+		// The release ends the orbit look whatever the press chose: the Camera row or F7 can flip `aims` during a hold.
+		if !down {
+			self.looking = false;
 		}
 		// Any other PC action on the right button (Zoom in / out).
 		self.pc_edge(Input::Mouse(Mouse::Right), down, true);
@@ -159,11 +168,54 @@ impl App {
 		self.fire_mouse = false;
 		self.quick_mouse = false;
 		crate::retail::modcam::ui_release();
+		RMB_AIM.store(false, Ordering::Relaxed);
 		if let Some(r) = self.retail.as_mut() {
 			r.mouse_release();
 			for m in [Mouse::Right, Mouse::Back, Mouse::Forward] {
 				r.set_mouse_held(m, false);
 			}
 		}
+	}
+}
+
+/// The right button's press turned the aim on (b104 review m1): only then does its release end the aim.
+static RMB_AIM: AtomicBool = AtomicBool::new(false);
+
+/// The right button's edge: (the `ui_aim` call, if any; whether this press turned the aim on). The press aims where the button is
+/// bound to Aim (`aims`) and remembers it when the aim was off (`was_on`); the release ends the aim only when its press turned it on
+/// (`started`), so an Aim held on a key stays, and a Camera row / F7 flip of `aims` during the hold cannot leave it on (RV6b-B2).
+fn rmb_aim_edge(down: bool, aims: bool, was_on: bool, started: bool) -> (Option<bool>, bool) {
+	match (down, aims) {
+		(true, true) => (Some(true), !was_on),
+		(true, false) => (None, false),
+		(false, _) => (started.then_some(false), false),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::rmb_aim_edge;
+
+	#[test]
+	fn play_input_rmb_release_keeps_a_key_aim() {
+		// Aim held on a key, the right button (bound to Aim) tapped: the release leaves the key's aim on.
+		let (a, s) = rmb_aim_edge(true, true, true, false);
+		assert_eq!((a, s), (Some(true), false));
+		assert_eq!(rmb_aim_edge(false, true, true, s), (None, false));
+		// Right button on the orbit look, tapped while the key aims: no aim call at all.
+		assert_eq!(rmb_aim_edge(true, false, true, false), (None, false));
+		assert_eq!(rmb_aim_edge(false, false, true, false), (None, false));
+	}
+
+	#[test]
+	fn play_input_rmb_release_ends_its_own_aim() {
+		// The press turned the aim on: the release ends it, also when the Camera row / F7 flipped `aims` during the hold.
+		let (a, s) = rmb_aim_edge(true, true, false, false);
+		assert_eq!((a, s), (Some(true), true));
+		assert_eq!(rmb_aim_edge(false, true, true, s), (Some(false), false));
+		assert_eq!(rmb_aim_edge(false, false, true, s), (Some(false), false));
+		// Pressed on the orbit look, flipped to Aim during the hold: the release does not touch the aim.
+		let (_, s) = rmb_aim_edge(true, false, false, false);
+		assert_eq!(rmb_aim_edge(false, true, false, s), (None, false));
 	}
 }

@@ -32,6 +32,16 @@ impl App {
 		if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(true)) {
 			ui::keycaps::refresh();
 		}
+		// [b83 PA] a mod screen holds the cursor: its keys and clicks go to the mod, not to R&C1's PC pages (they step aside)
+		if crate::omni_pc::screen_held() && !ui::is_open() {
+			// [b84 D2 m1] the cursor and the focus still follow: a click after the screen closes must not land on a stale position
+			match event {
+				WindowEvent::CursorMoved { position, .. } => self.cursor = Some((position.x as f32, position.y as f32)),
+				WindowEvent::Focused(false) => host::lose_focus(),
+				_ => {}
+			}
+			return false;
+		}
 		let screens = crate::modern_menu::title_host::up() || crate::modern_menu::pause_host::up() || crate::modern_menu::vendor_host::up() || crate::modern_menu::ship_host::up() || crate::modern_menu::map_host::up();
 		if !ui::is_open() && !screens {
 			return false;

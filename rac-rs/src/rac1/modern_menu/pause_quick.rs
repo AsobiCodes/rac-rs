@@ -15,6 +15,13 @@ use rac_engine::ui::kit::text::upper;
 use rac_engine::ui::prim::{Align, FontRole, Rect};
 use rac_engine::ui::theme::*;
 
+// The Modern 2.0 skin of the page (build 100): a child so it sees the private items.
+#[path = "pause_quick2.rs"]
+mod quick2;
+#[cfg(test)]
+#[path = "pause_quick2_tests.rs"]
+mod quick2_tests;
+
 /// The ring panel is the place of the other grid pages' detail panel.
 const RING_PANEL: Rect = DETAIL_PANEL;
 /// The page's own "Equip" text (the Cross hint of the Weapons page says the same): here Cross puts the item into the ring slot.
@@ -100,6 +107,9 @@ pub fn build(f: &Facts) -> Option<GridBuilt> {
 		.collect();
 	let flat_sel = retail_sel(f, &groups);
 	let sel = shown(f.local, flat_sel, f.now).min(first.saturating_sub(1));
+	if rac_engine::ui::skin::v2() {
+		return Some(quick2::build(f, &grids, groups, ring, flat_sel, sel));
+	}
 	let mut out = Vec::new();
 	fill_b(&mut out, GRID_PANEL, 16.0, PANEL, 1.0, HAIRLINE);
 	let inner = GRID_PANEL.inset(PAD);
@@ -130,5 +140,5 @@ pub fn build(f: &Facts) -> Option<GridBuilt> {
 		BUTTON
 	});
 	// No 3D preview on this page: an empty hole (the scrim stays whole, the host places no crop).
-	Some(GridBuilt { prims: out, cells, targets, groups, hole: Rect::new(0.0, 0.0, 0.0, 0.0), uv: [0.0; 4], flat_sel, button, ring: Some(ring_built) })
+	Some(GridBuilt { prims: out, cells, targets, groups, hole: Rect::new(0.0, 0.0, 0.0, 0.0), uv: [0.0; 4], flat_sel, button, ring: Some(ring_built), upgrade: None })
 }

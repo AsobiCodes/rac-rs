@@ -240,6 +240,16 @@ fn globals_follow_the_load() {
 	assert!(current().key("KeyW") && current().window() == [1, 0, 0]);
 	note_log(2, "m", "failed: gone");
 	assert!(!keyboard_taken() && !capture_wanted() && !mouse_owned());
+	// [b80] A reload starts from nothing: a capture or input the old mods held is dropped.
+	begin_load();
+	take_input(TAKE_KEYBOARD);
+	note_log(0, "m", "loaded 1.0");
+	capture_mouse(true);
+	end_load(true);
+	assert!(keyboard_taken() && capture_wanted());
+	begin_load();
+	end_load(true);
+	assert!(!keyboard_taken() && !capture_wanted() && !mouse_owned());
 	// A failed load: everything off, the state switches itself off.
 	begin_load();
 	take_input(TAKE_MOUSE);

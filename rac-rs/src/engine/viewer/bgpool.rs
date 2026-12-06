@@ -39,9 +39,43 @@ pub fn spawn<T: Send + 'static>(name: &str, stack: usize, f: impl FnOnce() -> T 
 	})
 }
 
+/// Most threads of the frame worker pool `frame_pool_init` builds (R&C1's `startup.rs` `init_pool` uses the same cap).
+pub const FRAME_POOL_MAX: usize = 4;
+
+/// Size of the frame worker pool: RAC_THREADS when set (> 0), else the hardware threads up to `FRAME_POOL_MAX`.
+pub fn frame_pool_threads(env: Option<&str>, hw: usize) -> usize {
+	env.and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or_else(|| hw.clamp(1, FRAME_POOL_MAX))
+}
+
+/// [PC] [b55 N1] Builds the global rayon pool as the frame worker pool, with the CALLING thread as worker 0 (call it from the render
+/// thread before any rayon work; a second call keeps the first pool). For a game whose host did not build one (R&C1 builds its own
+/// in `startup.rs` and does not call this).
+/// Why (R&C2, measured on the user's Aranos session, build 55 N1): without it the render thread's per-frame par_iters (`clip_props`,
+/// `set_metal_props`, ...) went to rayon's default pool of one worker per hardware thread (24 on a Ryzen 9 7900) while the render
+/// thread slept on a latch: a piece that landed on a worker preempted by the game / GS threads held the frame for a scheduler
+/// quantum (props_clip / props_metal 0.2 ms -> 8-50 ms, the 1% lows).
+pub fn frame_pool_init() {
+	let hw = std::thread::available_parallelism().map_or(1, |n| n.get());
+	let n = frame_pool_threads(std::env::var("RAC_THREADS").ok().as_deref(), hw);
+	match rayon::ThreadPoolBuilder::new().num_threads(n).use_current_thread().thread_name(|i| format!("frame-worker-{i}")).build_global() {
+		Ok(()) => eprintln!("frame pool: {n} workers, the render thread is worker 0"),
+		Err(e) => eprintln!("frame pool: kept the pool already built ({e})"),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use rayon::prelude::*;
+
+	#[test]
+	fn frame_pool_size() {
+		assert_eq!(super::frame_pool_threads(None, 24), 4);
+		assert_eq!(super::frame_pool_threads(None, 2), 2);
+		assert_eq!(super::frame_pool_threads(None, 0), 1);
+		assert_eq!(super::frame_pool_threads(Some("6"), 24), 6);
+		assert_eq!(super::frame_pool_threads(Some("0"), 3), 3);
+		assert_eq!(super::frame_pool_threads(Some("x"), 24), 4);
+	}
 
 	#[test]
 	fn as_many_threads_at_least_one() {

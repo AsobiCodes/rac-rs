@@ -9,7 +9,8 @@
 # pc_options.txt: lighting classic|enhanced, draw low|medium|high, smoothing on|off, hud sharp|original, ao / shadows / sunrays / gi
 # off|low|medium|high, water / particles classic|low|medium|high, vegetation off|moderate|lush, waves on|off, fog / clouds classic|low|medium|high, texfilter classic|smooth (only active with Lighting Enhanced).
 # fur off|low|medium|high (Ratchet's fur shader, only active with Lighting Enhanced), fire off|low|medium|high (realistic flames and burning
-# buildings) and smoke off|low|medium|high (volumetric smoke); the three are listed last in each preset. The Fur STYLE (furstyle soft|fluffy)
+# buildings) and smoke off|low|medium|high (volumetric smoke), snow off|low|medium|high (Snow & sand, build 90: an extra key the preset sets live) and
+# surfdetail off|detail|bump (Surface detail, build 104: grain / bump relief on world surfaces, also an extra key the preset sets live); these five are listed last in each preset, in that order. The Fur STYLE (furstyle soft|fluffy)
 # is never part of a preset. A pc_options.txt without a fur / fire / smoke key reads as the level of the preset its other rows match (else off),
 # see retail/pcext/furopt.rs rows.
 #
@@ -33,6 +34,8 @@ low.texfilter=smooth
 low.fur=off
 low.fire=off
 low.smoke=off
+low.snow=low
+low.surfdetail=off
 medium.lighting=classic
 medium.draw=low
 medium.smoothing=on
@@ -51,6 +54,8 @@ medium.texfilter=smooth
 medium.fur=low
 medium.fire=low
 medium.smoke=low
+medium.snow=medium
+medium.surfdetail=detail
 high.lighting=classic
 high.draw=medium
 high.smoothing=on
@@ -69,3 +74,5 @@ high.texfilter=smooth
 high.fur=high
 high.fire=high
 high.smoke=high
+high.snow=high
+high.surfdetail=bump

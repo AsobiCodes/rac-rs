@@ -1,9 +1,9 @@
 {
   "name": "libomniloader.so",
-  "version": "0.1.0",
-  "abi": "1.6",
+  "version": "0.2.2",
+  "abi": "1.8",
   "platform": "linux-x86_64",
   "glibc": "2.31",
-  "sha256": "3ccb7463973bc44abf847b8a0c0e3670a56fca96f6684e82c51152583bf7fc3c",
-  "source": "omniloader 0.1.0 (same source as omniloader.dll), built with zig cc for glibc 2.31, without build-machine paths"
+  "sha256": "7bc22b9a3114a8d8aaa2abb971bf4005fcb2bbdb5620dc587d766de28ce9c70b",
+  "source": "omniloader 0.2.2 (OpenRAC 1.42 interface, host ABI 1.8: + host spawn for Arsenal Mastery 2016 enemy copies; main scripts have a 1 s start-up limit; same source as omniloader.dll), built with zig cc for glibc 2.31, without build-machine paths"
 }

@@ -398,6 +398,7 @@ impl FireFx {
 	fn push_jets(&mut self, jets: &[firefx_jet::Jet], view: &View, q: firefx_jet::Quality) {
 		let vol = volumes();
 		for jet in jets {
+			jet.nodes.iter().filter(|n| n.alpha > 0.2).for_each(|n| crate::ground_src::note_fire(n.pos, n.half)); // [PC] b88 D3b: melts snow
 			let room = firefx_vol::MAX_VOLS.saturating_sub(self.reserve + self.svols.len());
 			if vol && firefx_jet_vol::slabs_into(jet, room, &mut self.svols) {
 				let room = MAX_EMIT.saturating_sub(self.big.len());
@@ -457,7 +458,7 @@ impl FireFx {
 			// player's explosive weapons' explosions (`BlastFire::player_blast`): an enemy's own death explosion stays retail (its burst's
 			// particles lay on the ground as fire after the retail explosion was gone, user 2026-11-07 on Kerwan).
 			(FireKind::Blast, slot) => {
-				if !volumes() || !blast_like(s.colour) || self.reserve + self.svols.len() >= firefx_vol::MAX_VOLS || !self.blast.player_blast(slot) {
+				if !volumes() || !blast_like(s.colour) || self.reserve + self.svols.len() >= firefx_vol::MAX_VOLS || !(self.blast.player_blast(slot) || self.blast.burst_any_ok(slot)) {
 					return false;
 				}
 				self.held.push(retail);
@@ -599,6 +600,7 @@ impl FireFx {
 			tongues.truncate(firefx_vol::MAX_VOLS.saturating_sub(self.svols.len()));
 		}
 		self.ground_track.follow(&mut tongues);
+		tongues.iter().for_each(|t| crate::ground_src::note_fire(t.emit.base, t.emit.w * 0.5)); // [PC] b88 D3b: melts snow
 		// The mirror's triangles hide as far as the tongues reach (the nearest ones are kept over a cap: up to the last of them).
 		let reach = if tongues.len() < wanted || wanted >= MAX_GROUND { tongues.last().map_or(0.0, |t| dist(t.emit.base, cam.pos)) } else { far };
 		firefx_ground::hide_tris(quads, &tris, !whole.is_empty(), cam.pos, reach, &mut self.took);
@@ -644,6 +646,7 @@ impl FireFx {
 			let (start, lit_from) = (self.quads.len(), self.ground.len());
 			self.blast.flames(self.game.now(), fire_option::level(), across, &mut self.quads, &mut self.ground, room, emit_room);
 			self.lit.extend_from_slice(&self.ground[lit_from..]);
+			self.ground[lit_from..].iter().for_each(|e| crate::ground_src::note_fire(e.base, e.w * 0.5)); // [b103 F] R57: a ground fire after an explosion melts snow, as the level's tongues do
 			if volumes() {
 				let cards: Vec<Vertex> = self.quads.drain(start..).collect();
 				blast = cards.len() / 4;

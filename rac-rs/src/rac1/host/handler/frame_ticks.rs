@@ -59,7 +59,7 @@ impl App {
 						// short one) ends the held last picture's hold: the old fade no longer tints the presenter (its
 						// first frame resets the tint, `Presenter::upload`), else the new movie played all black.
 						MOVIE_HOLD.store(false, std::sync::atomic::Ordering::Relaxed); super::shot_movie::started();
-						self.movie = Some(fmv::player::Player::start(&self.iso_path, &m, lang, self.audio.as_mut()));
+						self.movie = Some(crate::retail::fmv_bridge::start_player(&self.iso_path, &m, lang, self.audio.as_mut(), q.gain()));
 					}
 					if let Some(g) = &self.gpu {
 						r.set_aspect(g.config.width as f32 / g.config.height.max(1) as f32);
@@ -118,18 +118,18 @@ impl App {
 						let joints = self.hero_anim.as_ref().map_or(0, |(_, a)| a.skeleton.parents.len());
 						self.hero_rig.hero.from_ram = Some(&parts.from_frame).filter(|b| !from_rev && !b.is_empty() && joints > 0).and_then(|b| anim::parse_frame(b, 0, joints).ok());
 						if let Some(w) = parts.wrench {
-							w.clock.apply(&mut self.hero_rig.wrench);
+							w.clock.apply_from(&mut self.hero_rig.wrench, &parts.parts_from[0]);
 						}
 						if let Some(c) = parts.d0 {
-							c.apply(&mut self.hero_rig.back);
+							c.apply_from(&mut self.hero_rig.back, &parts.parts_from[1]);
 						}
 						if let Some(c) = parts.d4 {
-							c.apply(&mut self.hero_rig.hand);
+							c.apply_from(&mut self.hero_rig.hand, &parts.parts_from[2]);
 						}
 						// Modern controls: the drawn run phase jumped (the clip flipped forward <-> reversed with no pose before it to
 						// carry on from, strafe.rs `draw_clock`) or the leg twist jumped past strafe.rs's rate limit (Strafe aiming switched
 						// off mid-twist): this tick's pose is drawn unblended (frame smoothing, smooth.rs `hero_cut`; pose overrides appearing / vanishing at full weight too, anim_pose.rs `ops_need_cut`).
-						if clock_jumped || self.retail_parts.as_ref().is_some_and(|o| (o.strafe.twist - parts.strafe.twist).abs() > 0.6 || crate::anim_pose::ops_need_cut(&o.pose_ops, &parts.pose_ops)) {
+						if clock_jumped || self.retail_parts.as_ref().is_some_and(|o| (o.strafe.twist - parts.strafe.twist).abs() > 0.6 || /* [v052 H2] */ (o.strafe.upper - parts.strafe.upper).abs() > 0.3 || crate::anim_pose::ops_need_cut(&o.pose_ops, &parts.pose_ops)) {
 							self.smooth.hero_cut = true;
 						}
 						self.loose_anims.retain(|a, _| parts.loose.iter().any(|l| l.addr == *a));

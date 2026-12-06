@@ -11,6 +11,7 @@ pub mod fit;
 pub mod font;
 pub mod glyph_cache;
 pub mod gpu;
+mod gpu_last;
 mod gpu_pipes;
 pub mod host;
 mod host_mouse;
@@ -21,12 +22,15 @@ pub mod instances;
 pub mod keycaps;
 pub mod kit;
 pub mod live;
+pub mod menu_host;
 pub mod model;
 mod model_edit;
 pub mod prim;
 pub mod rows;
 pub mod screen;
 pub mod shapes;
+pub mod skin;
+pub mod skin_art;
 pub mod sound;
 pub mod theme;
 
@@ -41,12 +45,15 @@ mod tests_nav;
 #[cfg(test)]
 mod tests_render;
 #[cfg(test)]
+mod tests_skin;
+#[cfg(test)]
 pub(crate) mod testkit;
 
 pub use host::Ui;
 pub use input::{Action, Device, GlyphSet, MouseButton, MouseEvent, Outcome, PadSample, UiKey};
 pub use model::Change;
-pub use rows::{Cost, Needs, NeedsRule, Notice, RowKind, UiChrome, UiMenu, UiPack, UiPresetDef, UiRow, UiSection, UiSound, UiTab, LANGS, T5};
+pub use skin::Skin;
+pub use rows::{dead_rule, Cost, Dead, Needs, NeedsRule, Notice, RowKind, UiChrome, UiMenu, UiPack, UiPresetDef, UiRow, UiSection, UiSound, UiTab, LANGS, T5};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

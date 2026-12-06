@@ -83,8 +83,8 @@ impl<'a> Irx<'a> {
     /// File-backed bytes at module address `addr`.
     pub fn bytes(&self, addr: u32, len: usize) -> Option<&'a [u8]> {
         let s = self.segs.iter().find(|s| addr >= s.vaddr && (addr as u64 + len as u64) <= s.vaddr as u64 + s.filesz as u64)?;
-        let o = (s.off + (addr - s.vaddr)) as usize;
-        self.elf.get(o..o + len)
+        let o = (s.off as usize).checked_add((addr - s.vaddr) as usize)?;
+        self.elf.get(o..o.checked_add(len)?)
     }
 
     pub fn u8_at(&self, addr: u32) -> Option<u8> {
@@ -103,9 +103,9 @@ impl<'a> Irx<'a> {
     fn read_zero_filled(&self, addr: u32, len: u32) -> Option<u32> {
         let mut v = 0u32;
         for k in 0..len {
-            let a = addr + k;
-            let s = self.segs.iter().find(|s| a >= s.vaddr && a < s.vaddr + s.memsz)?;
-            let b = if a - s.vaddr < s.filesz { *self.elf.get((s.off + (a - s.vaddr)) as usize)? } else { 0 };
+            let a = addr.checked_add(k)?;
+            let s = self.segs.iter().find(|s| a >= s.vaddr && (a - s.vaddr) < s.memsz)?;
+            let b = if a - s.vaddr < s.filesz { *self.elf.get((s.off as usize).checked_add((a - s.vaddr) as usize)?)? } else { 0 };
             v |= (b as u32) << (8 * k);
         }
         Some(v)

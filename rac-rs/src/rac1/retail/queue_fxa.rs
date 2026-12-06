@@ -265,16 +265,16 @@ enum Base {
 }
 
 /// One water callback: (function, FNV-1a of its first 0x100 bytes, sets (count word, base xyz, base uv), fix, tex, alpha, L, amp, speed, scroll).
-struct WaterFn {
-	f: u32,
-	hash: u32,
+pub(super) struct WaterFn {
+	pub(super) f: u32,
+	pub(super) hash: u32,
 	sets: &'static [(u32, Base, Base)],
 	words: [u32; 6],
 	scroll: u32,
 }
 
 const FLEET_LEVEL: u32 = 17;
-const WATER_FN: [WaterFn; 4] = [
+pub(super) const WATER_FN: [WaterFn; 4] = [
 	WaterFn {
 		f: 0x2efdf8,
 		hash: 0xb452_b8ea,
@@ -287,7 +287,7 @@ const WATER_FN: [WaterFn; 4] = [
 	WaterFn { f: 0x2f0630, hash: 0x7bc0_b2b0, sets: &[(0x162260, Base::At(0x1dcde0), Base::At(0x1dd000))], words: [0x162294, 0x162298, 0x16229c, 0x1622a0, 0x1622a8, 0x1622ac], scroll: 0x1622b0 },
 ];
 /// `WATER_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
-const WATER_FN_USA: [WaterFn; 4] = [
+pub(super) const WATER_FN_USA: [WaterFn; 4] = [
 	WaterFn {
 		f: 0x2f04d0,
 		hash: 0xb452_b8ea,
@@ -339,7 +339,7 @@ pub fn fleet_water(m: &Machine, level: u32, out: &mut Vec<WorldQuad>) {
 	}
 	for (f, arg) in super::queue_b::entries(m, level, true) {
 		let Some(w) = (*crate::retail::disc::pick(&WATER_FN, &WATER_FN_USA)).iter().find(|w| w.f == f) else { continue };
-		if super::queue_q1::code_hash(m, f) == w.hash && arg != 0 {
+		if super::queue_q1::code_is(m, f, w.hash) && arg != 0 {
 			water(m, w, arg, out);
 		}
 	}

@@ -91,6 +91,20 @@ impl Gpu {
 			draw_hud(&mut pass, &hd[g..]);
 	}
 
+	/// [b46 fix round] The GS overlay's backdrop texels (R&C2's flight between planets: the cosmos), the level pass's first draw
+	/// (ov_depth.rs `draw_overlay_backdrop`). Nothing in any other frame.
+	pub(super) fn pass_space(&self, pass: &mut wgpu::RenderPass<'_>, db: &DrawBufs) {
+		let (Some((vb, ib)), Some((_, bind, _, _, _))) = (&db.hud_buffers, &self.retail_ov) else { return };
+		if !self.ov_depth.as_ref().is_some_and(|o| o.space()) {
+			return;
+		}
+		pass.set_vertex_buffer(0, vb.slice(..));
+		pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+		for (d, _) in db.hd.iter().filter(|(d, _)| d.texture == RETAIL_OV_TEX) {
+			self.draw_overlay_backdrop(pass, bind, d.start..d.start + d.count);
+		}
+	}
+
 	pub(super) fn pass_previews(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, sw: f32, sh: f32) {
 			// Pause-menu item preview: a scoped viewport inside the panel, depth reset first. The hero
 			// (keys >= HERO_PREVIEW) and the panel-3 item use the frozen menu camera (ingame_pause_menu.md "Menu

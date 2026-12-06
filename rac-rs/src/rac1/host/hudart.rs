@@ -152,13 +152,49 @@ pub(super) fn hud_art(l: &Level, disc: &mut iso::Disc) -> (Vec<Texture>, HudArt)
 		}
 	}
 	a.pics.items_grid[0] = a.pics.items_grid[0].or(a.items.get(&0x1e).copied());
-	// The glove's icon was taken above.
-	if let Some(&g) = a.glove.first() {
-		a.items.insert(crate::inventory::BOMB_GLOVE, g);
-	}
+	if let Some(&g) = a.glove.first() { a.items.insert(crate::inventory::BOMB_GLOVE, g); } // the glove's icon, taken above
 	load_fonts(l, disc, &mut tex, &mut a);
 	finish_names(l, &mut tex, names);
+	bare_items(&mut tex, &mut a); append_mod_images(&mut tex, &mut a); // [b116 C2] bare_items: after the pack's pictures
 	(tex, a)
+}
+
+/// [b79 P3] The mods' own images after the level's art (nothing without a running mod); publish_omni hands their slots on.
+/// [b83 PA] Their texture range `game_tex..mod_end` is kept for `set_hud_art_smooth` (rac1/omni_pc.rs `smooth_from`).
+fn append_mod_images(tex: &mut Vec<Texture>, a: &mut HudArt) {
+	a.game_tex = tex.len();
+	a.mod_images = crate::omni::draw_art::images::append(tex);
+	a.mod_end = tex.len();
+	// [b84 D2] built before the mods finished loading (a savestate start): `App::late_mod_images` adds their images once they run
+	LATE_DONE.store(crate::omni::tick_no() > 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True once this art holds the mods' images or the mods were running when it was built (nothing more to add).
+static LATE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+impl App {
+	/// [b84 D2] Savestate-start gap: R&C1 builds its HUD art at the first level BEFORE the mods finish loading, so their images (grids,
+	/// icons) appeared only after the next level load. Called with every window event; once the mods run and the art has none of their
+	/// images, they are appended as new HUD slots (nearest sampled: `hud_texture`) and handed to the mods' draw pass like a level's
+	/// publish does. No mod = `omni::tick_no()` stays 0: nothing happens.
+	pub(super) fn late_mod_images(&mut self) {
+		use std::sync::atomic::Ordering::Relaxed;
+		if LATE_DONE.load(Relaxed) || crate::omni::tick_no() == 0 {
+			return;
+		}
+		let Some(gpu) = self.gpu.as_mut() else { return };
+		LATE_DONE.store(true, Relaxed);
+		let mut tex = Vec::new();
+		let chains = crate::omni::draw_art::images::append(&mut tex);
+		if tex.is_empty() {
+			return;
+		}
+		// `append` numbers its slots 1 + index in `tex`; here each texture takes the next free slot instead.
+		let slots: Vec<usize> = tex.iter().map(|t| gpu.hud_texture(None, t)).collect();
+		self.art.mod_images = chains.into_iter().map(|c| c.into_iter().map(|(s, w, h)| (slots[s - 1], w, h)).collect()).collect();
+		publish_omni(&self.art);
+		eprintln!("omni: mod images added after the HUD art was built: {} textures", tex.len());
+	}
 }
 
 /// The level's fonts (default, font 3, the shop panels' font 2) into `tex` and the slot table.
@@ -202,6 +238,20 @@ fn finish_names(l: &Level, tex: &mut [Texture], names: Vec<(usize, crate::texpac
 
 /// Pushes a HUD sprite's texture, remembering its pack names (only with a texture pack): as PSMT8 and as PSMT8H, the first one the
 /// pack has wins (`front_hd::apply`; the prefetch asks for both).
+/// [b116 C2] The item icons without their coloured square (icon_key.rs) for the mods (user 2026-12-05 "just delete the coloured bg"),
+/// made from the final pictures (a texture pack's where it has one; a pack's art without a square gets no copy).
+fn bare_items(tex: &mut Vec<Texture>, a: &mut HudArt) {
+	let mut ids: Vec<u8> = a.items.keys().copied().collect();
+	ids.sort_unstable();
+	for id in ids {
+		let (slot, w, h) = a.items[&id];
+		if let Some(k) = tex.get(slot.wrapping_sub(1)).and_then(super::icon_key::bare) {
+			a.items_bare.insert(id, (1 + tex.len(), w, h));
+			tex.push(k);
+		}
+	}
+}
+
 fn push_sprite(tex: &mut Vec<Texture>, names: &mut Vec<(usize, crate::texpack::name::TexName)>, sp: crate::hud::Sprite) {
 	names.extend([sp.name, sp.name_h].into_iter().flatten().map(|n| (tex.len(), n)));
 	tex.push(sp.tex);
@@ -215,9 +265,11 @@ pub(super) fn publish_omni(a: &HudArt) {
 		.map(|d| match d.src {
 			Src::Bolt => a.bolt.first().copied(),
 			Src::Nano => a.orb.first().copied(),
-			Src::Item(id) => a.items.get(&id).copied(),
+			Src::Item(id) => a.items_bare.get(&id).or(a.items.get(&id)).copied(), // [b116 C2] without the coloured square
 			Src::Hud(id) => a.weapon_icons.get(&id).copied(),
 		})
 		.collect();
-	crate::omni::draw_art::set(Art { font: a.font.clone(), icons });
+	crate::omni::draw_art::set(Art { font: a.font.clone(), icons, images: a.mod_images.clone() });
+	// [b83 PA] the mods' text in the sharp vector font unless the player keeps the game font (key `modtext`, rac1/omni_pc.rs)
+	crate::omni::draw_font::set_sharp_text(crate::omni_pc::sharp_text(&crate::pcopts::PcOptions::load(&crate::pcopts::file())));
 }

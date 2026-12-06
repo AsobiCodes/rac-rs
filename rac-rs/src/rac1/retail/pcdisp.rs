@@ -53,14 +53,10 @@ pub(super) const ID_VSCALE: u32 = 0x7fb6;
 pub(super) const ID_VFPS: u32 = 0x7fb7;
 pub(super) const ID_VRS: u32 = 0x7fb8;
 
-/// The HUD scale range in percent (default 100).
-pub const HUD_MIN: u8 = 75;
-pub const HUD_MAX: u8 = 150;
-pub const HUD_STEP: u8 = 5;
-/// FPS limit values: 0 = the display's refresh rate (today's default), `u32::MAX` = Off (uncapped).
-pub const FPS_LIST: [u32; 6] = [0, 30, 60, 120, 144, u32::MAX];
-/// Render scale values in percent.
-pub const RS_LIST: [u8; 6] = [50, 75, 100, 125, 150, 200];
+/// The HUD scale range, FPS limit and Render scale values and their file parsers live in the engine (engine/pcopts.rs; R&C2 reads
+/// the same keys).
+pub use rac_engine::pcopts::{snap_hud, FPS_LIST, HUD_MAX, HUD_MIN, HUD_STEP, RS_LIST};
+use rac_engine::pcopts::{parse_fps, parse_rscale};
 
 static POS: AtomicU8 = AtomicU8::new(0);
 static SCALE: AtomicU8 = AtomicU8::new(100);
@@ -111,31 +107,12 @@ pub fn note_window_size(w: u32, h: u32) {
 
 // ---- values -------------------------------------------------------------------------------------------------------------------
 
-/// A HUD scale from the file: the nearest step of 5 inside 75..=150.
-pub fn snap_hud(v: u32) -> u8 {
-	let v = v.clamp(HUD_MIN as u32, HUD_MAX as u32);
-	((v + HUD_STEP as u32 / 2) / HUD_STEP as u32 * HUD_STEP as u32).clamp(HUD_MIN as u32, HUD_MAX as u32) as u8
-}
-
-/// The FPS limit of a file value: `display`, `off` or a number (the nearest listed limit); anything else = the display's rate.
-fn parse_fps(s: &str) -> u32 {
-	match s.trim().to_ascii_lowercase().as_str() {
-		"off" => u32::MAX,
-		t => t.parse::<u32>().ok().filter(|&n| n > 0).map_or(0, |n| FPS_LIST[1..5].iter().copied().min_by_key(|&l| l.abs_diff(n)).unwrap_or(0)),
-	}
-}
-
 fn fps_text(v: u32) -> String {
 	match v {
 		0 => "display".into(),
 		u32::MAX => "off".into(),
 		n => n.to_string(),
 	}
-}
-
-/// A render scale from the file: the nearest listed value, 100 when it is not a number.
-fn parse_rscale(s: &str) -> u8 {
-	s.trim().trim_end_matches('%').parse::<u32>().map_or(100, |n| RS_LIST.iter().copied().min_by_key(|&l| (l as u32).abs_diff(n)).unwrap_or(100))
 }
 
 fn index_of<T: PartialEq + Copy>(list: &[T], v: T) -> usize {
@@ -214,6 +191,9 @@ pub(super) fn field(mem: &mut Mem, level: u32, dir: [bool; 2]) {
 			s.set(v);
 			old
 		});
+		if k == 2 && super::pcext::deadrows::row_dead(ID_RSCALE) {
+			continue; // J4: Render scale is dead while an upscaler runs: no step, the value is kept
+		}
 		let cross = seen != 0xff && seen != sel;
 		let held = dir[0] != dir[1];
 		if !cross && !(held && *cursor.get_or_insert_with(|| cursor_row(mem, level)) == Some(row)) {
@@ -313,7 +293,8 @@ pub fn text(id: u32, l: usize) -> Vec<u8> {
 		ID_VRS => {
 			let (pct, w, h) = (RSCALE.load(Ordering::Relaxed) as u32, WIN_W.load(Ordering::Relaxed), WIN_H.load(Ordering::Relaxed));
 			let size = if w > 0 && h > 0 { format!(" - {}x{}", (w * pct + 50) / 100, (h * pct + 50) / 100) } else { String::new() };
-			stepper(format!("{pct}{size}").into_bytes())
+			let t = stepper(format!("{pct}{size}").into_bytes());
+			if super::pcext::deadrows::row_dead(ID_VRS) { super::pcext::deadrows::dim(&t) } else { t } // J4: no arrows while dead
 		}
 		super::pcmrefl::ID_MREFL | super::pcmrefl::ID_VMREFL => super::pcmrefl::text(id, l),
 		super::pcsupp::ID_SUPP => super::pcsupp::text(id, l),
@@ -329,6 +310,7 @@ pub fn text_key() -> u64 {
 	let a = SCALE.load(Ordering::Relaxed) as u64 | (RSCALE.load(Ordering::Relaxed) as u64) << 8 | (REFRESH.load(Ordering::Relaxed) as u64) << 16;
 	// The Frame Generation row's key (pcfgen.rs, 7 bits) at bits 32..38: free below the metal slider (pcmore's key shifted by 48 has no room).
 	let a = a | (rac_engine::metal_option::reflect_pct() as u64) << 40 ^ super::pcmore::text_key() << 48 ^ super::pcfgen::text_key() << 32;
+	let a = a ^ (super::pcext::deadrows::row_dead(ID_VRS) as u64) << 62; // J4: the dead Render scale row's text has no arrows
 	a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (FPS.load(Ordering::Relaxed) as u64) << 1 ^ w << 32 ^ h << 48
 }
 

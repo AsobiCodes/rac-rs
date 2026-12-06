@@ -8,6 +8,7 @@ use super::shell::{shell_box, tab_boxes, Shell, ShellBox, SHELL_ROWS_W};
 use super::text::{run_width, upper, wrap, TextMeasure};
 use crate::ui::input::{Device, GlyphSet};
 use crate::ui::prim::{FontRole, Rect, Rgba, Symbol};
+use crate::ui::skin::Skin;
 use crate::ui::theme;
 
 pub const MENU_X: f32 = 48.0;
@@ -107,11 +108,14 @@ pub struct PageScreen {
 	pub accent: Rgba,
 	/// The pause shell: `menu` is then the tab bar across the top and the panel sits at the list position (`shell.rs`).
 	pub shell: Option<Shell>,
+	/// [b100] The whole window in design units (`skin2::window_rect`): Modern 2.0's frame and header follow its edges. None = the
+	/// 1280x720 design rectangle. Modern 1.0 ignores it.
+	pub window: Option<Rect>,
 }
 
 impl Default for PageScreen {
 	fn default() -> PageScreen {
-		PageScreen { menu: Vec::new(), panel: Panel::None, dialog: None, hints: Vec::new(), footer: String::new(), device: Device::Keyboard, glyphs: GlyphSet::PlayStation, accent: theme::ACCENT, shell: None }
+		PageScreen { menu: Vec::new(), panel: Panel::None, dialog: None, hints: Vec::new(), footer: String::new(), device: Device::Keyboard, glyphs: GlyphSet::PlayStation, accent: theme::ACCENT, shell: None, window: None }
 	}
 }
 
@@ -176,6 +180,16 @@ pub struct PageLayout {
 	pub hints: Vec<HintBox>,
 	pub footer: Option<Line>,
 	pub shell: Option<ShellBox>,
+	/// [b101 m2] The skin this layout was made in (read ONCE by `layout`): `page_draw::prims` draws in it and `scrim` names its
+	/// scrim, so a Menu style flip between layout and draw cannot mix the two looks in one frame.
+	pub skin: Skin,
+}
+
+impl PageLayout {
+	/// The fill of the shell scrim this page draws (the packs cut picture holes in the first whole-plane RRect of this fill).
+	pub fn scrim(&self) -> Rgba {
+		super::shell::scrim_of(self.skin)
+	}
 }
 
 /// What a design-space point is on.
@@ -208,11 +222,34 @@ impl PageLayout {
 	}
 }
 
-fn line(text: &str, x: f32, y: f32) -> Line {
+/// [b100] Where the panel goes: its left edge, top (cards, and rows above six), the cards' and the rows' width, the top of a short
+/// rows list, the bottom a long list shrinks its rows to stay above, and whether cards shrink the same way (Modern 1.0 keeps their
+/// fixed size). Modern 1.0 = `GEO_V1_*` (today's numbers), Modern 2.0 its own (`page2.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelGeo {
+	pub x: f32,
+	pub y: f32,
+	pub cards_w: f32,
+	pub rows_w: f32,
+	pub low_y: f32,
+	pub bottom: f32,
+	pub fit_cards: bool,
+	/// The smallest row a long rows list shrinks to (Modern 1.0 30; [b101 M2] the 2.0 shell 28, so a captioned 14-row list ends
+	/// above the hint footer).
+	pub min_row_h: f32,
+}
+
+/// The smallest card a fitting cards panel shrinks to (label and two stat lines still fit).
+pub const CARD_MIN_H: f32 = 48.0;
+
+pub const GEO_V1_TITLE: PanelGeo = PanelGeo { x: PANEL_X, y: 116.0, cards_w: CARDS_W, rows_w: ROWS_W, low_y: MENU_Y, bottom: 656.0, fit_cards: false, min_row_h: 30.0 };
+pub const GEO_V1_SHELL: PanelGeo = PanelGeo { x: MENU_X, y: 116.0, cards_w: CARDS_W, rows_w: SHELL_ROWS_W, low_y: 116.0, bottom: 656.0, fit_cards: false, min_row_h: 30.0 };
+
+pub(super) fn line(text: &str, x: f32, y: f32) -> Line {
 	Line { text: text.to_string(), x, y }
 }
 
-fn menu_boxes(s: &PageScreen) -> Vec<MenuBox> {
+pub(super) fn menu_boxes(s: &PageScreen) -> Vec<MenuBox> {
 	s.menu
 		.iter()
 		.enumerate()
@@ -237,7 +274,7 @@ fn stat_boxes(stats: &[Stat], right: f32, cy: f32, m: &dyn TextMeasure) -> (Vec<
 	(out, x)
 }
 
-fn item_box(r: &PageRow, rect: Rect, card: bool, m: &dyn TextMeasure) -> ItemBox {
+pub(super) fn item_box(r: &PageRow, rect: Rect, card: bool, m: &dyn TextMeasure) -> ItemBox {
 	if card {
 		let (stats, left) = stat_boxes(&r.stats, rect.right() - PANEL_PAD, rect.cy(), m);
 		let label_w = (left - (rect.x + PANEL_PAD) - 10.0).clamp(60.0, 300.0);
@@ -249,34 +286,38 @@ fn item_box(r: &PageRow, rect: Rect, card: bool, m: &dyn TextMeasure) -> ItemBox
 	ItemBox { rect, label: line(&r.label, rect.x + PANEL_PAD, rect.cy()), label_w: (rect.w - 2.0 * PANEL_PAD - vw - 16.0).clamp(60.0, 330.0), stats: Vec::new(), value, card, bar }
 }
 
-fn panel_box(s: &PageScreen, m: &dyn TextMeasure) -> Option<PanelBox> {
+pub(super) fn panel_box(s: &PageScreen, m: &dyn TextMeasure, geo: PanelGeo) -> Option<PanelBox> {
 	let head = |x: f32, y: f32, w: f32, caption: &str, side: &str| (line(&upper(caption), x + PANEL_PAD, y + PANEL_PAD + 10.0), (!side.is_empty()).then(|| line(side, x + w - PANEL_PAD, y + PANEL_PAD + 10.0)));
 	match &s.panel {
 		Panel::None => None,
 		Panel::Cards { caption, side, cards, extra } => {
-			let (x, y) = (if s.shell.is_some() { MENU_X } else { PANEL_X }, 116.0);
-			let (ch, gap) = if extra.is_some() { (68.0, 8.0) } else { (80.0, 10.0) };
+			let (x, y) = (geo.x, geo.y);
+			let (mut ch, gap): (f32, f32) = if extra.is_some() { (68.0, 8.0) } else { (80.0, 10.0) };
 			let mut items = Vec::new();
 			let top = y + PANEL_PAD + 20.0 + 10.0;
+			if geo.fit_cards && !cards.is_empty() {
+				let room = geo.bottom - PANEL_PAD - top - if extra.is_some() { 62.0 } else { 0.0 };
+				ch = ch.min(((room + gap) / cards.len() as f32 - gap).max(CARD_MIN_H));
+			}
 			for (i, c) in cards.iter().enumerate() {
-				items.push(item_box(c, Rect::new(x + PANEL_PAD, top + i as f32 * (ch + gap), CARDS_W - 2.0 * PANEL_PAD, ch), true, m));
+				items.push(item_box(c, Rect::new(x + PANEL_PAD, top + i as f32 * (ch + gap), geo.cards_w - 2.0 * PANEL_PAD, ch), true, m));
 			}
 			let mut bottom = top + cards.len() as f32 * (ch + gap) - gap;
 			if let Some(e) = extra {
-				items.push(item_box(e, Rect::new(x + PANEL_PAD, bottom + 10.0, CARDS_W - 2.0 * PANEL_PAD, 52.0), false, m));
+				items.push(item_box(e, Rect::new(x + PANEL_PAD, bottom + 10.0, geo.cards_w - 2.0 * PANEL_PAD, 52.0), false, m));
 				bottom += 10.0 + 52.0;
 			}
-			let (caption, side) = head(x, y, CARDS_W, caption, side);
-			Some(PanelBox { rect: Rect::new(x, y, CARDS_W, bottom + PANEL_PAD - y), caption, side, items })
+			let (caption, side) = head(x, y, geo.cards_w, caption, side);
+			Some(PanelBox { rect: Rect::new(x, y, geo.cards_w, bottom + PANEL_PAD - y), caption, side, items })
 		}
 		Panel::Rows { caption, rows } => {
 			let shell = s.shell.is_some();
-			let (x, w) = if shell { (MENU_X, SHELL_ROWS_W) } else { (PANEL_X, ROWS_W) };
-			let y = if shell || rows.len() > 6 { 116.0 } else { MENU_Y };
+			let (x, w) = (geo.x, geo.rows_w);
+			let y = if rows.len() > 6 { geo.y } else { geo.low_y };
 			let top = y + PANEL_PAD + if shell && caption.is_empty() { 0.0 } else { 30.0 };
 			// A long list shrinks its rows to stay above the hint bar (the mockup's panel ends at y 656): the shell's and the title's
 			// (a title Mods section has up to 13 rows; at ROW_H it ran off the screen). Up to 8 rows keep ROW_H; 12 rows still fit at 37 px, the pause Options list's 14 (Modern: Display and Game) at 31.
-			let rh = ((656.0 - PANEL_PAD - top + ROW_GAP) / rows.len().max(1) as f32 - ROW_GAP).clamp(30.0, ROW_H);
+			let rh = ((geo.bottom - PANEL_PAD - top + ROW_GAP) / rows.len().max(1) as f32 - ROW_GAP).clamp(geo.min_row_h, ROW_H);
 			let items: Vec<ItemBox> = rows.iter().enumerate().map(|(i, r)| item_box(r, Rect::new(x + PANEL_PAD, top + i as f32 * (rh + ROW_GAP), w - 2.0 * PANEL_PAD, rh), false, m)).collect();
 			let bottom = top + rows.len() as f32 * (rh + ROW_GAP) - ROW_GAP;
 			let (caption, side) = head(x, y, w, caption, "");
@@ -340,7 +381,16 @@ fn hint_boxes(s: &PageScreen, m: &dyn TextMeasure) -> Vec<HintBox> {
 	out
 }
 
+/// The page placed in the current skin (read once: `layout_in` with `skin::get()`).
 pub fn layout(s: &PageScreen, m: &dyn TextMeasure) -> PageLayout {
+	layout_in(s, m, crate::ui::skin::get())
+}
+
+/// The page placed in `skin` (Modern 2.0 = `page2::layout`); the layout carries `skin` for its prims and scrim.
+pub fn layout_in(s: &PageScreen, m: &dyn TextMeasure, skin: Skin) -> PageLayout {
+	if skin == Skin::V2 {
+		return super::page2::layout(s, m);
+	}
 	let (menu, shell) = match &s.shell {
 		Some(sh) => {
 			let (tabs, px) = tab_boxes(s, sh, m);
@@ -350,10 +400,11 @@ pub fn layout(s: &PageScreen, m: &dyn TextMeasure) -> PageLayout {
 	};
 	PageLayout {
 		menu,
-		panel: panel_box(s, m),
+		panel: panel_box(s, m, if s.shell.is_some() { GEO_V1_SHELL } else { GEO_V1_TITLE }),
 		dialog: s.dialog.as_ref().map(|d| dialog_box(s, d, m)),
 		hints: hint_boxes(s, m),
 		footer: (!s.footer.is_empty()).then(|| line(&s.footer, MENU_X, HINT_Y)),
 		shell,
+		skin: Skin::V1,
 	}
 }

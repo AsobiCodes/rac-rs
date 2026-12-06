@@ -71,6 +71,8 @@ struct State {
 	keys_cap_at: u64,
 	/// A capture was waiting at the last pad poll (`keys::capture_gate`).
 	cap_seen: bool,
+	/// [b83 PB] The mod's Upgrade button as last drawn (`pause_host/upgrade.rs`); None = not shown.
+	upgrade: upgrade::Shown,
 }
 
 /// How long (ms) the last picture stays over a landed page the builder cannot read yet (`hold_unbuilt`).
@@ -318,6 +320,14 @@ pub fn key(code: KeyCode, pressed: bool, repeat: bool) -> bool {
 	}
 	let mut g = lock();
 	let Some(st) = g.as_mut().filter(|s| s.built.is_some()) else { return false }; // never take a key for a page that was not drawn
+	if code == KeyCode::KeyU {
+		// [b83 PB] the mod's Upgrade button (shown only while a mod asks for it). [b84 D2 m3] Not while U is bound to a game action
+		// (U = Start would close this page in the same press that opens the grid): the mod's own U read then does not open it either.
+		if !crate::omni_pc::key_is_game_bound(code) {
+			upgrade::key(st, pressed, repeat);
+		}
+		return false;
+	}
 	if matches!(code, KeyCode::Tab | KeyCode::Delete) && keys::is_keys(st) {
 		if pressed && !repeat {
 			keys::raw_key(st, code, now());
@@ -397,6 +407,9 @@ fn on_bar(st: &State, i: usize, x: f32) -> bool {
 fn click(st: &mut State, x: f32, y: f32, now: u64) {
 	if let Some(tab) = child_tabs::tab_at(st, x, y) {
 		return child_tabs::start(st, tab, now);
+	}
+	if upgrade::click(st, x, y) {
+		return;
 	}
 	if grid::click_grid(st, x, y, now) {
 		return;
@@ -558,7 +571,9 @@ pub fn end(built: Built, snap: Option<&MenuSnap>, win: (u32, u32)) -> Vec<Prim> 
 		let ui = lock().as_mut().map(|st| keys::frame(st, &k.rows));
 		prims = pause_keys::draw(k, &ui.unwrap_or_default(), kbm::capture_state(), now(), prims);
 	}
+	let shown = upgrade::draw(&built, &layout, &mut prims);
 	if let Some(st) = lock().as_mut() {
+		st.upgrade = shown;
 		st.goodies |= built.goodies;
 		(st.layout, st.snap, st.win) = (Some(layout), snap.cloned(), win);
 		st.built = Some(built);
@@ -598,6 +613,7 @@ mod ach;
 mod child_tabs;
 mod grid;
 mod keys;
+mod upgrade;
 pub use grid::place_preview;
 pub use keys::table_up;
 

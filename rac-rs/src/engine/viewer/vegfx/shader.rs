@@ -200,7 +200,7 @@ fn veg_fog(i: VegOut) -> f32 {
 }
 
 @fragment fn fs_veg_blade(i: VegOut) -> @location(0) vec4<f32> {
-	let k = sun_baked(vec3<f32>(i.gl), i.w).x / max(i.gl, 1e-3);
+	let k = sun_baked_flat(vec3<f32>(i.gl), i.w).x / max(i.gl, 1e-3);
 	let fog = veg_fog(i);
 	if (veg.burn.head.x > 0.0) {
 		return vec4<f32>(mix(u.fog_colour.rgb, flit_add(veg_char(i.c, i.bn) * k, veg_char(i.c, i.bn), i.w, vec3<f32>(0.0)), fog) + veg_glow(i.bn) * (1.0 - fog), 1.0);
@@ -264,7 +264,7 @@ fn veg_fog(i: VegOut) -> f32 {
 	let t = textureSample(tex, samp, i.uv);
 	let a = clamp((t.a - 0.3) / 0.35, 0.0, 1.0);
 	if (a <= 0.01) { discard; }
-	let shade = sun_baked(min(i.c, vec3<f32>(255.0 / 128.0)), i.w);
+	let shade = sun_baked_flat(min(i.c, vec3<f32>(255.0 / 128.0)), i.w);
 	let fog = veg_fog(i);
 	if (veg.burn.head.x > 0.0) {
 		return vec4<f32>(mix(u.fog_colour.rgb, flit_add(veg_char(t.rgb, i.bn) * shade, veg_char(t.rgb, i.bn), i.w, vec3<f32>(0.0)), fog) + veg_glow(i.bn) * (1.0 - fog), a);

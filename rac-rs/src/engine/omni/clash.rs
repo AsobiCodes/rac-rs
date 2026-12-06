@@ -132,12 +132,13 @@ pub fn decide(mods: &[ModUse]) -> Vec<Replaced> {
 			if out.iter().any(|r| r.feature == i) {
 				continue;
 			}
-			for m in mods {
-				let why = direct(f, m).or_else(|| needs_replaced(f, &out).map(|n| format!("it needs {n}, which was replaced")));
-				if let Some(why) = why {
-					out.push(Replaced { feature: i, by: m.id.clone(), why });
-					break;
-				}
+			// [b85 R] A direct reason wins, from any mod. Only then a needed feature that is gone takes this one with it, and it is the mod
+			// that replaced THAT feature which is named (build 84 log: "ammo-max replaces rac-rs strafe aim" while lock-strafe had taken the camera).
+			if let Some((m, why)) = mods.iter().find_map(|m| direct(f, m).map(|w| (m, w))) {
+				out.push(Replaced { feature: i, by: m.id.clone(), why });
+			} else if let Some(n) = needs_replaced(f, &out) {
+				let by = super::game::get().features.iter().position(|g| g.id == n).and_then(|j| out.iter().find(|r| r.feature == j)).map_or_else(String::new, |r| r.by.clone());
+				out.push(Replaced { feature: i, by, why: format!("it needs {n}, which was replaced") });
 			}
 		}
 		if out.len() == before {

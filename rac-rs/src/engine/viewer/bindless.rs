@@ -15,17 +15,6 @@ pub(super) fn features() -> wgpu::Features {
 	wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
 }
 
-/// With INDIRECT_FIRST_INSTANCE as well, the draws of a list go as multi-draw-indirect runs (one call per run of the same
-/// pipeline, same order).
-pub(super) fn multi_wanted(adapter: &wgpu::Adapter) -> bool {
-	adapter.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-}
-
-/// Whether to use the path on an adapter with these features and limits (RAC_BINDLESS=0 turns it off).
-pub(super) fn wanted(adapter: &wgpu::Adapter) -> bool {
-	!std::env::var("RAC_BINDLESS").is_ok_and(|v| v == "0") && adapter.features().contains(features()) && adapter.limits().max_binding_array_elements_per_shader_stage >= TEX_CAP
-}
-
 /// The level shader with the texture binding replaced by the array: `tex` becomes `texs[i.ti]`, `VOut` gains the flat slot
 /// `ti`, and `vs` sets it from the instance index.
 pub(super) fn shader_source(src: &str) -> String {
@@ -47,6 +36,8 @@ pub(super) fn shader_source(src: &str) -> String {
 	s = s.replace("fn shrub_inst(inst: u32) -> u32 {\n\treturn inst;\n}", "fn shrub_inst(inst: u32) -> u32 {\n\treturn inst >> 16u;\n}");
 	s = s.replace("\tlet m = shrub_inst(inst);\n", "\to.ti = inst;\n\tlet m = shrub_inst(inst);\n");
 	s = s.replace("textureSample(tex, samp,", "textureSample(texs[i.ti & 0x0fffu], samp,").replace("textureSampleLevel(tex, samp,", "textureSampleLevel(texs[i.ti & 0x0fffu], samp,").replace("textureSampleGrad(tex, samp,", "textureSampleGrad(texs[i.ti & 0x0fffu], samp,");
+	// [PC] Surface detail (detailfx.wgsl `dfx_dims`): the draw's texture size.
+	s = s.replace("textureDimensions(tex)", "textureDimensions(texs[i.ti & 0x0fffu])");
 	// Material, subdued-response and kind flags (metalfx.rs `DRAW_FLAGS`) use spare slot bits 12..15 in array draws.
 	s = s.replace("o.metal = (inst >> 16u) & 15u;", "o.metal = (inst >> 12u) & 15u;");
 	// `vs` (ties): the slot, next to the tie K word `tie_kmx` reads above it.

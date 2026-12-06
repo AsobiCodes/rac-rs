@@ -66,6 +66,16 @@ pub fn hud_sprites(level: &Level, naming: bool) -> R<Hud> {
 	build(h, &banks, naming)
 }
 
+/// R&C2: the five HUD banks are WAD-compressed (magic "WAD"), unlike R&C1's; the header layout is the same [C, lane icons 2026-11-11].
+pub fn hud_sprites_wad(level: &Level, naming: bool) -> R<Hud> {
+	let h = level.sections[HEADER_SECTION].as_deref().ok_or("no hud_header")?;
+	let dec: Vec<Option<Vec<u8>>> = (0..BANKS)
+		.map(|b| level.sections[FIRST_BANK_SECTION + b].as_deref().map(|r| if crate::wad::is_wad(r) { crate::wad::decompress(r).map_err(|e| format!("WAD: {e}")) } else { Ok(r.to_vec()) }).transpose())
+		.collect::<R<_>>()?;
+	let banks: Vec<Option<&[u8]>> = dec.iter().map(|b| b.as_deref()).collect();
+	build(h, &banks, naming)
+}
+
 pub fn build(h: &[u8], banks: &[Option<&[u8]>], naming: bool) -> R<Hud> {
 	let nicons = u16_at(h, 0)? as usize;
 	let nframes = u16_at(h, 2)? as usize;

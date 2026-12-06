@@ -44,7 +44,7 @@ fn ship_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: usi
 		return ship_host::up().then(Vec::new);
 	};
 	let (m, level, planets) = (lm.menu, lm.level, lm.extra.ship.clone().unwrap_or_default());
-	let gate = ship::Gate { modern: true, ui_open: ui::is_open(), refused: ui_gpu::refused(), page: Some(m.id) };
+	let gate = ship::Gate { modern: true, ui_open: ui::is_open() || crate::omni_pc::screen_held(), /* [b83 PA] a mod screen holds the cursor */ refused: ui_gpu::refused(), page: Some(m.id) };
 	let stage = ship::stage_of(m.id).filter(|_| ship::wanted(&gate));
 	let strings = Strings(text);
 	let style = crate::modern_menu::btn_text::Style { device: ship_host::device(), glyphs: crate::modern_menu::look::glyph_set(), menu: true };

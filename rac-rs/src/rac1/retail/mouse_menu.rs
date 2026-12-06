@@ -52,6 +52,8 @@ const PEND_FIELDS: u8 = 25;
 const LIST_DRAW_SIG: [u32; 6] = [0x8e22_0044, 0x1000_0003, 0x0043_1021, 0x8e22_0044, 0x2442_0004, 0xae22_0044];
 const LIST_DRAW_SIG_AT: u32 = 0x418;
 
+/// The page id of the front end's Video Options page (PAL title).
+const VIDEO_PAGE_ID: u32 = 0x31;
 /// Page-menu mode word 0x15f5a4.
 pub const MODE: u32 = 3;
 /// The word that points at the current page, per level (index = the level number at 0x15ed84); the page's kind word
@@ -266,6 +268,13 @@ fn classify(rd: &dyn Fn(u32) -> u32, rd16: &dyn Fn(u32) -> u32, id: u32, slot: u
 	// The title's Graphics page (pcext.rs `title_options`): the front end's value item, 5-word rows, row cursor at +0x38.
 	if it == super::pcext::TGVAL || it == super::pcmods::TVAL {
 		let n = (0..16).take_while(|k| rd(rd(it + 0x34) + 20 * k) != 0).count() as u32;
+		return Kind::Value { n: n.max(1), cursor: rd(it + 0x38) };
+	}
+	// The PAL title's Video page (id 0x31, retail's own page): its one item is a toggle list of 5-word rows (`FRONT_VIDEO_ROW`
+	// "Video mode (50Hz or 60Hz)"), not the 12-byte label records the generic walk below reads. Without this the row had no target
+	// (GitHub #103: Enter and the mouse did nothing there; only the pad's raw Cross reached the game).
+	if id == VIDEO_PAGE_ID && ram(rd(it + 0x34)) && rd(rd(it + 0x34)) == super::pcext::FRONT_VIDEO_ROW {
+		let n = (0..4).take_while(|k| rd(rd(it + 0x34) + 20 * k) != 0).count() as u32;
 		return Kind::Value { n: n.max(1), cursor: rd(it + 0x38) };
 	}
 	if matches!(id, 0x13 | 0x1b | 0x1d | 0x20) && slot == 3 {

@@ -149,6 +149,8 @@ pub struct PartFx {
 	ubuf: wgpu::Buffer,
 	/// Alpha-blended, additive.
 	pub soft: [wgpu::RenderPipeline; 2],
+	/// [PC] R&C2's no-depth effect prims (gpu/layer_fx.rs `no_depth`): as `soft` but drawn over the world (no depth test, no fade).
+	pub over: [wgpu::RenderPipeline; 2],
 	/// Water Enhanced with Particles Classic: cover only (glow alpha; colour masked off), alpha-blended and additive.
 	pub cover: [wgpu::RenderPipeline; 2],
 	/// The pool lines (KER-92), unchanged but in this pass.
@@ -175,7 +177,7 @@ impl PartFx {
 		});
 		let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("soft particles"), bind_group_layouts: &[Some(ulayout), Some(tex_layout), Some(&layout)], immediate_size: 0 });
 		let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-		let make = |fs: &str, blend: wgpu::BlendState, glow: wgpu::ColorWrites, topology: wgpu::PrimitiveTopology, colour: wgpu::ColorWrites| {
+		let make_z = |fs: &str, blend: wgpu::BlendState, glow: wgpu::ColorWrites, topology: wgpu::PrimitiveTopology, colour: wgpu::ColorWrites, cmp: wgpu::CompareFunction| {
 			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 				label: Some(fs),
 				layout: Some(&pl),
@@ -197,18 +199,20 @@ impl PartFx {
 				}),
 				primitive: wgpu::PrimitiveState { topology, ..Default::default() },
 				// As `part_pipelines` / `line_pipeline`: depth-tested, no writes.
-				depth_stencil: Some(wgpu::DepthStencilState { format: depth_format, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
+				depth_stencil: Some(wgpu::DepthStencilState { format: depth_format, depth_write_enabled: Some(false), depth_compare: Some(cmp), stencil: Default::default(), bias: Default::default() }),
 				multisample: wgpu::MultisampleState { count: msaa(), ..Default::default() },
 				multiview_mask: None,
 				cache: None,
 			})
 		};
+		let make = |fs: &str, blend: wgpu::BlendState, glow: wgpu::ColorWrites, topology: wgpu::PrimitiveTopology, colour: wgpu::ColorWrites| make_z(fs, blend, glow, topology, colour, wgpu::CompareFunction::Less);
 		// GS draw flags 0x44 (additive), as gpu.rs `additive`.
 		let additive = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::OVER };
 		let tri = wgpu::PrimitiveTopology::TriangleList;
 		let (all, none) = (wgpu::ColorWrites::ALL, wgpu::ColorWrites::empty());
 		PartFx {
 			soft: [make("fs_part_soft", wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALPHA, tri, all), make("fs_part_soft_add", additive, wgpu::ColorWrites::ALL, tri, all)],
+			over: [make_z("fs_part_over", wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALPHA, tri, all, wgpu::CompareFunction::Always), make_z("fs_part_over_add", additive, wgpu::ColorWrites::ALL, tri, all, wgpu::CompareFunction::Always)],
 			cover: [make("fs_part_cover", wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALPHA, tri, none), make("fs_part_cover_add", wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALPHA, tri, none)],
 			line: make("fs_line", wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::empty(), wgpu::PrimitiveTopology::LineList, all),
 			ubuf: device.create_buffer(&wgpu::BufferDescriptor { label: Some("soft particles"), size: std::mem::size_of::<SoftU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),

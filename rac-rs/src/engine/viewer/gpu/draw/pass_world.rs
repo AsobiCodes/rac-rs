@@ -54,7 +54,7 @@ impl Gpu {
 		let multi = &db.multi;
 		// Moby draws: the material's TEX1 word (`moby_word`), so a moby texel takes the level the PS2 picks, only for the Classic
 		// picture; Lighting Enhanced keeps the sharper plain sample (user, 2026-10-16).
-		let moby_inst = move |d: &Draw| { let word = scene.slot_words.get(d.texture).copied().unwrap_or(0); d.inst | if post_on { word & crate::viewer::metalfx::DRAW_FLAGS } else { word } };
+		let moby_inst = move |d: &Draw| { let word = scene.slot_words.get(d.texture).copied().unwrap_or(0); d.inst | if post_on { (word & crate::viewer::metalfx::DRAW_FLAGS) | if word & crate::viewer::gpu::scene_ctx::GS_LEVELS != 0 { word & !(crate::viewer::metalfx::DRAW_FLAGS | crate::viewer::gpu::scene_ctx::GS_LEVELS) } else { 0 } } else { word & !crate::viewer::gpu::scene_ctx::GS_LEVELS } };
 			let warp_batch = scene.warp_batch.as_ref().filter(|_| warp);
 			let marker = (scene.marker_shown && !warp).then_some(&scene.marker);
 			let props = (scene.props_shown && !warp).then_some(&scene.props);
@@ -135,6 +135,7 @@ impl Gpu {
 					}
 				}
 			}
+			self.pass_layer_replace(pass, warp); // [PC] R&C2's replace-blend world layers (the level-14 lava; layer_fx.rs): after the world, before the blended mobys and the shadow volumes
 			let m = Mobies { scene, skinned, inst: &moby_inst, marker, props, clipped, debris, warp: warp_batch, metal };
 			self.pass_pools(&mut pass, warp, metal.map(|(b, tex)| (b, metal_first, tex)), water_on, wrec);
 			self.pass_shrubs(&mut pass, scene, warp, array, multi);

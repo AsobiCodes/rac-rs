@@ -160,9 +160,31 @@ fn mouse_hit_test_rows_tabs_chevrons_switch_slider_chips() {
 	let (l, _) = ui.frame();
 	assert_eq!(kit::hit(&l, false, 5.0, 5.0), Hit::None);
 	assert_eq!(kit::hit(&l, false, l.viewport.cx(), l.viewport.bottom() - 1.0), Hit::List);
+	// [PC] fx1: a click on the Back hint = Back (the root: the page closes); the other plain hints stay inert
+	let back = l.hints.iter().find(|h| h.kind == crate::ui::kit::HintKind::Back).expect("Back hint").rect;
+	assert_eq!(kit::hit(&l, false, back.cx(), back.cy()), Hit::Hint(crate::ui::kit::HintKind::Back));
+	if let Some(ch) = l.hints.iter().find(|h| h.kind == crate::ui::kit::HintKind::Change) {
+		assert_eq!(kit::hit(&l, false, ch.rect.cx(), ch.rect.cy()), Hit::None);
+	}
+	let mut ui2 = new_ui();
+	assert_eq!(click_rect(&mut ui2, back), Outcome::Close);
 	// right button = Back
 	let o = ui.mouse(MouseEvent::Down { button: MouseButton::Right, x: 1.0, y: 1.0 }, 0);
 	assert_eq!(o, Outcome::Close);
+}
+
+#[test]
+fn a_click_hits_the_hint_bar_as_shown() {
+	// [PC] fx1: pad glyphs on screen (a pad press came last), a click without a move on that bar's Back hint closes the page.
+	let mut ui = new_ui();
+	ui.model.device = super::input::Device::Pad;
+	let (l, _) = ui.frame();
+	let back = l.hints.iter().find(|h| h.kind == kit::HintKind::Back).expect("Back hint").rect;
+	ui.model.device = super::input::Device::Keyboard;
+	let (keys, _) = ui.frame();
+	assert_ne!(kit::hit(&keys, false, back.cx(), back.cy()), Hit::Hint(kit::HintKind::Back), "the key-cap bar differs there");
+	ui.model.device = super::input::Device::Pad;
+	assert_eq!(click_rect(&mut ui, back), Outcome::Close);
 }
 
 #[test]

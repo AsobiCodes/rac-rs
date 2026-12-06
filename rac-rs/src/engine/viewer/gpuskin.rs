@@ -45,6 +45,12 @@ impl PropInst {
 /// A pose entry: model-space position and normal.
 pub(super) type PoseEntry = [f32; 6];
 
+/// Is vertex `j` in the slot's tint range [`k[1]`, end)? The end (exclusive) is `k[0] >> 16`; 0 = to the mesh end (the shader's `tend`).
+fn tinted(s: &PropInst, j: usize) -> bool {
+	let end = (s.k[0] >> 16) as usize;
+	j >= s.k[1] as usize && (end == 0 || j < end)
+}
+
 /// The vertex `j` of a slot from its model vertex `m0`, exactly as the CPU path writes it (same operations in the same
 /// order as `SlotJob::fill` (test oracle, since removed CPU path), the deferred-list overflow and the scene-actor write).
 pub(super) fn emulate(s: &PropInst, pose: &[PoseEntry], m0: &Vertex, j: usize) -> Vertex {
@@ -71,7 +77,7 @@ pub(super) fn emulate(s: &PropInst, pose: &[PoseEntry], m0: &Vertex, j: usize) -
 					v.colour[i] *= s.ptint[i];
 				}
 			}
-			if j >= s.k[1] as usize {
+			if tinted(s, j) {
 				v.colour = s.tint;
 			}
 			v
@@ -83,7 +89,7 @@ pub(super) fn emulate(s: &PropInst, pose: &[PoseEntry], m0: &Vertex, j: usize) -
 				v.normal = [q[3], q[4], q[5]];
 				v.colour[3] = s.a[1];
 				v.light = s.light;
-				if j >= s.k[1] as usize {
+				if tinted(s, j) {
 					v.colour = s.tint;
 				}
 			}
@@ -351,7 +357,7 @@ mod tests {
 		let m = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, 30.0, 1.0];
 		let ps = [[0.5, 0.25, 2.0], [3.0, -1.0, 0.125]];
 		let ns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-		let job = SlotJob { ps: &ps, ns: &ns, m, scale: 1.5, light: [0.25, 0.5, 0.75, 17.25], alpha_code: 3.0625, prop_tint: Some([0.5, 0.25, 2.0]), tint: Some(([0.1, 0.2, 0.3], 2)), alpha: 0x60, dv: 0.125, du: 0.0625 };
+		let job = SlotJob { ps: &ps, ns: &ns, m, scale: 1.5, light: [0.25, 0.5, 0.75, 17.25], alpha_code: 3.0625, prop_tint: Some([0.5, 0.25, 2.0]), tint: Some(([0.1, 0.2, 0.3], 2)), tint_end: usize::MAX, alpha: 0x60, dv: 0.125, du: 0.0625 };
 		let models = [model(); 3];
 		let mut cpu = [model(); 3];
 		job.fill(&mut cpu, &models, 0);
@@ -360,6 +366,14 @@ mod tests {
 		for j in 0..3 {
 			assert_eq!(bytemuck::bytes_of(&emulate(&inst, &pose, &models[j], j)), bytemuck::bytes_of(&cpu[j]), "vertex {j}");
 		}
+		// A tint range [1, 2) (R&C2, `PROP_TINT_ENDS`): the record carries the end in k[0] >> 16, the CPU path in `tint_end`.
+		let job = SlotJob { tint: Some(([0.1, 0.2, 0.3], 1)), tint_end: 2, ..job };
+		job.fill(&mut cpu, &models, 0);
+		let inst = PropInst { k: [KIND_PROP | 2 << 16, 1, 0, 2], ..inst };
+		for j in 0..3 {
+			assert_eq!(bytemuck::bytes_of(&emulate(&inst, &pose, &models[j], j)), bytemuck::bytes_of(&cpu[j]), "ranged vertex {j}");
+		}
+		assert_ne!(cpu[1].colour, cpu[2].colour, "vertex 1 is tinted, vertex 2 is not");
 	}
 
 	#[test]

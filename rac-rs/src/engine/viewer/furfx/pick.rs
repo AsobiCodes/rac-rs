@@ -83,11 +83,11 @@ pub(crate) fn pending(marker: &Batch, faces: &[(u32, [u32; 3])], ghost_from: usi
 	spec()?;
 	let draws = marker.draws.iter().map(|d| texture_of(d, slots, textures).map(|(key, t)| (key & mobies::KEY_MASK, crate::level::Texture { w: t.w, h: t.h, rgba: t.rgba.clone() }))).collect();
 	let mut cut = ghost_cut(faces, ghost_from);
-	if cut.len() != marker.draws.len() {
+	if !faces.is_empty() && cut.len() != marker.draws.len() {
 		eprintln!("fur: {} face groups for {} marker draws; no fur (cannot tell the afterimage copies apart)", cut.len(), marker.draws.len());
 		cut = vec![0; marker.draws.len()];
 	}
-	Some(FurScene { draws, cut, gpu: OnceLock::new() })
+	Some(FurScene { draws, cut, gpu: OnceLock::new(), prop: None })
 }
 
 /// The fur of a scene's marker, built on the first frame fur is drawn: None when none of the marker's textures is fur.

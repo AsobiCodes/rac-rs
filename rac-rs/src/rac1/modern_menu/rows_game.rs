@@ -8,7 +8,7 @@ use rac_engine::ui::{Cost, UiRow, T5};
 
 const THROWS: &[T5] = &[CLASSIC, ["Moving", "En mouvement", "In Bewegung", "En movimiento", "In movimento"]];
 
-pub static GAMEPLAY: [UiRow; 4] = [
+pub static GAMEPLAY: [UiRow; 5] = [
 	row(
 		"wrenchthrow",
 		CH,
@@ -82,6 +82,23 @@ pub static GAMEPLAY: [UiRow; 4] = [
 		],
 		NO,
 		1, // On by default (`retail/fast_travel.rs`: options file key `fasttravel`; a replay or test run without the key keeps retail's flight)
+		Cost::None,
+		None,
+	),
+	// [b88 D3a] Craters ([b103] R56: was "Sand craters"; dirt digs too): the crater collision of Snow & sand (engine ground_tune.rs, key `cratercoll`); greyed while Snow & sand or craters are Off.
+	row(
+		"cratercoll",
+		TOG,
+		["Craters", "Crat\u{e8}res", "Krater", "Cr\u{e1}teres", "Crateri"],
+		[
+			"A crater an explosion digs in sand or dirt is real ground: you and the enemies step down into it. Off keeps craters a picture only. Needs Snow & sand on.",
+			"Un crat\u{e8}re creus\u{e9} par une explosion dans le sable ou la terre est un vrai sol : vous et les ennemis y descendez. Avec Non, les crat\u{e8}res ne sont qu'une image. Demande Neige et sable activ\u{e9}.",
+			"Ein Krater, den eine Explosion in Sand oder Erde gr\u{e4}bt, ist echter Boden: Du und die Gegner steigt hinein. Aus l\u{e4}sst Krater nur ein Bild sein. Braucht Schnee und Sand an.",
+			"Un cr\u{e1}ter que abre una explosi\u{f3}n en la arena o la tierra es suelo real: t\u{fa} y los enemigos bajan a \u{e9}l. No deja los cr\u{e1}teres solo como imagen. Necesita Nieve y arena activado.",
+			"Un cratere scavato da un'esplosione nella sabbia o nella terra \u{e8} terreno vero: tu e i nemici ci scendete. No lascia i crateri solo come immagine. Richiede Neve e sabbia attivo.",
+		],
+		NO,
+		1,
 		Cost::None,
 		None,
 	),

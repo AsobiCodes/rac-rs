@@ -56,6 +56,17 @@ fn a_camera_only_mod_takes_the_strafe_aim_with_it_because_that_needs_the_camera(
 	assert_eq!(r[1].why, "it needs rac-rs.modern-camera, which was replaced");
 }
 
+/// [b85 R] A mod that takes nothing of ours is never named for a feature that fell with another one: lock-strafe took the camera, so the strafe aim
+/// (which needs it) goes, and the log / status.json name lock-strafe, not the mod that happens to come first in the list.
+#[test]
+fn a_needs_chain_names_the_mod_that_took_the_needed_feature() {
+	crate::omni_bind::for_tests();
+	let r = decide(&[m("ammo-max", &["rac1.weapon.take_ammo"]), m("lock-strafe", &LOCK_STRAFE)]);
+	assert_eq!(names(&r), ["rac-rs.modern-camera", "rac-rs.strafe-aim"]);
+	assert!(r.iter().all(|x| x.by == "lock-strafe"), "{r:?}");
+	assert!(decide(&[m("ammo-max", &["rac1.weapon.take_ammo"])]).is_empty());
+}
+
 #[test]
 fn a_mod_that_decides_the_move_yaw_replaces_the_camera_by_the_shared_word() {
 	crate::omni_bind::for_tests();

@@ -26,7 +26,14 @@ pub struct Pace {
 	checked: Option<Instant>,
 	env: Option<u32>,
 	/// What the period was made for: the FPS limit row's value, a Fifo swapchain, lockstep mode.
-	made_for: (u32, bool, bool),
+	made_for: (u32, bool, bool, u32),
+}
+
+/// The real frames a second for a cap on the DISPLAYED rate with frame generation making `factor` shown frames per real one (GitHub #102:
+/// the cap counted real frames, so 2x generation showed twice the cap). Rounded down so the shown rate never passes the cap; 0 stays
+/// "no cap".
+fn real_cap(n: u32, factor: u32) -> u32 {
+	if n == 0 { 0 } else { (n / factor.max(1)).max(1) }
 }
 
 /// The frame cap in Hz before the present mode and lockstep are looked at: the env switch, else the FPS limit row (`setting`: 0
@@ -65,21 +72,29 @@ fn period_for(n: u32, mhz: u32, fifo: bool, lockstep: bool) -> Option<Duration> 
 
 impl Pace {
 	pub fn new() -> Pace {
-		Pace { next: None, period: None, checked: None, made_for: (0, false, false), env: std::env::var("RAC_FPS_CAP").ok().and_then(|v| v.trim().parse().ok()) }
+		Pace { next: None, period: None, checked: None, made_for: (0, false, false, 1), env: std::env::var("RAC_FPS_CAP").ok().and_then(|v| v.trim().parse().ok()) }
 	}
 
 	/// End of a redraw: sleeps until this frame's slot is over. `fifo`: the swapchain is vsynced; `lockstep`: `Retail::lockstep`.
 	pub fn wait(&mut self, window: &winit::window::Window, fifo: bool, lockstep: bool) {
+		// [b104 FF] RV1b-B1: minimised (no area) nothing is shown and nothing is presented (no vsync wait): a short nap instead of a
+		// core spinning through redraws. Under one field (20 ms), so the field clock (handler/frame_start.rs `accum`) keeps its pace.
+		let size = window.inner_size();
+		if size.width == 0 || size.height == 0 {
+			self.next = None;
+			std::thread::sleep(Duration::from_millis(10));
+			return;
+		}
 		let now = Instant::now();
 		// The FPS limit row (Pause -> Options -> Graphics -> Display) is looked at every frame, so a change applies at once.
-		let made_for = ((crate::pack::get().fps_setting)(), fifo, lockstep);
+		let made_for = ((crate::pack::get().fps_setting)(), fifo, lockstep, super::fgen::follow::factor_now()); // [PC] #102: frame generation shows `factor` frames per real one
 		if self.checked.is_none_or(|t| now - t > Duration::from_secs(2)) || self.made_for != made_for {
 			self.made_for = made_for;
 			self.checked = Some(now);
 			let mhz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60000);
 			let hz = (mhz + 500) / 1000;
 			(crate::pack::get().note_refresh)(hz);
-			self.period = period_for(limit_hz(self.env, made_for.0, hz), mhz, fifo, lockstep);
+			self.period = period_for(real_cap(limit_hz(self.env, made_for.0, hz), made_for.3), mhz, fifo, lockstep);
 		}
 		let Some(period) = self.period else {
 			self.next = None;
@@ -104,6 +119,18 @@ mod tests {
 
 	fn ms(d: Option<Duration>) -> Option<f64> {
 		d.map(|d| (d.as_secs_f64() * 1e6).round() / 1e3)
+	}
+
+	/// GitHub #102: with frame generation the cap is on the shown rate, the game renders cap / factor.
+	#[test]
+	fn the_cap_counts_shown_frames() {
+		assert_eq!(real_cap(171, 1), 171);
+		assert_eq!(real_cap(171, 2), 85, "2x: 170 shown, never above 171");
+		assert_eq!(real_cap(144, 3), 48);
+		assert_eq!(real_cap(144, 4), 36);
+		assert_eq!(real_cap(0, 4), 0, "no cap stays no cap");
+		assert_eq!(real_cap(3, 4), 1);
+		assert_eq!(ms(period_for(real_cap(171, 2), 171000, false, false)), Some(11.765));
 	}
 
 	#[test]

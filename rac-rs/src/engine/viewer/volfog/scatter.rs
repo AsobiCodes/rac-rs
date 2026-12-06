@@ -26,7 +26,7 @@ struct F {
 	proj: vec4<f32>,               // tan_x, tan_y, near, far
 	lin: vec4<f32>,                // linear depth target w, h, fog divisor, caps a sky ray below the horizon may reach (RAC_TUNE fog_deep)
 	phase: vec4<f32>,              // travel direction of the light the phase glow follows: the sun the sky paints (xyz), shafts keep `sun`
-	floor_c: vec4<f32>,            // the fog floor's colour (floor.rs `LevelFloor::colour`)
+	floor_c: vec4<f32>,            // the fog floor's colour (floor.rs `LevelFloor::colour`); w = 1 + the retail fog's near distance with `Looks::retail_fog_shape`, else 0
 };
 @group(0) @binding(0) var<uniform> f: F;
 @group(0) @binding(1) var lin: texture_2d<f32>;
@@ -103,6 +103,8 @@ fn end_depth(c: vec2<i32>) -> f32 {
 	let ws = surface_t(c);
 	if (ws < z) { return min(ws, f.march.y); }
 	if (z >= f.proj.w * 0.98) {
+		// The retail fog's shape (`Looks::retail_fog_shape`, floor_c.w >= 1): a sky ray gets no fog at all, as retail's sky.
+		if (f.floor_c.w > 0.5) { return 0.0; }
 		let d = view_dir(vec2<f32>(c));
 		let dz = d.z / length(d);
 		let down = smoothstep(0.05, -0.08, dz);
@@ -134,7 +136,9 @@ fn medium_light(vis: f32, v: vec3<f32>) -> vec3<f32> {
 	let d = view_dir(v.pos.xy);
 	let len = length(d);
 	let vdir = d / len;
-	let t0 = 0.4;
+	// With the retail fog's shape (floor_c.w = 1 + near) the air starts at the retail fog's near distance: retail fogs nothing nearer.
+	var t0 = 0.4;
+	if (f.floor_c.w > 0.5) { t0 = max(0.4, f.floor_c.w - 1.0); }
 	var t_acc = 1.0;
 	var s_acc = vec3<f32>(0.0);
 	if (t_end <= t0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }

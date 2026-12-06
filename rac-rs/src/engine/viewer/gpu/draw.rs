@@ -12,6 +12,7 @@ mod level_pass;
 mod pass_world;
 mod pass_tail;
 mod pass_water;
+mod water_memo;
 mod pass_particles;
 mod pass_hud;
 mod pass_omni;
@@ -131,6 +132,10 @@ pub(super) fn min_alpha_slots(slots: &HashMap<u32, usize>, n: usize, textures: &
 /// only the strips with one of the listed fx textures, if any are listed.
 #[allow(clippy::too_many_arguments)]
 fn draw_strips(device: &wgpu::Device, queue: &GatedQueue, pass: &mut wgpu::RenderPass<'_>, fx_tex: &HashMap<usize, wgpu::BindGroup>, strips: &[crate::prims::WorldStrip], pipeline: &wgpu::RenderPipeline, add_pipeline: &wgpu::RenderPipeline, mut rec: Option<(&mut Vec<super::waterfx::WaterDraw>, &[u32], &[usize])>) {
+	// [b104 RV1-F2] All strips of the frame in ONE vertex and ONE index buffer (one upload each); each strip is its own draw with its
+	// base vertex and index range, in the same order and with the same pipeline / blend constant / texture as before. A strip the water
+	// record takes (Water Enhanced) still gets buffers of its own: `WaterDraw` keeps whole buffers.
+	let (mut verts, mut idx, mut runs) = (Vec::<Vertex>::new(), Vec::<u32>::new(), Vec::new());
 	for (i, s) in strips.iter().enumerate() {
 		let Some(bind) = fx_tex.get(&crate::prims::plain_tex(s.tex)) else { continue };
 		if s.pos.len() < 3 {
@@ -138,22 +143,32 @@ fn draw_strips(device: &wgpu::Device, queue: &GatedQueue, pass: &mut wgpu::Rende
 		}
 		// An effects-layer strip with GS fog carries the fog byte F in its vertex alpha (retail/efx_draw.rs `fog_tex`).
 		let fogged = s.tex & crate::prims::FOG_ON != 0;
-		let verts: Vec<Vertex> = (0..s.pos.len()).map(|j| Vertex { pos: s.pos[j], uv: s.uv[j], normal: [0.0; 3], colour: if fogged { [s.colour[j][0], s.colour[j][1], s.colour[j][2], 1.0] } else { s.colour[j] }, light: crate::prims::fog_light(s.tex, 0, if fogged { s.colour[j][3] } else { -1.0 }) }).collect();
-		let idx: Vec<u32> = (0..s.pos.len() as u32 - 2).flat_map(|t| [t, t + 1, t + 2]).collect();
-		let vb = crate::viewer::framebuf::upload(device, queue, "fx strip vertices", bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
-		let ib = crate::viewer::framebuf::upload(device, queue, "fx strip indices", bytemuck::cast_slice(&idx), wgpu::BufferUsages::INDEX);
+		let (v0, i0) = (verts.len(), idx.len());
+		verts.extend((0..s.pos.len()).map(|j| Vertex { pos: s.pos[j], uv: s.uv[j], normal: [0.0; 3], colour: if fogged { [s.colour[j][0], s.colour[j][1], s.colour[j][2], 1.0] } else { s.colour[j] }, light: crate::prims::fog_light(s.tex, 0, if fogged { s.colour[j][3] } else { -1.0 }) }));
+		idx.extend((0..s.pos.len() as u32 - 2).flat_map(|t| [t, t + 1, t + 2]));
+		runs.push((i, bind, v0, i0, idx.len()));
+	}
+	if runs.is_empty() {
+		return;
+	}
+	let vb = crate::viewer::framebuf::upload(device, queue, "fx strip vertices", bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
+	let ib = crate::viewer::framebuf::upload(device, queue, "fx strip indices", bytemuck::cast_slice(&idx), wgpu::BufferUsages::INDEX);
+	pass.set_vertex_buffer(0, vb.slice(..));
+	pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+	for (i, bind, v0, i0, i1) in runs {
+		let s = &strips[i];
 		pass.set_pipeline(if s.add { add_pipeline } else { pipeline });
 		let k = s.fix as f64 / 128.0;
 		pass.set_blend_constant(wgpu::Color { r: k, g: k, b: k, a: 1.0 });
-		pass.set_vertex_buffer(0, vb.slice(..));
-		pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
 		pass.set_bind_group(1, bind, &[]);
-		pass.draw_indexed(0..idx.len() as u32, 0, 0..1);
+		pass.draw_indexed(i0 as u32..i1 as u32, v0 as i32, 0..1);
 		if let Some((r, flows, _)) = rec.as_mut().filter(|(_, _, only)| only.is_empty() || only.contains(&crate::prims::plain_tex(s.tex))) {
 			if water_log() {
 				eprintln!("water strip {i}: tex {} add {} fix {} verts {} z {:.2}", s.tex, s.add, s.fix, s.pos.len(), s.pos.iter().map(|p| p[2]).sum::<f32>() / s.pos.len() as f32);
 			}
-			let mut d = super::waterfx::WaterDraw::new(vb, ib, idx.len() as u32, s.pos.iter().copied()).kind("strip");
+			let own_vb = crate::viewer::framebuf::upload(device, queue, "fx strip vertices", bytemuck::cast_slice(&verts[v0..v0 + s.pos.len()]), wgpu::BufferUsages::VERTEX);
+			let own_ib = crate::viewer::framebuf::upload(device, queue, "fx strip indices", bytemuck::cast_slice(&idx[i0..i1]), wgpu::BufferUsages::INDEX);
+			let mut d = super::waterfx::WaterDraw::new(own_vb, own_ib, (i1 - i0) as u32, s.pos.iter().copied()).kind("strip");
 			d.flow = flows.get(i).copied().unwrap_or(0);
 			r.push(d);
 		}
@@ -169,6 +184,9 @@ pub(super) fn water_log() -> bool {
 /// [probe] RAC_DRAWSKIP=a,b,.. leaves those main-pass draw groups out (fx lane run 16): world ties tfrags marker props clipped
 /// debris warp sky metal pools shrub bb vol hlate plate abe ocean oceang quads strips.
 fn dskip(name: &str) -> bool {
+	if crate::viewer::no_world::hides(name) {
+		return true; // [R&C2] a field the game draws no world in (viewer/no_world.rs)
+	}
 	static S: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 	S.get_or_init(|| std::env::var("RAC_DRAWSKIP").map(|v| v.split(',').map(str::to_owned).collect()).unwrap_or_default()).iter().any(|s| s == name)
 }

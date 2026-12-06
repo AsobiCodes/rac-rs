@@ -15,7 +15,7 @@ use crate::retail::menu_model::text::Btn;
 use crate::retail::menu_model::view::Body;
 use rac_engine::ui::input::Device;
 use rac_engine::ui::keycaps::{self, Cap};
-use rac_engine::ui::kit::shell::SHELL_SCRIM;
+use rac_engine::ui::kit::shell::scrim as shell_scrim;
 use rac_engine::ui::kit::text::{run_width, upper, TextMeasure};
 use rac_engine::ui::prim::{Align, Border, FontRole, Prim, Rect, Rgba, Symbol, TextRun};
 use rac_engine::ui::theme::*;
@@ -34,6 +34,8 @@ const GADGET_CELL_H: f32 = 78.0;
 const GADGET_COLS: u32 = 3;
 const GROUP_GAP: f32 = 12.0;
 const LABEL_W: f32 = 108.0;
+/// [b100] Modern 2.0: the mod's Upgrade button beside Equip (`pause_upgrade.rs`).
+pub(super) const UPGRADE2: Rect = pause_grid2::UPGRADE;
 pub(super) const BUTTON: Rect = Rect::new(672.0, 592.0, 260.0, 44.0);
 /// Retail text ids: the Gadgets groups (Hand, Back, Head, Foot) and "No ammo".
 const T_GROUPS: [u32; 4] = [0x4ee8, 0x4ee9, 0x4eea, 0x4eeb];
@@ -91,7 +93,7 @@ pub fn holed_scrim(hole: Rect) -> Vec<Prim> {
 		Rect::new(-B, hole.y, hole.x + B, hole.h),
 		Rect::new(hole.right(), hole.y, B - hole.right(), hole.h),
 	];
-	strips.into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).map(|rect| Prim::RRect { rect, radius: 0.0, fill: SHELL_SCRIM, border: None }).collect()
+	strips.into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).map(|rect| Prim::RRect { rect, radius: 0.0, fill: shell_scrim(), border: None }).collect()
 }
 
 /// A rounded panel with a rectangular hole: the fill as four square strips around the hole inside a rounded clip, then the border alone.
@@ -108,6 +110,12 @@ pub fn holed_panel(rect: Rect, hole: Rect, radius: f32, fill: Rgba, border: Bord
 	out.push(Prim::RRect { rect, radius, fill: fill.tint(0.0), border: Some(border) });
 	out
 }
+
+#[path = "pause_grid2.rs"]
+mod pause_grid2;
+#[cfg(test)]
+#[path = "pause_grid2_tests.rs"]
+mod pause_grid2_tests;
 
 /// One grid of the page in the flat cell list: `first` = the flat index of its first cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +153,9 @@ pub struct GridBuilt {
 	pub button: Option<Rect>,
 	/// Quick Select: the ring's hit areas (`pause_quick.rs`); None on the other pages.
 	pub ring: Option<RingBuilt>,
+	/// [b83 PB] Weapons page with the Equip button: the selected cell's item id when that weapon is owned, and the page's language
+	/// (`pause_host/upgrade.rs` draws the mod's Upgrade button from it; nothing is drawn from it without a mod). None elsewhere.
+	pub upgrade: Option<(u32, usize)>,
 }
 
 /// The Quick Select ring's hit areas (design space): the eight slot discs (slot 0 at the top, clockwise), the two turn arrows and the
@@ -167,6 +178,10 @@ impl RingBuilt {
 impl GridBuilt {
 	/// The flat cell under design point (x, y).
 	pub fn cell_at(&self, x: f32, y: f32) -> Option<usize> {
+		// [b100] Modern 2.0 honeycomb plates (square cells, no ring): a hit is inside the drawn hexagon; cards stay rects.
+		if rac_engine::ui::skin::v2() && self.ring.is_none() && !self.cells.is_empty() && self.cells.iter().all(|r| (r.w - r.h).abs() < 0.01) {
+			return rac_engine::ui::kit::skin2::grid::hit(&self.cells, false, x, y);
+		}
 		self.cells.iter().position(|r| r.contains(x, y))
 	}
 
@@ -195,7 +210,7 @@ impl GridBuilt {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn text(out: &mut Vec<Prim>, (x, y): (f32, f32), role: FontRole, px: f32, colour: Rgba, align: Align, max_w: f32, s: &str) {
-	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track: 0.0, text: s.to_string() }));
+	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track: 0.0, text: if rac_engine::ui::skin::v2() { rac_engine::ui::inline::modern2(s) } else { s.to_string() } }));
 }
 
 pub(super) fn fill(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba) {
@@ -440,13 +455,17 @@ pub fn build_with(f: &Facts, m: &dyn TextMeasure, k: &Knobs) -> Option<GridBuilt
 		.collect();
 	let flat_sel = retail_sel(f, &groups);
 	let sel = shown(f.local, flat_sel, f.now).min(first.saturating_sub(1));
+	if rac_engine::ui::skin::v2() {
+		return Some(pause_grid2::build(f, m, k, page, tab, &grids, groups, flat_sel, sel));
+	}
 	let (placed, labels) = places(page, &grids);
 	let mut out = Vec::new();
 	fill_b(&mut out, GRID_PANEL, 16.0, PANEL, 1.0, HAIRLINE);
 	let inner = GRID_PANEL.inset(PAD);
 	text(&mut out, (inner.x, inner.y + 10.0), FontRole::Condensed, 15.0, TEXT_SECTION, Align::Left, 0.0, &upper(&(f.text)(TAB_IDS[tab])));
-	for (i, r) in labels.iter().enumerate() {
-		text(&mut out, (r.x, r.cy()), FontRole::Condensed, 16.0, TEXT_MUTED, Align::Left, r.w, &(f.text)(T_GROUPS[i]));
+	// Zipped (RV6-B2): a group past the 4 named ones gets no label instead of an index panic.
+	for (r, &id) in labels.iter().zip(T_GROUPS.iter()) {
+		text(&mut out, (r.x, r.cy()), FontRole::Condensed, 16.0, TEXT_MUTED, Align::Left, r.w, &(f.text)(id));
 	}
 	let mut cells = Vec::new();
 	let mut targets = Vec::new();
@@ -470,5 +489,6 @@ pub fn build_with(f: &Facts, m: &dyn TextMeasure, k: &Knobs) -> Option<GridBuilt
 		draw_button(&mut out, f, m, &label);
 		BUTTON
 	});
-	Some(GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel, button, ring: None })
+	let upgrade = chosen.filter(|c| c.owned && page == Page::Weapons && button.is_some()).map(|c| (c.id as u32, f.lang));
+	Some(GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel, button, ring: None, upgrade })
 }

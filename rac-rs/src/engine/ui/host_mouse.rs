@@ -31,8 +31,11 @@ impl Ui {
 			MouseEvent::Down { button: MouseButton::Left, x, y } => {
 				let (dx, dy) = self.scale.to_design(x, y);
 				self.cursor = Some((dx, dy));
+				// [PC] fx1: hit-tested on the hint bar as shown (pad glyphs after a pad press: a click without a move on its Back hit
+				// the key-cap bar's Reset there, R&C2 fx1 run xp), the key caps after it.
+				let out = self.click(dx, dy);
 				self.model.device = Device::Keyboard;
-				self.click(dx, dy)
+				out
 			}
 			MouseEvent::Down { button: MouseButton::Right, .. } => {
 				self.model.device = Device::Keyboard;
@@ -87,6 +90,9 @@ impl Ui {
 	fn click(&mut self, x: f32, y: f32) -> Outcome {
 		let (_, l, map) = self.laid_out();
 		let hit = kit::hit(&l, self.model.peek, x, y);
+		if hit == Hit::Hint(HintKind::Back) {
+			return self.act(Action::Back); // [PC] fx1: the Back hint = Esc / the right button
+		}
 		let row_of = |i: usize| map.row(i);
 		match hit {
 			Hit::Tab(t) => self.model.set_tab(t),

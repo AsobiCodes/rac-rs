@@ -51,8 +51,7 @@ pub fn screen_of(c: &Cpu, p: [f32; 3]) -> Option<([f32; 2], bool)> {
 	// The game's menu mode (R&C1 3 = pause menu / galactic map / post-game page; retail/present.rs `menu_presents`): the world is a frozen,
 	// blurred picture drawn with another view, so no 3D view. The mode word goes through the disc map.
 	let g = super::game::get();
-	let mode_at = (g.va)(g.mode_word) as usize;
-	let mode = c.mem.ram.get(mode_at..mode_at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+	let mode = super::game_ext::mode_of(&c.mem.ram, g); // [b56 Q5]
 	if mode == g.menu_mode {
 		return None;
 	}
@@ -81,7 +80,9 @@ unsafe extern "C" fn world_to_screen_cb(_user: *mut c_void, xyz: *const f32, out
 
 /// `world_to_screen` and the icon list entries (the icon table is draw_art.rs).
 pub fn fill(h: &mut Host) {
-	h.world_to_screen = Some(world_to_screen_cb);
+	if super::game_ext::bound("world_to_screen") {
+		h.world_to_screen = Some(world_to_screen_cb); // [b57 A] see game_ext::set_unbound
+	}
 	h.icon_count = Some(super::draw_art::icon_count_cb);
 	h.icon_name = Some(super::draw_art::icon_name_cb);
 }

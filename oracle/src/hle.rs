@@ -31,9 +31,11 @@ impl Cpu {
             // SetGsCrt(interlace, omode, ffmd), from sceGsResetGraph 0x121878: at boot and at every switch of the PAL disc's
             // 50/60 Hz option (PAL flag 0x15ed80 set from 0x16030c in FUN_001e9558 / the title loop FUN_001eb698). omode 2 =
             // NTSC, 3 = PAL: the field clock (vblank period, T1 counts, sound ticks, rac-rs pacing) follows the mode.
+            // R&C2 only (`ver::rc2`): its 'Video mode 60Hz' row asks for omode 0x50 = DTV 480p, 59.94 frames a second
+            // (FUN_002848c0, rac2/notes_menus.md item 5); R&C1 never takes this arm.
             0x02 => {
-                if a1 == 2 || a1 == 3 {
-                    let ntsc = a1 == 2;
+                if a1 == 2 || a1 == 3 || (a1 == 0x50 && crate::ver::rc2()) {
+                    let ntsc = a1 != 3;
                     if ntsc != crate::ver::ntsc() {
                         self.snd.video_mode(ntsc);
                         crate::ver::set_ntsc(ntsc);
@@ -63,13 +65,13 @@ impl Cpu {
             0x73 => {
                 self.vsync = Some((a0, a1));
                 self.vsync_armed = true;
-                if std::env::var("ORACLE_DBG").is_ok() { eprintln!("SetVSyncFlag {a0:08x} {a1:08x} ra {:08x} icount {}", self.g(31) as u32, self.icount); }
+                if env_on!("ORACLE_DBG") { eprintln!("SetVSyncFlag {a0:08x} {a1:08x} ra {:08x} icount {}", self.g(31) as u32, self.icount); }
                 0
             }
             // Deci2Call: no debugger attached. ReqSend fails, so the TTY
             // writer (0x1197xx) does not wait for a send-done callback.
             0x7c => {
-                if a0 == 3 && std::env::var("ORACLE_TTY").is_ok() {
+                if a0 == 3 && env_on!("ORACLE_TTY") {
                     let mut t = Vec::new();
                     for k in 0..0x100 {
                         let c = self.mem.rd8(0x154a8c + k);
@@ -134,7 +136,7 @@ impl Cpu {
             0x8000_0595 => 0x41060,
             _ => 0x1e_0000 | (sid & 0xfff) << 4,
         };
-        if std::env::var("ORACLE_RPC").is_ok() {
+        if env_on!("ORACLE_RPC") {
             eprintln!("bind client {client:x} sid {sid:x} -> server {server:x}");
         }
         if crate::ver::rc2() {
@@ -152,6 +154,20 @@ impl Cpu {
     /// ended, 25 echoes its first word, 50 returns 0, 9 has no callback.
     /// Read `n` 2048-byte sectors at `lba` of the disc image into EE memory at `buf`.
     pub(crate) fn iso_read(&mut self, lba: u32, n: u32, buf: u32) -> bool {
+        // [PC] (speed, RV7-F2) A target wholly in plain RAM (where `wr8` is a plain store) is read straight into it: the
+        // same bytes. Only when the whole read lies inside the image, so a read past its end still fails before any
+        // byte is written, as below.
+        let len = n as u64 * 2048;
+        let start = lba as u64 * 2048;
+        if (buf as u64) + len <= crate::mem::RAM as u64 {
+            if let Some(f) = self.iso.as_mut() {
+                if f.metadata().is_ok_and(|m| start + len <= m.len()) {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let b = buf as usize;
+                    return f.seek(SeekFrom::Start(start)).is_ok() && f.read_exact(&mut self.mem.ram[b..b + len as usize]).is_ok();
+                }
+            }
+        }
         let mut data = vec![0u8; n as usize * 2048];
         let ok = self.iso.as_mut().is_some_and(|f| {
             use std::io::{Read, Seek, SeekFrom};
@@ -220,7 +236,7 @@ impl Cpu {
                     return;
                 };
                 let (end, end_param) = (self.mem.rd32(client + 0x1c), self.mem.rd32(client + 0x20));
-                if std::env::var("ORACLE_RPC").is_ok() {
+                if env_on!("ORACLE_RPC") {
                     eprintln!("in flight at load: client {client:x} fno {fno:#x} send {send:x} recv {recv:x} end {end:x} ({end_param:x}) (mcserv)");
                 }
                 self.rpc_answer(client, fno, send, ssize, recv, rsize, end, end_param);
@@ -239,7 +255,7 @@ impl Cpu {
                 self.stop = Some(format!("RPC in flight at load: client {client:x} fno {fno:#x} send size {ssize:#x} end fn {:x}", self.mem.rd32(client + 0x1c)));
                 return;
             }
-            if std::env::var("ORACLE_RPC").is_ok() {
+            if env_on!("ORACLE_RPC") {
                 eprintln!("in flight at load: client {client:x} fno {fno:#x} recv {recv:x} rsize {rsize:#x}");
             }
             self.rpc_answer(client, fno, 0, 0, recv, rsize, 0, 0);
@@ -264,7 +280,7 @@ impl Cpu {
 
     #[allow(clippy::too_many_arguments)]
     fn rpc_reply(&mut self, client: u32, fno: u32, send: u32, ssize: u32, recv: u32, rsize: u32, end: u32, end_param: u32) {
-        if std::env::var("ORACLE_RPC").is_ok() {
+        if env_on!("ORACLE_RPC") {
             eprintln!("rpc client {client:x} fno {fno} send {send:x} ssize {ssize:x} recv {recv:x} rsize {rsize:x} w0 {:08x}", self.mem.rd32(send));
         }
         let server = self.mem.rd32(client + 0x24);
@@ -299,7 +315,7 @@ impl Cpu {
         if client == 0x132490 && fno == 1 {
             let (lba, n, buf) = (self.mem.rd32(send), self.mem.rd32(send + 4), self.mem.rd32(send + 8));
             let mode = self.mem.rd8(send + 0xe);
-            if std::env::var("ORACLE_RPC").is_ok() {
+            if env_on!("ORACLE_RPC") {
                 eprintln!("sceCdRead lba {lba:#x} sectors {n} buf {buf:#x} mode {mode} ra {:08x}", self.g(31) as u32);
             }
             if mode != 0 || !self.iso_read(lba, n, buf) {
@@ -358,8 +374,8 @@ impl Cpu {
         for k in 1..n - 1 {
             self.mem.wr32(recv + 4 * k, 0);
         }
-        let dbg = std::env::var("ORACLE_SND").is_ok();
-        let trace = std::env::var("ORACLE_SNDTRACE").is_ok();
+        let dbg = env_on!("ORACLE_SND");
+        let trace = env_on!("ORACLE_SNDTRACE");
         let vb = self.mem.rd32(VBCOUNT);
         if send != 0 {
             let count = self.mem.rd32(send).min(n - 2);
@@ -370,14 +386,14 @@ impl Cpu {
                 let len = self.mem.rd16(p + 2) as i16 as i32;
                 let d: [u32; 7] = std::array::from_fn(|j| self.mem.rd32(p + 4 + 4 * j as u32));
                 let (cf, ca) = (self.mem.rd32(cbt + 16 * k), self.mem.rd32(cbt + 16 * k + 8));
-                if std::env::var("ORACLE_SNDRAW").is_ok() && (cid == 17 || cid == 33) {
+                if env_on!("ORACLE_SNDRAW") && (cid == 17 || cid == 33) {
                     eprintln!("sndraw vb {vb} cid {cid} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} arg {ca:x}", d[0], d[1], d[2], d[3], d[4], d[5]);
                 }
                 let snd_res = {
                     let inner = self.snd.ensure(&self.iop, &self.mem.ram, self.cold.is_some(), vb);
                     // the driver runs on its own field clock (stage 10a); ORACLE_SNDCLOCK=1 reports where it and the game's
                     // VBCOUNT do not advance together (debug)
-                    if std::env::var("ORACLE_SNDCLOCK").is_ok() && inner.vb.wrapping_sub(vb) != inner.tick_off_vb {
+                    if env_on!("ORACLE_SNDCLOCK") && inner.vb.wrapping_sub(vb) != inner.tick_off_vb {
                         eprintln!("sndclock vb {vb} clock {} cid {cid}", inner.vb);
                         inner.tick_off_vb = inner.vb.wrapping_sub(vb);
                     }
@@ -397,7 +413,7 @@ impl Cpu {
                         } else {
                             self.stop = Some(format!("stream read lba {:#x} sectors {}: no disc image (ORACLE_ISO)", d[0], d[1]));
                         }
-                        if std::env::var("ORACLE_RPC").is_ok() {
+                        if env_on!("ORACLE_RPC") {
                             eprintln!("stream read lba {:#x} sectors {} buf {:#x}", d[0], d[1], d[2]);
                         }
                         u32::MAX
@@ -442,7 +458,7 @@ impl Cpu {
                 _ => inner.command(now, fno as i16, &d, &mut self.iso).unwrap_or(u32::MAX),
             }
         };
-        if std::env::var("ORACLE_SNDTRACE").is_ok() {
+        if env_on!("ORACLE_SNDTRACE") {
             eprintln!("sndtrace vb {vb} direct cid {fno} {:08x} {:08x} {:08x} -> {res:08x}", d[0], d[1], d[2]);
         }
         if recv != 0 && rsize >= 8 {

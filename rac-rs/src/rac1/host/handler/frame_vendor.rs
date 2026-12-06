@@ -38,7 +38,7 @@ impl App {
 /// The modern shop's draw list of this frame; None = the classic picture (the hide switch and the mouse are given back).
 fn vendor_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: usize, win: (u32, u32)) -> Option<Vec<Prim>> {
 	let view = r.shop().and_then(|s| s.view.as_ref());
-	let gate = vendor::Gate { modern: true, ui_open: ui::is_open(), refused: ui_gpu::refused(), vendor: r.vendor(), view };
+	let gate = vendor::Gate { modern: true, ui_open: ui::is_open() || crate::omni_pc::screen_held(), /* [b83 PA] a mod screen holds the cursor: the classic shop */ refused: ui_gpu::refused(), vendor: r.vendor(), view };
 	let Some(view) = view.filter(|_| vendor::wanted(&gate)) else {
 		// Flying in before the list reads, or closing: the retail shop stays hidden behind an empty page (`vendor::holds`).
 		let hold = vendor::holds(&gate);

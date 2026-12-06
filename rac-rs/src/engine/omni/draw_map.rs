@@ -26,13 +26,27 @@ impl Layout {
 		Layout { rect: [0.0, 0.0, sw, sh], uv: [0.5 - 0.5 * k, 0.0, 0.5 + 0.5 * k, 1.0] }
 	}
 
-	/// From the first quad of the retail overlay texture `ov_tex` in the frame's HUD list (the centre quad of the RC range's bar layout is the first
-	/// too); `plain` when there is none or its UV is degenerate.
+	/// From the quad of the retail overlay texture `ov_tex` in the frame's HUD list that shows the most of the picture (the largest UV area);
+	/// `plain` when there is none or its UV is degenerate. [b80 T] Was the FIRST such quad: an ultrawide window (R&C2 `wide_sides.rs`) puts
+	/// the margin strips (UV 0.002 wide, the overlay's edge column) before the picture quad, so the mods' space was mapped onto a margin and
+	/// only the first texels of a full-screen image showed.
 	pub fn from_hud(hud: &[Quad], ov_tex: usize, sw: f32, sh: f32) -> Layout {
-		match hud.iter().find(|q| q.tex == ov_tex && q.angle == 0.0 && q.corners.is_none()) {
-			Some(q) if (q.uv[2] - q.uv[0]).abs() > 1e-4 && (q.uv[3] - q.uv[1]).abs() > 1e-4 && q.rect[2] > 0.0 && q.rect[3] > 0.0 => Layout { rect: q.rect, uv: q.uv },
-			_ => Layout::plain(sw, sh),
-		}
+		let usable = |q: &&Quad| q.tex == ov_tex && q.angle == 0.0 && q.corners.is_none() && (q.uv[2] - q.uv[0]).abs() > 1e-4 && (q.uv[3] - q.uv[1]).abs() > 1e-4 && q.rect[2] > 0.0 && q.rect[3] > 0.0;
+		let area = |q: &Quad| ((q.uv[2] - q.uv[0]) * (q.uv[3] - q.uv[1])).abs();
+		// the first of equal areas wins (max_by keeps the last, so compare strictly)
+		let best = hud.iter().filter(usable).fold(None::<&Quad>, |b, q| match b {
+			Some(b) if area(b) >= area(q) => Some(b),
+			_ => Some(q),
+		});
+		best.map_or_else(|| Layout::plain(sw, sh), |q| Layout { rect: q.rect, uv: q.uv })
+	}
+
+	/// [b80 T] What a mod needs to keep its pictures in proportion: the window pixel aspect of one game pixel (window pixels per game pixel
+	/// in x over those in y: 1.167 for the 4:3 picture, 1.556 for R&C2's 16:9 picture) and the game x at the window's left and right edge
+	/// (0 and 512 when the space fills the window; a wider window shows x < 0 / > 512 at its sides).
+	pub fn proportions(&self, sw: f32) -> [f32; 3] {
+		let [kx, ky] = self.scale();
+		[kx / ky, self.to_game(0.0, 0.0)[0], self.to_game(sw, 0.0)[0]]
 	}
 
 	/// Window pixels of a game-space point.
@@ -109,6 +123,26 @@ mod tests {
 		// No overlay quad: the plain formula.
 		assert_eq!(Layout::from_hud(&hud, 5, 1920.0, 1080.0), Layout::plain(1920.0, 1080.0));
 		assert_eq!(Layout::from_hud(&[], 5, 640.0, 480.0), Layout::plain(640.0, 480.0));
+	}
+
+	// [b80 T] The 21:9 margins come before the picture quad (R&C2 wide_sides.rs): the picture quad still decides the layout.
+	#[test]
+	fn the_widest_overlay_quad_wins_over_ultrawide_margins() {
+		let q = |tex, rect: [f32; 4], uv: [f32; 4]| Quad { tex, rect, uv, colour: [1.0; 4], angle: 0.0, corners: None };
+		let hud = [
+			q(9, [0.0, 0.0, 320.0, 1080.0], [0.0, 0.0, 0.002, 1.0]),
+			q(9, [2240.0, 0.0, 320.0, 1080.0], [0.998, 0.0, 1.0, 1.0]),
+			q(9, [320.0, 0.0, 1920.0, 1080.0], [0.0, 0.0, 1.0, 1.0]),
+		];
+		let l = Layout::from_hud(&hud, 9, 2560.0, 1080.0);
+		near(l.to_window(0.0, 0.0), [320.0, 0.0]);
+		near(l.to_window(512.0, 448.0), [2240.0, 1080.0]);
+		let [a, x0, x1] = l.proportions(2560.0);
+		assert!((a - (1920.0 / 512.0) / (1080.0 / 448.0)).abs() < 1e-4);
+		assert!((x0 + 85.333).abs() < 0.01 && (x1 - 597.333).abs() < 0.01, "{x0} {x1}");
+		// The 4:3 plain layout: a game pixel is 1.167 times wider than tall; at 16:9 the space shows x -85..597.
+		let p = Layout::plain(1024.0, 768.0).proportions(1024.0);
+		assert!((p[0] - (4.0 / 3.0) / (512.0 / 448.0)).abs() < 1e-4 && p[1].abs() < 1e-3 && (p[2] - 512.0).abs() < 1e-3);
 	}
 
 	#[test]

@@ -2,6 +2,15 @@
 //! The `ee-oracle` binary diffs a run against a second savestate; `Machine`
 //! is the per-frame driver rac-rs uses to play from a savestate.
 
+/// A debug switch read once per process (`std::env::var(name).is_ok()`): per-RPC, per-sound-command and per-vblank
+/// paths took the environment lock and a UTF-16 conversion on every call (RV7-F3). Nothing sets these at run time.
+macro_rules! env_on {
+    ($name:literal) => {{
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var($name).is_ok())
+    }};
+}
+
 pub mod isolvl;
 #[allow(dead_code)]
 mod wad;
@@ -20,6 +29,9 @@ pub mod hle;
 pub mod mc;
 pub mod mem;
 pub mod snapfile;
+pub mod statefile;
+pub mod statedyn;
+mod cold_save;
 pub mod snd989;
 pub mod spu2;
 pub mod rec;
@@ -108,7 +120,7 @@ pub fn load_raw(dir: &str) -> Cpu {
     if let Some(b) = std::fs::read(format!("{dir}/spu_voices.bin")).ok().or_else(|| alt.and_then(|a| std::fs::read(a).ok())) {
         c.snd.spuv = b;
     }
-    let iso = std::env::var("ORACLE_ISO").unwrap_or_else(|_| DEFAULT_ISO.into());
+    let iso = statefile::ISO.lock().ok().and_then(|g| g.clone()).or_else(|| std::env::var("ORACLE_ISO").ok()).unwrap_or_else(|| DEFAULT_ISO.into());
     // The disc and its video mode (USA: NTSC timing; PAL: unchanged).
     ver::from_iso(&iso);
     c.vblank_pc = ver::addrs().vblank_wait;
@@ -202,6 +214,8 @@ struct Game {
     lost: bool,
     /// The game stopped (stop, fault, panic); later frames fail.
     over: Option<String>,
+    /// `Cpu::quit` of the machine's cpu (RV7-B1), kept here so the host never touches `cpu` while the thread runs.
+    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Unwinds the game thread out of the retail code (the host dropped the machine).
@@ -221,6 +235,8 @@ impl CpuPtr {
 
 /// How long `frame` waits for a vblank before it reports a spin.
 const FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// After a spin: how long `frame` waits for the game thread to see `Cpu::quit` and hand `cpu` back.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn halted(c: &Cpu) -> Option<String> {
     if let Some(s) = &c.stop {
@@ -251,15 +267,21 @@ impl Machine {
     pub fn load(dir: &str) -> Machine {
         let mut cpu = load(dir);
         let mut d = std::path::PathBuf::from(dir);
+        let mut stubs_done = false;
         for _ in 0..3 {
             let p = d.join("stubs.txt");
             if p.exists() {
                 load_stubs(&mut cpu, &p.to_string_lossy());
+                stubs_done = true;
                 break;
             }
             if !d.pop() {
                 break;
             }
+        }
+        // R&C2's stub rules are built in (rc2/stubs.txt): a state dir needs no stubs.txt next to it.
+        if !stubs_done && ver::rc2() {
+            load_stubs(&mut cpu, "");
         }
         // No SetVSyncFlag registration of the oracle's own yet. One the game made before the savestate is kernel
         // state in RAM (BIOS SetVSyncFlag 0x80001588 stores flag/csr at 0x80019444/0x80019448); the BIOS INTC handler
@@ -344,8 +366,23 @@ impl Machine {
         let r = match g.go.send(()).map(|_| g.done.recv_timeout(FRAME_TIMEOUT)) {
             Ok(Ok(r)) => r,
             Ok(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {
-                g.lost = true;
-                return Err(format!("spin: no vblank wait within {}s", FRAME_TIMEOUT.as_secs()));
+                // RV7-B1: the thread still runs on `cpu`. Ask it to stop (it logs its pc and last pcs) and wait, bounded,
+                // until it hands `cpu` back; only a thread that never answers is left running (`lost`, leaked at drop).
+                use std::sync::atomic::Ordering::Relaxed;
+                let spin = format!("spin: no vblank wait within {}s", FRAME_TIMEOUT.as_secs());
+                g.quit.store(true, Relaxed);
+                match g.done.recv_timeout(QUIT_WAIT) {
+                    // It reached the vblank late, before it saw the flag: parked there, so the game goes on.
+                    Ok(Ok(())) => {
+                        g.quit.store(false, Relaxed);
+                        Ok(())
+                    }
+                    Ok(Err(e)) => Err(format!("{spin} ({e})")),
+                    Err(_) => {
+                        g.lost = true;
+                        return Err(spin);
+                    }
+                }
             }
             _ => Err("game thread ended".into()),
         };
@@ -359,6 +396,8 @@ impl Machine {
     fn start(&mut self) {
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let quit = self.cpu.quit.clone();
+        quit.store(false, std::sync::atomic::Ordering::Relaxed);
         let p = CpuPtr(&mut **self.cpu as *mut Cpu);
         let join = std::thread::Builder::new()
             .name("ee".into())
@@ -389,6 +428,7 @@ impl Machine {
                 let r = loop {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
                         c.run_rec(4096);
+                        c.quit_asked();
                         if let Some(e) = halted(c) {
                             return e;
                         }
@@ -411,7 +451,7 @@ impl Machine {
                 let _ = done_tx.send(Err(e));
             })
             .expect("game thread");
-        self.game = Some(Game { go: go_tx, done: done_rx, join: Some(join), lost: false, over: None });
+        self.game = Some(Game { go: go_tx, done: done_rx, join: Some(join), lost: false, over: None, quit });
     }
 
     /// Starts the GS capture (VRAM from `dir`/GS.bin); returns false without it.
@@ -484,13 +524,18 @@ impl Machine {
     pub fn rd8(&self, a: u32) -> u8 {
         self.cpu.mem.ram[(a & 0x01ff_ffff) as usize]
     }
+    /// Host reads of pointers taken from game RAM: one that ends past the last RAM byte (a garbage or stale pointer
+    /// near 0x01ffffff) wraps to the start of RAM per byte instead of panicking the host thread (RV7-B2); every other
+    /// address reads the same bytes as before.
     pub fn rd16(&self, a: u32) -> u16 {
-        let i = (a & 0x01ff_ffff) as usize;
-        u16::from_le_bytes([self.cpu.mem.ram[i], self.cpu.mem.ram[i + 1]])
+        u16::from_le_bytes([self.rd8(a), self.rd8(a.wrapping_add(1))])
     }
     pub fn rd32(&self, a: u32) -> u32 {
         let i = (a & 0x01ff_ffff) as usize;
-        u32::from_le_bytes(self.cpu.mem.ram[i..i + 4].try_into().unwrap())
+        match self.cpu.mem.ram.get(i..i + 4) {
+            Some(b) => u32::from_le_bytes(b.try_into().unwrap()),
+            None => u32::from_le_bytes([self.rd8(a), self.rd8(a.wrapping_add(1)), self.rd8(a.wrapping_add(2)), self.rd8(a.wrapping_add(3))]),
+        }
     }
     pub fn rdf(&self, a: u32) -> f32 {
         f32::from_bits(self.rd32(a))
@@ -515,5 +560,26 @@ impl Drop for Machine {
         }
         // Safety: no thread uses it any more.
         unsafe { std::mem::ManuallyDrop::drop(&mut self.cpu) }
+    }
+}
+
+#[cfg(test)]
+mod rv7_tests {
+    use super::Machine;
+
+    /// RV7-B2: host reads that end past the last RAM byte wrap per byte; reads inside RAM are unchanged.
+    #[test]
+    fn host_reads_wrap_at_ram_end() {
+        let mut m = Machine::ghost();
+        m.cpu.mem.ram[0x1ff_fffe] = 0x11;
+        m.cpu.mem.ram[0x1ff_ffff] = 0x22;
+        m.cpu.mem.ram[0] = 0x33;
+        m.cpu.mem.ram[1] = 0x44;
+        assert_eq!(m.rd16(0x01ff_ffff), 0x3322);
+        assert_eq!(m.rd32(0x01ff_fffe), 0x4433_2211);
+        assert_eq!(m.rd32(0x01ff_fffd), 0x3322_1100);
+        assert_eq!(m.rd32(0x01ff_fffc), 0x2211_0000);
+        assert_eq!(m.rd16(0x01ff_fffe), 0x2211);
+        assert_eq!(m.rd32(0x2000_0000), 0x0000_4433);
     }
 }

@@ -29,6 +29,11 @@ pub fn remember(level: u32, jobs: &[Job]) {
 	}
 }
 
+/// `remember` for a game that prepares its level's replacements itself (`prepared::prepare`, not `level_loaded`).
+pub fn remember_prepared(level: u32, p: &super::prepared::Prepared) {
+	remember(level, p.jobs());
+}
+
 /// Share of the texels the planner's `green` test takes for grass (same numbers as `vegfx::green`).
 fn grass_share(t: &Texture) -> f32 {
 	let n = t.rgba.iter().filter(|p| {

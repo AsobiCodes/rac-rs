@@ -217,7 +217,11 @@ impl State {
 			// x: mouse right = stick right. y: mouse up = stick DOWN (see the module doc: with the game's default Y option a stick
 			// UP looks down in all three turrets, so the mouse needs the opposite stick; the turret's own Y option then inverts it).
 			let sgn = if i == 0 { 1.0 } else if self.tflip { 1.0 } else { -1.0 };
-			self.tv[i] = (self.tv[i] * T_DECAY + sgn * look[i] as f32 * k / full[i]).clamp(-1.0, 1.0);
+			// A zero / non-finite divisor or product adds nothing: NaN / inf never enter the state.
+			let add = sgn * look[i] as f32 * k / full[i];
+			let add = if add.is_finite() { add } else { 0.0 };
+			let nv = self.tv[i] * T_DECAY + add;
+			self.tv[i] = if nv.is_finite() { nv.clamp(-1.0, 1.0) } else { 0.0 };
 			// The state keeps its tail (so a slow steady mouse builds up past the threshold); only the output has the threshold.
 			if self.tv[i].abs() < 0.002 {
 				self.tv[i] = 0.0;

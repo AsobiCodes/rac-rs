@@ -34,6 +34,9 @@ pub(super) fn lead(out: &mut Vec<Prim>, l: &Lead, s: &Screen) {
 }
 
 pub fn prims(s: &Screen, l: &Layout) -> Vec<Prim> {
+	if crate::ui::skin::v2() {
+		return layout::screen2::prims(s, l, None, false);
+	}
 	let mut out = Vec::new();
 	if s.peek {
 		out.push(Prim::Backdrop { blur_px: BLUR_PEEK, scrim: SCRIM_PEEK });

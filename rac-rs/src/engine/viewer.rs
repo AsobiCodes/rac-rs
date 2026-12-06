@@ -38,23 +38,20 @@ pub(crate) mod bindless;
 pub(crate) mod warpfx;
 pub(crate) mod clip; pub use clip::set_complete_polys; // [PC] lane kst: whole clipped polygons with the Modern camera
 pub(crate) mod shadowvol;
-pub(crate) mod post; pub(crate) mod volclouds; pub mod volfog; pub(crate) mod volsmoke; pub(crate) mod heathaze; pub(crate) mod star; pub(crate) mod starfield; pub mod pipe_guard;
+pub(crate) mod post; pub(crate) mod volclouds; pub mod volfog; pub(crate) mod volsmoke; pub(crate) mod heathaze; pub mod haze_lava; /* [b47 X2] */ pub(crate) mod star; pub(crate) mod starfield; pub mod pipe_guard;
 pub mod sunshadow;
 pub(crate) mod waterfx;
 pub mod aspect_box; pub mod resolution; pub mod picture_adjust; pub mod under_choice; pub mod metal_detail; pub mod under_detect; pub mod underwater;
 pub(crate) mod icefx; pub(crate) mod texfilter; pub(crate) mod metalfx; pub(crate) mod metalenv; pub(crate) mod metalpipe; pub(crate) mod pipewarm; pub(crate) mod metaldraw; pub(crate) use metaldraw::MetalDraw;
+pub use metalfx::texture_hash as metal_texture_hash; // the metal look's texture identity (`Pack::metal_textures`), for a pack's identity dumps
 pub(crate) mod mirror;
 pub(crate) mod partfx; pub(crate) mod firefx; pub(crate) mod firefx_light; pub(crate) mod firefx_carried; pub(crate) mod flit; pub(crate) mod flitquad; pub(crate) mod flitlist; pub(crate) mod flitcolour; pub(crate) mod flitref; pub(crate) mod flitsplit; pub(crate) mod firefx_vol; pub(crate) mod firefx_ground; pub(crate) mod firefx_ground_track; pub(crate) mod firefx_burn; pub(crate) mod firefx_burn_trail; pub(crate) mod firefx_grid; pub(crate) mod firefx_clock; pub(crate) mod firefx_gametime; pub(crate) mod firefx_jet; pub(crate) mod firefx_jet_quads; pub(crate) mod firefx_jet_lerp; pub(crate) mod firefx_jet_grass; pub(crate) mod firefx_jet_vol; pub(crate) mod firefx_blast; pub(crate) mod firefx_blast_gpu; pub(crate) mod firesim; pub(crate) mod firesim_heat; pub(crate) mod firesim_tongues; pub(crate) mod firebook; pub(crate) mod firebook_dump;
-pub(crate) mod shotlight; // [PC] weapon lights (lane nwlit)
-pub mod vegfx;
-pub mod hudsharp;
-pub mod smooth;
-pub mod smooth_lead;
+pub(crate) mod groundfx; pub(crate) mod detailfx; pub(crate) mod shotlight; // [PC] weapon lights (lane nwlit)
+pub mod vegfx; pub mod hudsharp; pub mod smooth; pub mod smooth_lead;
 pub(crate) mod gpucache;
 pub(crate) mod tiegpu;
 pub mod profile; pub(crate) mod passtime; pub(crate) mod levelstats; pub(crate) mod tiez; pub(crate) mod gfxq; pub mod framecsv;
-pub mod pace;
-pub mod test_clock;
+pub mod pace; pub mod test_clock;
 pub(crate) mod presenter; pub(crate) mod fgen; pub use fgen::choice as fgen_choice; pub use fgen::follow as fgen_follow; pub(crate) mod qdefer; use presenter::GatedQueue; pub(crate) mod gpu_errors;
 pub mod fardraw;
 
@@ -67,11 +64,10 @@ pub(crate) mod moby_fade;
 pub mod hero_pose; pub mod loose_range;
 // HUD position / scale (dev s138): the pure parts the Gpu holds; the host's live parts stay in rac1/host/handler/hud_place.rs.
 pub mod hud_place;
-pub mod hud_hold;
-pub mod bgpool;
+pub mod hud_hold; pub mod bgpool;
 pub(crate) mod pause_hero;
 pub(crate) mod lights;
-pub mod frame_clock;
+pub mod frame_clock; pub mod no_world; pub mod water_hold;
 pub use self::projection::*;
 pub use self::targets::*;
 pub use self::maths::*;
@@ -162,11 +158,13 @@ pub(crate) struct Uniforms {
 	sun_bias: [f32; 4],
 	sun_texel: [f32; 4],
 	/// [PC] Dynamic shadows Low / Medium / High (sunshadow.rs `Quality`): PCF kernel side, map uv scale, cascades read.
-	sun_q: [f32; 4], keep_tail: [f32; 4], // [PC] #29: keep_tail.x = 1 in the water bed / mirror passes (mirror.rs; no blend pass there): a moby's tail texels draw opaque as before
+	sun_q: [f32; 4], keep_tail: [f32; 4], detail: [f32; 4], // [PC] detail: Surface detail (detailfx.rs `uniform`); [PC] #29: keep_tail.x = 1 in the water bed / mirror passes (mirror.rs; no blend pass there): a moby's tail texels draw opaque as before
 	/// [PC] Metal On (metalfx.wgsl `u.metal`, filled by `metalenv::MetalEnv::write_uniforms`; zero = off).
 	metal: [[f32; 4]; 14],
 	/// [PC] Fire + weapon lights on the world surfaces (lane flit, `flit_add`; lane dlit2: the light list, flit.rs `FlitU`): written
 	/// by draw/passes.rs before the level pass; zero = off.
+	/// [PC] Snow & sand, build 88: the crater rows (groundfx/crater_mesh.rs `CraterU`, `crater_hole`); zero = none. Before `flit` (flit last).
+	crater: groundfx::crater_mesh::CraterU,
 	flit: flit::FlitU,
 }
 
@@ -174,7 +172,7 @@ pub(crate) struct Uniforms {
 pub(crate) const MAX_DYN: usize = 128;
 
 pub(crate) const SHADER: &str = concat!(r#"
-struct U { view_proj: mat4x4<f32>, sky_view_proj: mat4x4<f32>, lights: array<array<vec4<f32>, 4>, 16>, ambient: array<vec4<f32>, 4>, fog_colour: vec4<f32>, fog: vec4<f32>, eye: vec4<f32>, points: array<vec4<f32>, 16>, dynl: array<vec4<f32>, 256>, sun_vp: array<mat4x4<f32>, 3>, sun: vec4<f32>, sun_bias: vec4<f32>, sun_texel: vec4<f32>, sun_q: vec4<f32>, keep_tail: vec4<f32>, metal: array<vec4<f32>, 14>, flit: array<vec4<f32>, 76>, flit_grid: array<vec4<u32>, 64> };
+struct U { view_proj: mat4x4<f32>, sky_view_proj: mat4x4<f32>, lights: array<array<vec4<f32>, 4>, 16>, ambient: array<vec4<f32>, 4>, fog_colour: vec4<f32>, fog: vec4<f32>, eye: vec4<f32>, points: array<vec4<f32>, 16>, dynl: array<vec4<f32>, 256>, sun_vp: array<mat4x4<f32>, 3>, sun: vec4<f32>, sun_bias: vec4<f32>, sun_texel: vec4<f32>, sun_q: vec4<f32>, keep_tail: vec4<f32>, detail: vec4<f32>, metal: array<vec4<f32>, 14>, crater: array<vec4<f32>, 65>, flit: array<vec4<f32>, 76>, flit_grid: array<vec4<u32>, 64> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var sun_map: texture_depth_2d_array;
 @group(0) @binding(2) var sun_cmp: sampler_comparison;
@@ -211,8 +209,19 @@ fn fog_class(l: vec4<f32>, w: f32) -> f32 {
 	o.metal = (inst >> 16u) & 15u;
 	o.kmx = tie_kmx(l, inst, o.kmx);
 	if (c.a >= 0.0) { o.kmx = moby_kmx(inst); }
+	// [PC] GitHub #101 (v0.5.2): a moby's original chrome packet (metal vertex, light w -4 / -4.25, chrome instance word, metalfx.rs
+	// `chrome_instance`) covers its body coplanar, after it (pass_tail.rs). Retail sends the very same VU1 xyz for both (ZTST
+	// GEQUAL passes); here the body is placed by `vs_props` on the GPU and the chrome by `fill_metal` on the CPU, so a driver that
+	// fuses the multiply-adds differently leaves the chrome a rounding step behind the body in places: jagged body-coloured holes
+	// in the shine (helmet, Clank). The chrome's depth is taken CHROME_LIFT of the eye distance nearer (2 mm at 2 m: above the
+	// world rounding, below any visible step); its shading keeps the true position. Glass (instance 0) keeps its depth.
+	if (c.a >= 0.0 && l.w < -3.5 && (inst & 0x10000u) != 0u) {
+		o.pos = world_clip(u.view_proj, p + (u.eye.xyz - p) * CHROME_LIFT);
+	}
 	return o;
 }
+
+const CHROME_LIFT: f32 = 0.0009765625;
 
 // Moby draws (vertex colour alpha >= 0): the first-instance word of the draw (`slot_words` in gpu.rs) carries the material's
 // TEX1 K (bits 2..14, raw signed 12 bits, 1/16 mip) and the top level of the texture's authored chain (bits 14..16), as for a tie.
@@ -303,7 +312,8 @@ fn vs_props_pose(p: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, c: vec4<f32>, l: vec
 			if (s.ptint.w != 0.0) { col = vec4<f32>(col.rgb * s.ptint.rgb, col.a); }
 		}
 		col.a = s.a.y;
-		if (j >= s.k.y) { col = s.tint; }
+		let tend = s.k.x >> 16u;
+		if (j >= s.k.y && (tend == 0u || j < tend)) { col = s.tint; }
 		return vs_main(pos, t, nrm, col, s.light);
 	}
 	return vs_main(vec3<f32>(0.0, 0.0, -1.0e6), uv, nn, c, l);
@@ -477,7 +487,48 @@ fn ice_look(i: VOut, rgb: vec3<f32>) -> vec3<f32> {
 	return rgb * (1.0 + ICE_THROUGH * back * more) + ICE_TINT * (ICE_GLOSS * gloss * k + ICE_RIM * rim * k + ICE_SPARK * spark * more) * amt;
 }
 
+// [PC] Snow & sand, build 88 / 89 (groundfx/crater_mesh.rs): the up-facing baked ground inside a crater's hole (the radius b.y out to
+// which listed sand fills the bowl; 0 = no hole, review 88 A-M1) and within 15 cm of the crater's ground plane (a.z + b.z dx + b.w dy:
+// the band follows a slope) is dropped; the crater mesh draws the bowl there. Row 0 x = the count; 0 = no crater, no loop.
+// 2026-12-04 (user: "It just creates a ring and that's it"): "up-facing" by |n.z|, the face's tilt whichever way its normal points.
+// R&C2's terrain normals point DOWN (wgsl probe crater1204\wgsl1 / wgsl3: with n.z the hole never opened on Tabora, so the flat
+// terrain covered every bowl and only the rim above it showed: the "ring"); R&C1's point up (unchanged).
+// [b103] S4a (R53 "sand craters bug out ... on the edges of the dunes"): `n` is the GEOMETRIC normal of the drawn face (the entries'
+// `crater_gn`, the same face tilt the listing keeps: groundfx/surface.rs `up_facing`), and the band widens by `crater_lod_band`
+// beyond the distance where the drawn terrain leaves the listed near LOD (b103\S4a\lodgap: on Tabora's dune crests the mid LOD lies up
+// to 1.5 m from the near one; drawn exactly as listed under 2 B = 64 m), so a farther coarse LOD over the bowl is cut too.
+// [b103 K] review A-m3: `lod` = a terrain (tfrag) fragment: only terrain leaves the listed near LOD, so only it takes the
+// `crater_lod_band` allowance; ties, shrubs and world meshes keep the 15 cm band (a crate / rock top in a far crater stays).
+fn crater_hole(w: vec3<f32>, n: vec3<f32>, lod: bool) -> bool {
+	let count = min(u32(u.crater[0].x), 32u);
+	if (count == 0u) { return false; }
+	if (abs(n.z) < 0.5 * length(n)) { return false; } // scale-free: the derivative cross is tiny near the eye; zero = degenerate, kept
+	let band = 0.15 + select(0.0, crater_lod_band(w), lod);
+	for (var k = 0u; k < count; k = k + 1u) {
+		let a = u.crater[1u + 2u * k];
+		let b = u.crater[2u + 2u * k];
+		let d = w.xy - a.xy;
+		if (dot(d, d) < b.y * b.y && abs(w.z - (a.z + b.z * d.x + b.w * d.y)) < band) { return true; }
+	}
+	return false;
+}
+
+// [b103] S4a: how far (m) the drawn terrain at `w` may lie from the listed near LOD. Row 0 z = 2 B (groundfx/prepare.rs, formats
+// terrain.rs `lod_distances`; 0 = unknown: no allowance). Retail morphs the stage-1 vertices from the near shape at view depth 2 B to
+// the mid shape at 4 B (`pose`, `morph_weights`), then stage 0 towards the far shape until 6 B; the eye distance is never under the
+// view depth, so the allowance starts early rather than late. CRATER_LOD_MID: the most mid-vs-near gap measured within 2 m of a
+// Tabora dune crest (1.48 m), CRATER_LOD_FAR the far-vs-mid allowance on top (far = mid on Tabora's sand).
+const CRATER_LOD_MID: f32 = 1.6;
+const CRATER_LOD_FAR: f32 = 0.5;
+fn crater_lod_band(w: vec3<f32>) -> f32 {
+	let s = u.crater[0].z;
+	if (s <= 0.0) { return 0.0; }
+	let d = distance(w, u.eye.xyz);
+	return CRATER_LOD_MID * clamp((d - s) / s, 0.0, 1.0) + CRATER_LOD_FAR * clamp((d - 2.0 * s) / s, 0.0, 1.0);
+}
+
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, select(1.0, u.detail.z, i.c.a >= 0.0)); // [b103 K] A-m4: the face's geometric normal (crater_hole, sun_baked), first: uniform control flow
 	var c = world_texel(i);
 	if (i.c.a >= 0.0 && i.kmx.y >= 0.0) { c = textureSampleLevel(tex, samp, i.uv, gs_level(i)); }
 	if (c.a < 0.25) { discard; }
@@ -489,14 +540,15 @@ fn ice_look(i: VOut, rgb: vec3<f32>) -> vec3<f32> {
 	// its own ambient and light pair (i.l). Rgb is white except for tinted mobies.
 	if (i.c.a < -1.5) {
 		if (i.c.a < -2.0005) { discard; }
+		if (crater_hole(i.w, gn, false)) { discard; } // [PC] build 88: craters (groundfx/crater_mesh.rs); [b103 K] m3: ties / shrubs / world meshes: no LOD band
 		let d = distance(i.w, u.eye.xyz);
 		var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 		if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
-		let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w);
+		let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn) * dfx_f;
 		if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return vec4<f32>(mix(u.fog_colour.rgb, ice_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n)), f), 1.0); }
 		return vec4<f32>(mix(u.fog_colour.rgb, ice_look(i, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n))), f), 1.0);
 	}
-	var rgb = flit_add_obj(c.rgb * i.c.rgb * sun_lit(i), c.rgb * i.c.rgb, i.w, i.n);
+	var rgb = flit_add_obj(c.rgb * i.c.rgb * (sun_lit(i) * dfx_f), c.rgb * i.c.rgb, i.w, i.n);
 	if (u.keep_tail.y > 0.0 && i.metal != 0u) { rgb = metal_look(i, rgb); }
 	// GS fog: coefficient linear in distance, 255 = unfogged (FUN_001f7900).
 	let d = distance(i.w, u.eye.xyz);
@@ -516,11 +568,11 @@ fn shrub_alpha(i: VOut, c: vec4<f32>) -> f32 {
 	return floor(ta * a / 128.0) / 128.0;
 }
 
-fn shrub_rgb(i: VOut, c: vec4<f32>) -> vec3<f32> {
+fn shrub_rgb(i: VOut, c: vec4<f32>, gn: vec3<f32>) -> vec3<f32> {
 	let d = distance(i.w, u.eye.xyz);
 	var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 	if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
-	let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w);
+	let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn);
 	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return mix(u.fog_colour.rgb, ice_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n)), f); }
 	return mix(u.fog_colour.rgb, ice_look(i, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n))), f);
 }
@@ -530,7 +582,7 @@ fn shrub_bb_texel(i: VOut) -> vec4<f32> {
 	return textureSampleLevel(tex, samp, i.uv, gs_level(i));
 }
 
-"#, include_str!("viewer/texfilter.wgsl"), include_str!("viewer/moby_tail.wgsl"), r#"
+"#, include_str!("viewer/texfilter.wgsl"), include_str!("viewer/moby_tail.wgsl"), include_str!("viewer/partfx_over.wgsl"), include_str!("viewer/layer_replace.wgsl"), include_str!("viewer/detailfx.wgsl"), r#"
 
 // Terrain fragment: the baked world colour of `fs` with the level-chosen texel (GS LOD = log2(32 vz) + K; REN-TEX-RESIDENCY).
 // GS ALPHA 0x44 (Cs - Cd) * As + Cd with As = the texel alpha (vertex alpha 128) and TEST 0x5360b (ATE GEQUAL AREF 0x60, AFAIL
@@ -540,29 +592,33 @@ fn world_alpha(c: vec4<f32>) -> f32 {
 	return min(floor(c.a * 128.0 + 0.5), 128.0) / 128.0;
 }
 
-fn tfrag_rgb(i: VOut, c: vec4<f32>) -> vec3<f32> {
+fn tfrag_rgb(i: VOut, c: vec4<f32>, gn: vec3<f32>) -> vec3<f32> {
 	let d = distance(i.w, u.eye.xyz);
 	var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 	if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
-	let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w);
+	let shade = sun_baked_a(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn, world_alpha(c)) * dfx_f; // [PC] b103 W6: glass takes less
 	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return mix(u.fog_colour.rgb, flit_add(c.rgb * shade, c.rgb, i.w, select(i.n, i.sn, dot(i.sn, i.sn) > 0.25)), f); }
 	return mix(u.fog_colour.rgb, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, select(i.n, i.sn, dot(i.sn, i.sn) > 0.25))), f);
 }
 
 @fragment fn fs_tfrag(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, 1.0); // [b103 K] A-m4: the face's geometric normal (crater_hole, sun_baked), first: uniform control flow
 	if (i.c.a < -2.0005) { discard; }
+	if (crater_hole(i.w, gn, true)) { discard; } // [PC] build 88: craters (groundfx/crater_mesh.rs)
 	let c = shrub_bb_texel(i);
 	let ra = world_alpha(c);
 	if (ra * 128.0 < 96.0) { discard; }
-	return vec4<f32>(tfrag_rgb(i, c), ra);
+	return vec4<f32>(tfrag_rgb(i, c, gn), ra);
 }
 
 @fragment fn fs_tfrag_lt96(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, 1.0); // [b103 K] A-m4: the face's geometric normal (crater_hole, sun_baked), first: uniform control flow
 	if (i.c.a < -2.0005) { discard; }
+	if (crater_hole(i.w, gn, true)) { discard; } // [PC] build 88: craters (groundfx/crater_mesh.rs)
 	let c = shrub_bb_texel(i);
 	let ra = world_alpha(c);
 	if (ra * 128.0 >= 96.0 || ra <= 0.0) { discard; }
-	let r = vec4<f32>(tfrag_rgb(i, c), ra);
+	let r = vec4<f32>(tfrag_rgb(i, c, gn), ra);
 	soft_mark(i, r.a); return r; // [PC] the fog's no-Z texel (volfog/soft.rs)
 }
 
@@ -570,30 +626,32 @@ fn tfrag_rgb(i: VOut, c: vec4<f32>) -> vec3<f32> {
 // draw packet (Pokitaru FUN_002b87c8, data 0x1c33b0) sets TEST_1 0x5340b (ATE GEQUAL AREF 0x40, AFAIL RGB_ONLY, ZTST GEQUAL) under
 // ALPHA_1 0x44 (Cs - Cd) * As + Cd, As = texel alpha (vertex alpha 0x80): every texel blends, from alpha 0x40 it also writes Z.
 // Drawn opaque, the fading feet of the Pokitaru shoal mounds were hard flat silhouettes (decomp/notes/fx_census_late.md).
-fn tie_rgb(i: VOut, c: vec4<f32>) -> vec3<f32> {
+fn tie_rgb(i: VOut, c: vec4<f32>, gn: vec3<f32>) -> vec3<f32> {
 	let d = distance(i.w, u.eye.xyz);
 	var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 	if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
 	// [PC] Lighting Enhanced: the sun shadow / AO term of the other baked paths (`sun_baked`; identity in Classic).
-	let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w);
+	let shade = sun_baked_a(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn, world_alpha(c)) * dfx_f; // [PC] b103 W6: glass takes less
 	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return mix(u.fog_colour.rgb, ice_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n)), f); }
 	return mix(u.fog_colour.rgb, ice_look(i, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n))), f);
 }
 
 @fragment fn fs_tie(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, 1.0); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	if (i.c.a < -2.0005) { discard; }
 	let c = world_texel(i);
 	let ra = world_alpha(c);
 	if (ra * 128.0 < 64.0) { discard; }
-	return vec4<f32>(tie_rgb(i, c), ra);
+	return vec4<f32>(tie_rgb(i, c, gn), ra);
 }
 
 @fragment fn fs_tie_lt64(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, 1.0); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	if (i.c.a < -2.0005) { discard; }
 	let c = world_texel(i);
 	let ra = world_alpha(c);
 	if (ra * 128.0 >= 64.0 || ra <= 0.0) { discard; }
-	let r = vec4<f32>(tie_rgb(i, c), ra);
+	let r = vec4<f32>(tie_rgb(i, c, gn), ra);
 	soft_mark(i, r.a); return r; // [PC] the fog's no-Z texel (volfog/soft.rs)
 }
 
@@ -613,38 +671,43 @@ fn crisp_leaf(i: VOut, c: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment fn fs_shrub_ge12(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = crisp_leaf(i, shrub_mesh_texel(i));
 	let ra = shrub_alpha(i, c);
 	if (ra * 128.0 < 12.0) { discard; }
-	return vec4<f32>(shrub_rgb(i, c), ra);
+	return vec4<f32>(shrub_rgb(i, c, gn), ra);
 }
 
 @fragment fn fs_shrub_lt12(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = crisp_leaf(i, shrub_mesh_texel(i));
 	let ra = shrub_alpha(i, c);
 	if (ra * 128.0 >= 12.0) { discard; }
-	let r = vec4<f32>(shrub_rgb(i, c), ra);
+	let r = vec4<f32>(shrub_rgb(i, c, gn), ra);
 	soft_mark(i, r.a); return r; // [PC] the fog's no-Z texel (volfog/soft.rs)
 }
 
 @fragment fn fs_shrub_ge96(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = shrub_bb_texel(i);
 	let ra = shrub_alpha(i, c);
 	if (ra * 128.0 < 96.0) { discard; }
-	return vec4<f32>(shrub_rgb(i, c), ra);
+	return vec4<f32>(shrub_rgb(i, c, gn), ra);
 }
 
 @fragment fn fs_shrub_lt96(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = shrub_bb_texel(i);
 	let ra = shrub_alpha(i, c);
 	if (ra * 128.0 >= 96.0) { discard; }
-	let r = vec4<f32>(shrub_rgb(i, c), ra);
+	let r = vec4<f32>(shrub_rgb(i, c, gn), ra);
 	soft_mark(i, r.a); return r; // [PC] the fog's no-Z texel (volfog/soft.rs)
 }
 
 @fragment fn fs_shrub_all(i: VOut) -> @location(0) vec4<f32> {
+	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = shrub_bb_texel(i);
-	return vec4<f32>(shrub_rgb(i, c), shrub_alpha(i, c));
+	return vec4<f32>(shrub_rgb(i, c, gn), shrub_alpha(i, c));
 }
 
 fn moby_alpha(i: VOut) -> f32 {
@@ -665,11 +728,12 @@ fn moby_a(i: VOut, c: vec4<f32>) -> f32 {
 // The moby colour with (`lit_by_fire` true: fs_moby_a/_b) or without the fire / weapon light of flit.wgsl. The additive moby pass
 // (gpu/moby_add.rs) and the mesh-flame heat (gpu/moby_fire.rs) take the plain one: retail adds no light there.
 fn moby_shade(i: VOut, c: vec4<f32>, lit_by_fire: bool) -> vec3<f32> {
-	var rgb = c.rgb * i.c.rgb * sun_lit(i);
+	let gn = cross(dpdx(i.w), dpdy(i.w)); dfx_prep(i, select(0.0, u.detail.z, lit_by_fire)); // [b103 K] A-m4: the face's geometric normal (sun_baked), before the tail branch (callers: entries' top level)
+	var rgb = c.rgb * i.c.rgb * (sun_lit(i) * dfx_f); // [b104] the factor on the light: Off (1.0) keeps the last product as before
 	if (lit_by_fire) { rgb = flit_add_obj(rgb, c.rgb * i.c.rgb, i.w, i.n); }
 	if (i.c.a < -1.5) {
 		// Tinted tail packet: constant unlit colour, same alpha as the lit packets.
-		rgb = c.rgb * sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w); // [PC] Enhanced sun shadow, as the opaque tail texels of `fs`
+		rgb = c.rgb * (sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn) * dfx_f); // [PC] Enhanced sun shadow, as the opaque tail texels of `fs`
 		if (lit_by_fire) { rgb = flit_add_obj(rgb, c.rgb, i.w, i.n); }
 	}
 	if (u.keep_tail.y > 0.0 && i.metal != 0u) { rgb = metal_look(i, rgb); }
@@ -972,7 +1036,7 @@ pub struct Batch {
 }
 
 pub struct Scene {
-	world: Batch,
+	pub(crate) ground: groundfx::surface::Surface, world: Batch, // [PC] Snow & sand: the listed ground (groundfx `collect`)
 	/// [PC] Metal On: the level's flat metal floors (metalplanar.rs, the planar floor reflection).
 	metal_floors: metalenv::Floors,
 	/// The world vertices as uploaded, and the dynamic-light assignment over them (`Gpu::relight`).
@@ -987,7 +1051,7 @@ pub struct Scene {
 	ties: Batch,
 	tie_draws: Vec<Draw>,
 	tie_ranges: Vec<[std::ops::Range<u32>; 3]>,
-	tie_cull: Vec<ties::TieCull>,
+	tie_cull: Vec<ties::TieCull>, /** [PC] b59 T, [b60 T]: each tie a game moved at run time (gpu/pack_feed.rs `move_tie`, tiegpu.rs `TieHome`) */ tie_home: HashMap<usize, tiegpu::TieHome>, /** [PC] b77 K: per tie whether a game hides it (gpu/pack_feed.rs `hide_tie`; empty = none) and a count of the changes */ tie_hid: Vec<bool>, tie_hid_gen: u32,
 	/// [PC] Dynamic shadows (sunshadow.rs): the LOD `Gpu::cull_ties` drew each tie with this frame (u8::MAX = not drawn), so a
 	/// tie casts with the very mesh it is seen as.
 	tie_lod: Vec<u8>,
@@ -1171,6 +1235,8 @@ thread_local! {
 	/// colour of packets [class byte 0x0a, LOD end) with +0x90, so only that subset changes and it is drawn unlit.
 	/// Placed-prop moby tints by `game.props` slot (VEND-tint: the vendor's +0x90 grey), same meaning as `ACTOR_TINTS`.
 	pub static PROP_TINTS: std::cell::RefCell<Vec<Option<([f32; 3], usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
+	/// [R&C2] Per `game.props` slot: the end (exclusive) of the tinted vertex range `PROP_TINTS` starts; missing or `u32::MAX` = to the mesh end (R&C1 never sets it).
+	pub static PROP_TINT_ENDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
 	pub static ACTOR_TINTS: std::cell::RefCell<Vec<Option<([f32; 3], usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1324,7 +1390,7 @@ pub struct Gpu {
 	/// [PC] Particles Enhanced (partfx.rs).
 	pub partfx: partfx::PartFx,
 	/// [PC] Fire Low / Medium / High (firefx.rs).
-	pub firefx: firefx::FireFx,
+	pub firefx: firefx::FireFx, pub groundfx: std::cell::RefCell<groundfx::GroundFx>, // [PC] Snow & sand (groundfx/)
 	/// [PC] PREVIEW: more vegetation (vegfx.rs, RAC_VEG).
 	pub veg: vegfx::VegFx,
 	pub modern_ok: bool,
@@ -1358,7 +1424,7 @@ pub struct Gpu {
 	pub marker_light: Option<(usize, usize, [f32; 3])>,
 	/// Alpha and additive particle pipelines, the sprite texture, and this frame's vertices
 	/// (quads, 4 per sprite or ribbon segment) per pipeline.
-	part_pipelines: [wgpu::RenderPipeline; 3],
+	part_pipelines: [wgpu::RenderPipeline; 9],
 	/// BRIDGE-23: GS FIX-blend strips (blend constant = FIX / 128).
 	strip_pipeline: wgpu::RenderPipeline,
 	/// The Hoven queue-C pools (FUN_002bbb40 GS block 0x1cb6a0: TEST 0x50000 = ZTST GEQUAL, Z written): FIX blend, depth
@@ -1369,6 +1435,7 @@ pub struct Gpu {
 	/// This frame's particle vertices by (run, additive, fx_tex key; u32::MAX = soft-disc fallback); run 0 = grouped,
 	/// runs 1.. = retail pool draw order (gpu.rs `set_particles`).
 	part_verts: BTreeMap<(u32, bool, u32), Vec<Vertex>>,
+	layer_fx: gpu::layer_fx::LayerFx, // R&C2 world layers drawn natively through the particle pass (`gpu/layer_fx.rs`)
 	/// KER-92: the pool line draw (mode 2): untextured Gouraud line list, alpha-over, depth-tested, no depth writes.
 	line_pipeline: wgpu::RenderPipeline,
 	/// This frame's line vertices, 2 per line.
@@ -1421,80 +1488,5 @@ pub struct Camera {
 
 
 #[cfg(test)]
-mod shader_tests {
-	#[test]
-	fn moby_alpha_encodes_vertices_and_depth_split() {
-		for (alpha, texel, expected, write_z) in [(64u8, 128u8, 64u8, false), (100, 128, 100, true), (127, 64, 63, false), (0, 128, 0, false)] {
-			let (encoded, transparent) = super::moby_alpha_encoding(3.0, alpha);
-			let decoded = 128.0 - ((encoded - (encoded + 0.5).floor()) * 512.0).round();
-			assert_eq!(decoded, alpha as f32);
-			let a = ((texel as f32 * decoded / 128.0).floor()) as u8;
-			assert_eq!(a, expected);
-			assert_eq!(a >= 96, write_z);
-			assert!(transparent);
-		}
-		let (encoded, props_alpha) = super::moby_alpha_encoding(3.0, 64);
-		let mut vertex = <super::Vertex as bytemuck::Zeroable>::zeroed();
-		vertex.colour[3] = encoded;
-		assert_eq!(vertex.colour[3] - 3.0, 0.125);
-		assert!(props_alpha);
-		assert_eq!(super::moby_alpha_encoding(3.0, 128), (3.0, false));
-	}
-
-	/// REN-5c / REN-5d arithmetic as the vertex shader writes it (f32 mirror of `vs` / `slot_blend`; the WGSL itself is
-	/// checked by `shader_validates`).
-	fn lit_byte(amb: f32, col: f32, q: f32, wrap: f32) -> f32 {
-		(amb + (128.0 * (col * q.max(q * -wrap.abs())).max(0.0)).floor() / 128.0).min(255.0 / 128.0)
-	}
-
-	#[test]
-	fn vertex_lighting_grid_and_wrap() {
-		let r = lit_byte(55.0 / 128.0, 0.835, 0.5, 0.0);
-		assert_eq!(r, 108.0 / 128.0);
-		assert_eq!(lit_byte(0.5, 1.6, 1.0, 0.0), 255.0 / 128.0);
-		assert_eq!(lit_byte(0.5, 1.0, -0.5, 0.3), 83.0 / 128.0);
-		assert_eq!(lit_byte(0.5, 1.0, -0.5, -0.3), 83.0 / 128.0);
-	}
-
-	#[test]
-	fn light_pair_blends_before_shading() {
-		let norm = |d: [f32; 3]| {
-			let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-			d.map(|x| x / l)
-		};
-		let (da, db) = ([-0.397f32, 0.852, -0.342], [0.884f32, 0.359, -0.3]);
-		let t = 0.5f32;
-		let d = norm(std::array::from_fn(|k| da[k] * (1.0 - t) + db[k] * t));
-		assert!((d[1] - 0.83253264).abs() < 1e-6);
-		let (ca, cb) = ([0.835f32, 0.8, 0.627], [0.627f32, 0.573, 0.49]);
-		let r: [f32; 3] = std::array::from_fn(|k| (ca[k] * (1.0 - t) + cb[k] * t) * d[1]);
-		for (x, e) in r.iter().zip([0.6085813, 0.5715337, 0.4649695]) {
-			assert!((x - e).abs() < 1e-5, "{x} {e}");
-		}
-	}
-
-	// MOBY-GS tests 1 and 2.
-	#[test]
-	fn moby_gs_test_register_and_texel_split() {
-		let v = 0x5360bu64;
-		assert_eq!((v & 1, (v >> 1) & 7, (v >> 4) & 0xff, (v >> 12) & 3, (v >> 16) & 1, (v >> 17) & 3), (1, 5, 0x60, 3, 1, 2));
-		assert_eq!((0x103e4000u32 >> 15) & 0x7ff, 0x7c);
-		// (opaque pass keeps it, blended pass draws it with Z write, blended pass without Z)
-		let classify = |texel: f32, alpha: f32| {
-			let a = (texel * alpha / 128.0).floor();
-			(texel >= 128.0 && alpha == 128.0, a >= 96.0, a < 96.0 && !(texel >= 128.0 && alpha == 128.0))
-		};
-		assert_eq!(classify(64.0, 128.0), (false, false, true));
-		assert_eq!(classify(112.0, 128.0), (false, true, false));
-		assert_eq!(classify(128.0, 128.0), (true, true, false));
-		assert_eq!(classify(128.0, 64.0), (false, false, true));
-	}
-
-	/// The main WGSL shader parses and validates (pipeline creation would fail at startup otherwise).
-	#[test]
-	fn shader_validates() {
-		let m = naga::front::wgsl::parse_str(&super::volfog::soft::level_source(super::SHADER, false)).expect("wgsl parse");
-		naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).expect("wgsl validate");
-	}
-}
+mod shader_tests;
 

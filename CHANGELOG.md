@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.6.0
+
+- Updating from v0.5.1 keeps your saves and settings. The two mods (Arsenal Mastery and Arsenal Mastery 2016) arrive switched off; the mod loader file is replaced by the new one.
+- Linux: update with one click from the RAC-RS Launcher, or unpack the new release over the game folder and run `sh setup.sh` again. The Linux package now ships the new OpenRAC 1.42 mod loader (`libomniloader.so`).
+
+### New
+
+- New: Modern 2.0 menus (the default). Every modern page has the new look: steel frame, header bar, gold selection with a glow, hexagon plates for weapons and gadgets with ammo and experience bars, an Equip / Upgrade button. Options > Camera > Menu style is Modern 2.0, Modern 1.0 (the v0.5.1 look), Original (the game's own screens, with a new panel for the PC settings) or Classic. `menugrid=cards` shows the weapons page as cards instead of a honeycomb. Button prompts show your rebound key or the pad you use.
+- New: snow and sand. Hoven's snow is a knee-deep layer (about 30 cm) with a trench the width of Ratchet, footprints, enemy tracks and fire that melts it; the sand of Veldin, Aridia and the Pokitaru beach takes tracks. Options > Graphics > Snow & sand (Off / Low / Medium / High, default High; the Graphics presets set it).
+- New: craters. Explosions on that snow or sand, and on dirt (the Novalis paths, Aridia, Kerwan, Eudora, Rilgar and more), dig a bowl; several craters stay at once and a bomb in a crater makes it deeper. Blasts throw up clumps, powder and dust coloured like the ground. Ratchet and the enemies step down into a crater (Options > Game > Craters, On by default; Off = the game runs exactly as before). Finer settings are in the launcher.
+- New: Surface detail (bump mapping, also in RAC-RS 2). Walls, floors and rocks get a fine grain and a relief made from their own textures, so flat surfaces look less painted-on. Options > Graphics > Surface detail: Off / Detail / Detail + Bump (default Detail + Bump; Off = the PS2 look); the Graphics presets set it (Low Off, Medium Detail, High and up Detail + Bump).
+- New: Arsenal Mastery 2016 (a second mod, off by default; switch it on in Options > Mods or on the launcher's Mods tab): hexagon upgrade paths, 45 special powers, Raritanium Shards dropped by enemies (every enemy drops at least one; setting "Shards per enemy (at least)"), an Upgrade button in Pause > Weapons (key U), the game's own menu sounds. Its setting Enemies x1 / x2 / x4 adds copies of the enemies, made by the game's own enemy code: they fight, can be killed, drop Shards and give weapon experience; bosses, scripted fights, spawners and enemies tied to other objects stay single (x1, the default, is the game as it is). Arsenal Mastery (the first mod) got small fixes.
+- New: OpenRAC mods (mod interface 1.42) load: Xbox Icons, Ammo Max, Lock Strafe, Live Splits, Difficulty and Button Swap. A mod that needs something we do not offer yet is refused, and Options > Mods says why. For mod makers: more hook points, PNG pictures, keyboard and mouse, sharp text; the loader (OmniLoader 0.2.2, host ABI 1.8) can copy a live enemy, warns once per refused function and hooks functions the game moves between levels.
+- Changed: "View game" in the pause menu is sharp; the dark shade left of the pause and title pages is smooth (160 steps, were 32 bands). The Achievements list shows the newest unlocks first.
+- Changed: rows that do nothing in the current setup are greyed out and keep their value (Render scale under FSR / DLSS, Fur style with Fur Off, Lock-on strength with Strafe aiming Off, Surface detail while Lighting is Classic).
+- Changed: frame generation with an fps cap counts the frames you see (#102). Movie sound follows the Sound Effects bar (#122) and 44.1 kHz movies sound at their own speed (#7).
+- Changed: snow and sand: low flat plates and scenery standing on the snow stay uncovered, and crates, enemies and pickups on it leave no bare patch; craters keep their depth after a quick load (F9) or a death.
+- Changed: the Modern 2.0 pause pages follow a window resize or a switch to fullscreen.
+- Changed: less work per frame: an unchanged pause or Options page and the ocean are not rebuilt, and the sharp HUD is handed over without a copy.
+- Changed: RAC-RS Launcher 0.1.10 has rows for Menu style, Snow & sand, Surface detail and the mods.
+
+### Fixes
+
+Problems of v0.5.1 that are fixed.
+
+- Fixed: DirectX 12: hatching on Ratchet's helmet and on Clank (#101). The Walloper's fist was not drawn (#97, #119).
+- Fixed: USA disc: Gaspar's lava, Veldin orbit's water, Hoven's ice and Kalebo III's glass were missing (#81, #105, #92).
+- Fixed: Title > Options > Video box did nothing (#103). The pause Map tab with a controller (#104).
+- Fixed: wrong leaves on metal (#123). Aridia's Trespasser puzzle with HUD Corners was stretched (#96).
+- Fixed: a save that Windows refuses for a moment (antivirus, a full disk, the file open elsewhere) is tried again after 2, 4, 8 and 16 s, then every 30 s and once more when you quit (v0.5.1 kept it only in memory until the next save).
+- Fixed: rare one-frame camera faults (a 180-degree turn when the camera was handed back, the ship turret's mouse) and a crash on a broken object-table word in the crosshair test.
+- Fix attempts, reporters please confirm: the menu waiting for a key release (#115), hoverboard R2 (#91), the blue look in Rilgar (#90, #110), the Intel HD 520 start (#98), the classic strafe snap (#109).
+
+### Known issues
+
+- Not fixed: hang after dying (#126, not reproduced; the log now names where the game stops), black travel after a movie (#74), the Gaspar robots' gun drawn in the wrong place for a moment (#97), boots sunk into the ground (#120), water when looking down at it (#70), the classic menu's mouse picking a row late (#107), AMD RX 6600 textures (#93).
+- On a game started from one of the developer's savestates the snow and sand layer shows only after the next level load.
+- The Linux build has no profile-guided speed boost (PGO).
+
+
 ## v0.5.1
 
 - Updating from v0.5.0 keeps your saves and settings. Your key settings and controller settings are converted to the new controls on the first start (nothing to redo).

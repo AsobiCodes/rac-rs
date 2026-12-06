@@ -167,7 +167,7 @@ impl WaterFx {
 			p_fall,
 			fall_dummy,
 			fall_verts: Vec::new(),
-			fall: None,
+			fall: None, fall_bufs: None,
 			sheet_mem: SheetMem::default(),
 			sheet_level: usize::MAX,
 			shore_game: usize::MAX,

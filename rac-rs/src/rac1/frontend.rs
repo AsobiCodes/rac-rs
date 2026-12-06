@@ -892,7 +892,7 @@ impl Menu {
 			Page::Options => vec![t(LANGUAGE), t(VIDEO), t(SOUND)],
 			Page::Language => crate::frontend_lang::rows(&self.lang_rows).into_iter().map(t).collect(),
 			Page::Video => vec![(format!("{}  {}", text.get(VIDEO_MODE), text.get(if s.hz60 { HZ60 } else { HZ50 })), true)],
-			Page::Graphics => crate::retail::pcext::title_rows().into_iter().map(|(label, value)| (format!("{}  {}", text.get(label), text.get(value)), true)).collect(),
+			Page::Graphics => crate::retail::pcext::title_rows().into_iter().map(|(label, value)| (format!("{}  {}", text.get(label), text.get(value)), !crate::retail::pcext::deadrows::row_dead(label))).collect(), // J4: a dead row takes retail's not-selectable colours
 			Page::Sound => {
 				let mut v: Vec<(String, bool)> = SOUND_ROWS.iter().map(|&id| t(id)).collect();
 				v[2].0 = format!("{}  {}", v[2].0, text.get(if s.stereo { STEREO } else { MONO }));

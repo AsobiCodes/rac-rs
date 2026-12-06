@@ -99,7 +99,7 @@ impl Pipe {
         }
         f.vu_errors = self.vu.st.errors;
         // RAC_GSFULL_QDUMP=<file>: the field's GS qwords (debug; overwritten each field).
-        if let Some(p) = std::env::var_os("RAC_GSFULL_QDUMP") {
+        if let Some(p) = env_once(&QDUMP, "RAC_GSFULL_QDUMP") {
             let b: Vec<u8> = f.qs.iter().flat_map(|x| x.to_le_bytes()).collect();
             let _ = std::fs::write(p, b);
         }
@@ -338,7 +338,7 @@ pub fn start(state: &str) -> Option<(SyncSender<FieldIn>, Arc<GsFull>)> {
                     );
                 }
                 // RAC_GSFULL_BUFDUMP=FIELD:DIR (debug): the CRTC registers and the buffers at FBP 0, 0x80, 0xf0 of that field as RGBA.
-                if let Ok(v) = std::env::var("RAC_GSFULL_BUFDUMP") {
+                if let Some(v) = env_once(&BUFDUMP, "RAC_GSFULL_BUFDUMP") {
                     if let Some((n, d)) = v.split_once(':') {
                         if n.parse::<u64>().ok() == Some(f.field as u64) {
                             let _ = std::fs::create_dir_all(d);
@@ -365,4 +365,12 @@ pub fn start(state: &str) -> Option<(SyncSender<FieldIn>, Arc<GsFull>)> {
         })
         .ok()?;
     Some((tx, shared))
+}
+
+/// [b104 RV3-F5] Per-field debug switches, read from the environment once (each lookup took the env lock).
+static QDUMP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static BUFDUMP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn env_once(c: &'static std::sync::OnceLock<Option<String>>, key: &str) -> Option<&'static str> {
+    c.get_or_init(|| std::env::var(key).ok()).as_deref()
 }

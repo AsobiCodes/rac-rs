@@ -231,6 +231,37 @@ fn pack_caps(cols: &[[f32; 4]]) -> Option<[u32; 64]> {
 	Some(out)
 }
 
+/// One vertex's 8 static words (base xyz, morph xyz, slot word: x | y << 8 | z << 16 | fat << 24 | Q-dependent << 25, 0) and
+/// whether it is inside the proven domain.
+fn stat_words(base: [f32; 3], morph: [f32; 3], slot: ties::TieSlot, qdep: bool) -> ([u32; 8], bool) {
+	let ([x, y, z], fat) = slot;
+	let ok = [x, y, z].iter().all(|&s| s < 64) && base.iter().all(|&c| dom(c)) && morph.iter().all(|&c| dom_morph(c));
+	let mut s = [0u32; 8];
+	for c in 0..3 {
+		s[c] = base[c].to_bits();
+		s[3 + c] = morph[c].to_bits();
+	}
+	s[6] = (x & 255) as u32 | ((y & 255) as u32) << 8 | ((z & 255) as u32) << 16 | (fat as u32) << 24 | (qdep as u32) << 25;
+	(s, ok)
+}
+
+/// [PC] b60 T: a tie a game moved at run time (`Gpu::move_tie`, gpu/pack_feed.rs). Its file vertices per LOD (positions, geomorph
+/// deltas, normals), its file cull record and shadow boxes, the GPU rewrite's domain flags before `TieGpu::hold`, the affine
+/// (`Affine`, from the file place) it stands at now with its normal matrix, and per LOD the affine its vertices were last placed
+/// with (None = never: they are still at the file place). Only the LOD `cull_ties` draws (LOD 0 when undrawn, the one the sun
+/// shadows cast with) is placed, once per new affine.
+pub(super) struct TieHome {
+	pub base: [Vec<[f32; 3]>; 3],
+	pub morph: [Vec<[f32; 3]>; 3],
+	pub normal: [Vec<[f32; 3]>; 3],
+	pub cull: ties::TieCull,
+	pub boxes: [Option<super::sunshadow::bounds::Aabb>; 3],
+	pub gpu_ok: [bool; 3],
+	pub want: [f64; 12],
+	pub nrm: [[f64; 3]; 3],
+	pub placed: [Option<[f64; 12]>; 3],
+}
+
 pub(super) struct TieGpu {
 	pipeline: wgpu::ComputePipeline,
 	bgl: wgpu::BindGroupLayout,
@@ -277,18 +308,12 @@ impl TieGpu {
 		for (i, r3) in vranges.iter().enumerate() {
 			for (lod, r) in r3.iter().enumerate() {
 				for k in r.clone() {
-					let ([x, y, z], fat) = slots[k];
-					let ok = [x, y, z].iter().all(|&s| s < 64) && base[k].iter().all(|&c| dom(c)) && morph[k].iter().all(|&c| dom_morph(c));
+					let (words, ok) = stat_words(base[k], morph[k], slots[k], qdep[k]);
 					if !ok && range_ok[i][lod] && stats_on() {
 						eprintln!("tiegpu: range ({i},{lod}) out of domain at vertex {k}: base {:?} morph {:?} slot {:?}", base[k], morph[k], slots[k]);
 					}
 					range_ok[i][lod] &= ok;
-					let s = &mut stat[k * 8..k * 8 + 8];
-					for c in 0..3 {
-						s[c] = base[k][c].to_bits();
-						s[3 + c] = morph[k][c].to_bits();
-					}
-					s[6] = (x & 255) as u32 | ((y & 255) as u32) << 8 | ((z & 255) as u32) << 16 | (fat as u32) << 24 | (qdep[k] as u32) << 25;
+					stat[k * 8..k * 8 + 8].copy_from_slice(&words);
 				}
 			}
 		}
@@ -341,6 +366,20 @@ impl TieGpu {
 				}
 				None => self.caps_ok[i] = false,
 			}
+		}
+	}
+
+	/// [PC] b60 T: instance `i` was moved at run time (`Gpu::move_tie`, gpu/pack_feed.rs): its ranges stay on the CPU rewrite while
+	/// it is away from its file place (the static words keep the file vertices, so they are never rewritten). Returns the domain
+	/// flags to give back on `release`.
+	pub fn hold(&mut self, i: usize) -> [bool; 3] {
+		self.range_ok.get_mut(i).map_or([false; 3], |r| std::mem::replace(r, [false; 3]))
+	}
+
+	/// [PC] b60 T: instance `i` is back at its file place, its static words are right again: `ok` from `hold`.
+	pub fn release(&mut self, i: usize, ok: [bool; 3]) {
+		if let Some(r) = self.range_ok.get_mut(i) {
+			*r = ok;
 		}
 	}
 
@@ -585,5 +624,22 @@ impl TieGpu {
 	/// the mirror is stale.
 	pub fn dirty_mirror(&self) -> bool {
 		self.any_dirty
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn stat_words_pack_base_morph_and_the_slot_word() {
+		let (w, ok) = stat_words([1.0, -2.5, 300.0], [0.0, 0.5, -1.0], ([3, 63, 7], true), true);
+		assert!(ok);
+		assert_eq!(&w[..6], &[1.0f32.to_bits(), (-2.5f32).to_bits(), 300.0f32.to_bits(), 0, 0.5f32.to_bits(), (-1.0f32).to_bits()]);
+		assert_eq!(w[6], 3 | 63 << 8 | 7 << 16 | 1 << 24 | 1 << 25);
+		assert_eq!(w[7], 0);
+		// A slot past 63 or a tiny base component leaves the proven domain.
+		assert!(!stat_words([1.0; 3], [0.0; 3], ([64, 0, 0], false), false).1);
+		assert!(!stat_words([1e-30, 0.0, 0.0], [0.0; 3], ([0, 0, 0], false), false).1);
 	}
 }

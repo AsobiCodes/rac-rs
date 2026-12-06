@@ -1120,7 +1120,8 @@ impl SpuVoices {
             *s = Spu2Voice::load(i);
         }
         for b in &mut self.banks {
-            *b = i.opt_u32().map(|h| (h, banks.get(h).unwrap_or_else(|| panic!("savestate: voice bank {h:#x} not loaded")).clone()));
+            // A bank the game freed while its voice still played (a level change): the table no longer has it, the voice ends.
+            *b = i.opt_u32().and_then(|h| banks.get(h).map(|x| (h, x.clone())));
         }
         for r in &mut self.ranges {
             *r = (i.i16(), i.i16());

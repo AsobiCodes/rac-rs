@@ -7,7 +7,8 @@ use rac_engine::ui::{Cost, Needs, NeedsRule, UiRow, T5};
 const CAMERAS: &[T5] = &[["Classic", "Classique", "Klassisch", "Cl\u{e1}sica", "Classica"], ["Static", "Fixe", "Statisch", "Est\u{e1}tica", "Statica"], ["Smooth", "Fluide", "Sanft", "Suave", "Fluida"]];
 const STRAFES: &[T5] = &[["Raised", "Sur\u{e9}lev\u{e9}e", "Erh\u{f6}ht", "Elevada", "Rialzata"], ["Shoulder", "\u{c9}paule", "Schulter", "Hombro", "Spalla"], ["Steady", "Stable", "Ruhig", "Estable", "Stabile"], OFF];
 const LOCKONS: &[T5] = &[["Auto", "Auto", "Auto", "Auto", "Auto"], ON, OFF];
-const STYLES: &[T5] = &[["Modern", "Moderne", "Modern", "Moderno", "Moderno"], CLASSIC];
+/// [b87 N] Menu style: Modern, Original (the HUD row's word, rows_display.rs), Classic (`style::MODERN` / `ORIGINAL` / `CLASSIC`).
+const STYLES: &[T5] = &[["Modern 2.0", "Moderne 2.0", "Modern 2.0", "Moderno 2.0", "Moderno 2.0"], ["Original", "Original", "Original", "Original", "Originale"], CLASSIC];
 
 pub static CAMERA: [UiRow; 2] = [
 	row(
@@ -152,11 +153,11 @@ pub static MENUS: [UiRow; 1] = [
 		CH,
 		["Menu style", "Style des menus", "Men\u{fc}stil", "Estilo de men\u{fa}s", "Stile dei menu"],
 		[
-			"Modern is this menu. Classic brings back the original-style option pages.",
-			"Moderne est ce menu. Classique ram\u{e8}ne les pages d'options dans le style d'origine.",
-			"Modern ist dieses Men\u{fc}. Klassisch bringt die Optionsseiten im Originalstil zur\u{fc}ck.",
-			"Moderno es este men\u{fa}. Cl\u{e1}sico recupera las p\u{e1}ginas de opciones al estilo original.",
-			"Moderno \u{e8} questo menu. Classico riporta le pagine delle opzioni in stile originale.",
+			"Modern is this menu. Original brings back the game's own screens and keeps this page for the PC options. Classic also brings back the original-style option pages.",
+			"Moderne est ce menu. Original ram\u{e8}ne les \u{e9}crans du jeu et garde cette page pour les options PC. Classique ram\u{e8}ne aussi les pages d'options dans le style d'origine.",
+			"Modern ist dieses Men\u{fc}. Original bringt die Bildschirme des Spiels zur\u{fc}ck und beh\u{e4}lt diese Seite f\u{fc}r die PC-Optionen. Klassisch bringt auch die Optionsseiten im Originalstil zur\u{fc}ck.",
+			"Moderno es este men\u{fa}. Original recupera las pantallas del juego y mantiene esta p\u{e1}gina para las opciones de PC. Cl\u{e1}sico tambi\u{e9}n recupera las p\u{e1}ginas de opciones al estilo original.",
+			"Moderno \u{e8} questo menu. Originale riporta le schermate del gioco e tiene questa pagina per le opzioni PC. Classico riporta anche le pagine delle opzioni in stile originale.",
 		],
 		STYLES,
 		0,

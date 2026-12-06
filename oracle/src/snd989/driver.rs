@@ -225,6 +225,16 @@ pub fn open_iso() -> Option<std::fs::File> {
 /// The VAG file of a stream: its header and its payload (the ADPCM blocks after the 0x30-byte header). The payload is read
 /// from the disc image at run time, never bundled (stage 11).
 pub fn read_vag_payload(iso: &mut Option<std::fs::File>, lba: u32, ring: u16) -> Option<(VagInfo, Vec<u8>)> {
+    let (info, at) = vag_payload_at(iso, lba, ring)?;
+    let f = iso.as_mut()?;
+    let mut data = vec![0u8; info.data_bytes as usize];
+    f.seek(SeekFrom::Start(at)).ok()?;
+    f.read_exact(&mut data).ok()?;
+    Some((info, data))
+}
+
+/// The header part of [`read_vag_payload`]: the VAG header, the byte offset of the payload in the image, the size cap.
+fn vag_payload_at(iso: &mut Option<std::fs::File>, lba: u32, ring: u16) -> Option<(VagInfo, u64)> {
     let info = read_vag(iso, lba, ring)?;
     let f = iso.as_mut()?;
     let mut sec = vec![0u8; SECTOR];
@@ -234,10 +244,71 @@ pub fn read_vag_payload(iso: &mut Option<std::fs::File>, lba: u32, ring: u16) ->
     if info.data_bytes > 0x0400_0000 {
         return None;
     }
-    let mut data = vec![0u8; info.data_bytes as usize];
-    f.seek(SeekFrom::Start(lba as u64 * SECTOR as u64 + off as u64 + 0x30)).ok()?;
-    f.read_exact(&mut data).ok()?;
-    Some((info, data))
+    Some((info, lba as u64 * SECTOR as u64 + off as u64 + 0x30))
+}
+
+/// [PC] (speed, RV7b-F2) [`read_vag_payload`] with the payload (up to ~10 MB per stereo music part) read on a helper thread
+/// through its own handle to the image, so a cold disc read does not stall the game thread at cid 44. The header checks
+/// run here, and the payload's last byte must lie inside the image, so the thread's read can fail only on an I/O error.
+/// None = no helper (any check failed, no own handle, no thread): the caller reads synchronously, which gives exactly the
+/// old answer. The bytes are joined at their first use (`streams::ready`, the key-on), never seen by the model earlier.
+pub fn spawn_vag_payload(iso: &mut Option<std::fs::File>, lba: u32, ring: u16) -> Option<(VagInfo, super::streams::PayloadJob)> {
+    let (info, at) = vag_payload_at(iso, lba, ring)?;
+    let f = iso.as_ref()?;
+    if f.metadata().ok()?.len() < at + info.data_bytes as u64 {
+        return None;
+    }
+    let own = own_handle(f)?;
+    let n = info.data_bytes as usize;
+    let job = std::thread::Builder::new().name("snd-vag".into()).spawn(move || read_at(own, at, n)).ok()?;
+    Some((info, job))
+}
+
+/// `n` bytes of `f` from byte `at`.
+fn read_at(f: std::fs::File, at: u64, n: usize) -> Option<Vec<u8>> {
+    let mut data = vec![0u8; n];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        f.read_exact_at(&mut data, at).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut f = f;
+        f.seek(SeekFrom::Start(at)).ok()?;
+        f.read_exact(&mut data).ok()?;
+    }
+    Some(data)
+}
+
+/// A second handle to the image that never moves the game thread's file position (its `seek` + `read_exact` pairs must
+/// not race the helper). Windows: `ReOpenFile` = a new file object with its own position (a `try_clone` would share it).
+/// Unix: a clone read only with `read_exact_at` (pread leaves the shared offset alone).
+fn own_handle(f: &std::fs::File) -> Option<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn ReOpenFile(h: *mut std::ffi::c_void, access: u32, share: u32, flags: u32) -> *mut std::ffi::c_void;
+        }
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const SHARE_READ_WRITE_DELETE: u32 = 7;
+        let h = unsafe { ReOpenFile(f.as_raw_handle() as *mut std::ffi::c_void, GENERIC_READ, SHARE_READ_WRITE_DELETE, 0) };
+        if h.is_null() || h as isize == -1 {
+            return None;
+        }
+        Some(unsafe { std::fs::File::from_raw_handle(h as _) })
+    }
+    #[cfg(unix)]
+    {
+        f.try_clone().ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = f;
+        None
+    }
 }
 
 // ---------------------------------------------------------------- the driver
@@ -274,6 +345,8 @@ pub struct Inner {
     pub out: SndOut,
     /// Load problems and unknown requests (diagnostics, not saved).
     pub notes: Vec<String>,
+    /// The disc was asked once for the R250 table (`seed_rng_from_disc`). Not saved: a loaded state asks again.
+    rng_tried: bool,
 }
 
 impl Inner {
@@ -297,6 +370,7 @@ impl Inner {
             tick_off_vb: 0,
             out: SndOut::default(),
             notes: Vec::new(),
+            rng_tried: false,
         }
     }
 
@@ -462,9 +536,29 @@ impl Inner {
         let mut iso = open_iso();
         let Some((info, data)) = read_vag_payload(&mut iso, lba, 0) else { return false };
         self.vags.insert(lba, info);
+        self.streams.pending.remove(&lba);
         self.streams.payload.insert(lba, std::sync::Arc::new(data));
         let Inner { streams, drv, .. } = self;
         streams.adopt_playing(now, &mut drv.voices, h, lba, 0x20 | if flags & 1 != 0 { 4 } else { 0 }, vol.max(0) as u32, state & 0x8000 != 0)
+    }
+
+    /// A driver with the all-zero R250 table (a cold R&C2 boot has no module in IOP RAM, `adopt_with`; or a state / quick save
+    /// that stored such a table) gets the disc module's initial table, index 0, once (`disc_rng`, GitHub rac-rs2#19). Asked from
+    /// the first global bank load and from every `command` (the first one after a load is the one that matters). A table that
+    /// is not all zero (R&C1's cold boot is seeded by its pack, states have their own) is never replaced; a disc without the
+    /// module pack (R&C1) leaves the zero table plus a note.
+    fn seed_rng_from_disc(&mut self, f: &mut std::fs::File) {
+        if self.rng_tried || self.drv.core.rng.state().0.iter().any(|&v| v != 0) {
+            return;
+        }
+        self.rng_tried = true;
+        match super::disc_rng::rc2_disc_rng(f) {
+            Some(r) => {
+                self.drv.core.rng = r;
+                self.notes.push("R250 table taken from the disc's 989snd module pack (MISC.WAD+10)".into());
+            }
+            None => self.notes.push("no 989snd module on the disc: the R250 table stays zero".into()),
+        }
     }
 
     /// Put a parsed bank under `handle` (or a fresh one) and allocate its SPU2 RAM.
@@ -486,6 +580,7 @@ impl Inner {
             match iso.as_mut() {
                 None => Err("no disc image (ORACLE_ISO)".into()),
                 Some(f) => {
+                    self.seed_rng_from_disc(f);
                     let mut d = IsoSectors(f);
                     (|| {
                         let first = d.read_sectors(arg, 1).ok_or("global bank: disc read failed")?;
@@ -510,6 +605,29 @@ impl Inner {
             }
             Err(e) => {
                 self.notes.push(format!("bank load fno {fno:#x} arg {arg:#x}: {e}"));
+                0
+            }
+        }
+    }
+
+    /// R&C2 RPC fno 0x59 (loader server 0x123457; boot FUN_00132738): a bank from IOP RAM at `arg`, where the EE parked it with
+    /// sceSifSetDma first (the gadget / weapon sound bank, FUN_00294a90: DMA of the bank's sectors to the staging area, then this
+    /// call). The EE patches the container header before the DMA (data size word +0x14 = 0xc000, FUN_00294a90), so the container
+    /// length is the one the header now names. The DMA itself covers only entry[+0x10] << 11 bytes (e.g. 0x8800), so the tail of the
+    /// 0xc000-byte container is whatever the staging slot held before (the previous gadget bank), as on retail (989snd also takes
+    /// 0xc000); only bytes past the end of IOP RAM read as zero here. The bank is registered as `BankKind::Iop`, not `Level`, so
+    /// `Banks::handle_of_kind(Level)` stays the level's own bank. The reply is the new bank's handle
+    /// (0 = the bank did not parse); the EE sends it back in every play and in the unload (cid 6) when the weapon changes.
+    pub fn load_bank_iop(&mut self, arg: u32, iop: &[u8]) -> u32 {
+        let at = |len: usize| -> Vec<u8> {
+            let a = (arg & 0x1f_ffff) as usize;
+            (0..len).map(|k| iop.get(a + k).copied().unwrap_or(0)).collect()
+        };
+        let res = Bank::container_len(&at(0x18)).and_then(|n| if n > 0x20_0000 { Err(format!("container of {n:#x} bytes")) } else { Bank::parse(&at(n)) });
+        match res {
+            Ok(bank) => self.add_bank(BankKind::Iop, bank, None),
+            Err(e) => {
+                self.notes.push(format!("bank load from IOP {arg:#x}: {e}"));
                 0
             }
         }
@@ -567,6 +685,9 @@ impl Inner {
     /// One sound command at the tick boundary of field `vb`. `d` = the six data words (cid 44 reads seven). None = not a
     /// command of the driver model (reverb, plain disc reads and anything unknown stay with the caller).
     pub fn command(&mut self, vb: u32, cid: i16, d: &[u32; 7], iso: &mut Option<std::fs::File>) -> Option<u32> {
+        if let Some(f) = iso.as_mut() {
+            self.seed_rng_from_disc(f);
+        }
         self.advance_to(vb);
         let stream = |h: u32| (h >> 24) & 0x1f == 4;
         let r = match cid {
@@ -664,8 +785,11 @@ impl Inner {
                 let a = PlayVag::cid44(d);
                 for (lba, ring) in [(a.lba, a.ring[0]), (a.lba_r, a.ring[1])] {
                     if lba != 0 {
-                        if !self.streams.payload.contains_key(&lba) {
-                            if let Some((i, data)) = read_vag_payload(iso, lba, ring) {
+                        if !self.streams.has_payload(lba) {
+                            if let Some((i, job)) = spawn_vag_payload(iso, lba, ring) {
+                                self.vags.insert(lba, i);
+                                self.streams.keep_payload_job(lba, job, [a.lba, a.lba_r]);
+                            } else if let Some((i, data)) = read_vag_payload(iso, lba, ring) {
                                 self.vags.insert(lba, i);
                                 self.streams.keep_payload(lba, std::sync::Arc::new(data), [a.lba, a.lba_r]);
                             }
@@ -708,14 +832,39 @@ impl Inner {
 /// The R250 state of the module in an IOP RAM image: the table and index word at `MODULE_BASE` (verified against the
 /// module's cosine table), else found through that table anywhere in the image.
 pub fn rng_from_iop(iop: &[u8]) -> Option<Rng250> {
-    let cos: Vec<u8> = (0..64).flat_map(|i| (((0x7fff as f64) * (2.0 * std::f64::consts::PI * i as f64 / 2048.0).cos()) as i16).to_le_bytes()).collect();
-    let ok = |base: usize| iop.get(base + 0x17d60..base + 0x17d60 + cos.len()) == Some(&cos[..]) && base + INDEX_ADDR as usize + 4 <= iop.len() && base + TABLE_ADDR as usize + 2 * LEN <= iop.len();
-    let base = if ok(MODULE_BASE as usize) {
+    // R&C1 exact by construction: an image whose R&C1 module sits at the fixed base (its cosine table at MODULE_BASE + 0x17d60) gets the
+    // R&C1 lookup alone, whatever the R&C2-layout word holds. R&C2 images never have that cosine there.
+    if r1_at_module_base(iop) {
+        return rng_from_iop_r1(iop);
+    }
+    // Otherwise R&C2's layout first: its index word at sine + 0x11f0 is a real index (< 250) only in an R&C2 module, while the R&C1
+    // lookup reads sine + 0x11e0 and accepts any word < 250, which in an R&C2 image is foreign data (a table shifted by 8 entries).
+    super::disc_rng::rng_from_ram_image(iop).or_else(|| rng_from_iop_r1(iop))
+}
+
+/// R&C1's cosine table (the first 64 entries), the anchor of its module.
+fn r1_cos() -> Vec<u8> {
+    (0..64).flat_map(|i| (((0x7fff as f64) * (2.0 * std::f64::consts::PI * i as f64 / 2048.0).cos()) as i16).to_le_bytes()).collect()
+}
+
+/// Whether R&C1's module sits at the fixed `MODULE_BASE` of this image (its cosine table there, table and index in range).
+fn r1_at_module_base(iop: &[u8]) -> bool {
+    let cos = r1_cos();
+    r1_base_ok(iop, &cos, MODULE_BASE as usize)
+}
+
+fn r1_base_ok(iop: &[u8], cos: &[u8], base: usize) -> bool {
+    iop.get(base + 0x17d60..base + 0x17d60 + cos.len()) == Some(cos) && base + INDEX_ADDR as usize + 4 <= iop.len() && base + TABLE_ADDR as usize + 2 * LEN <= iop.len()
+}
+
+fn rng_from_iop_r1(iop: &[u8]) -> Option<Rng250> {
+    let cos = r1_cos();
+    let base = if r1_base_ok(iop, &cos, MODULE_BASE as usize) {
         MODULE_BASE as usize
     } else {
         let p = iop.windows(cos.len()).position(|w| w == &cos[..])?;
         let b = p.checked_sub(0x17d60)?;
-        if !ok(b) {
+        if !r1_base_ok(iop, &cos, b) {
             return None;
         }
         b
@@ -867,7 +1016,11 @@ impl Snd989 {
         let cands = disc_banks();
         for _ in 0..r.len() {
             let h = r.u32();
-            let kind = if r.u8() == 0 { BankKind::Global } else { BankKind::Level };
+            let kind = match r.u8() {
+                0 => BankKind::Global,
+                2 => BankKind::Iop,
+                _ => BankKind::Level,
+            };
             let sig = Signature::load(&mut r);
             if !r.bool() {
                 i.banks.insert(kind, Bank::load(&mut r), Some(h));

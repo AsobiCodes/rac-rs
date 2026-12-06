@@ -9,6 +9,7 @@ pub(super) mod pmemo;
 mod fastfill;
 mod par_misc;
 mod prof_coarse;
+mod tri_span;
 use par_misc::to_rgba;
 #[cfg(test)]
 mod fastfill_tests;
@@ -18,6 +19,7 @@ pub(super) mod gpu_repl;
 pub(super) mod cpu_repl;
 pub(super) mod gpu_shared;
 pub(super) mod gpu_span;
+mod hd_z;
 #[cfg(test)]
 mod gpu_shared_tests;
 #[cfg(test)]
@@ -716,8 +718,12 @@ impl Gs {
             }
         };
         let (ua, ub, va, vb) = if fst { (pa.u, pb.u, pa.v, pb.v) } else { (pa.s, pb.s, pa.t, pb.t) };
-        let cols: Vec<(i32, f32)> = (ix0..ix1).map(|x| coord(x, x0, x1, ua, ub, sh.tw)).collect();
-        let rows: Vec<(i32, f32)> = (iy0..iy1).map(|y| coord(y, y0, y1, va, vb, sh.th)).collect();
+        let mut uv = std::mem::take(&mut self.sprite_uv); // [PC] b106 FPS1: one kept scratch, the same values as two new Vecs
+        uv.clear();
+        uv.extend((ix0..ix1).map(|x| coord(x, x0, x1, ua, ub, sh.tw)));
+        let nc = uv.len();
+        uv.extend((iy0..iy1).map(|y| coord(y, y0, y1, va, vb, sh.th)));
+        let (cols, rows) = uv.split_at(nc);
         let row = |y: i32| {
             if y < 0 {
                 return;
@@ -752,6 +758,7 @@ impl Gs {
         } else {
             (iy0..iy1).for_each(row);
         }
+        self.sprite_uv = uv;
         self.pm_end(tok);
     }
 
@@ -777,27 +784,19 @@ impl Gs {
         let (sh, pt) = (Sh::new(st, &vw), Pt::new(st, &vw));
         let vpx = fastfill::VramPx::new(st, &vw);
         let (fst, fog, zon) = (st.at & 0x100 != 0, st.at & 0x20 != 0, st.zb.is_some());
-        let neg = area < 0.0;
+        let (neg, ed) = (area < 0.0, tri_span::Edges::new(&p, (minx, maxx, miny, maxy)));
         let row = |y: i32| {
             let fy = y as f32;
+            let mut seen = false;
             for x in minx..=maxx {
-                let fx = x as f32;
-                // w0 = n0 / area is negative exactly when n0 is nonzero with the sign opposite to the area's (no
-                // underflow: the numerators are multiples of 2^-8 or zero), so the outside pixels skip the division.
-                let n0 = (p[1].0 - fx) * (p[2].1 - fy) - (p[2].0 - fx) * (p[1].1 - fy);
-                if n0 != 0.0 && n0.is_sign_negative() != neg {
+                // [RV3b-F2] Past the span: stop once the rest of the row is proven outside (tri_span; same pixels).
+                let Some((w0, w1, w2)) = tri_span::bary(&p, area, neg, x as f32, fy) else {
+                    if seen && ed.gone(x, y) {
+                        break;
+                    }
                     continue;
-                }
-                let n1 = (p[2].0 - fx) * (p[0].1 - fy) - (p[0].0 - fx) * (p[2].1 - fy);
-                if n1 != 0.0 && n1.is_sign_negative() != neg {
-                    continue;
-                }
-                let w0 = n0 / area;
-                let w1 = n1 / area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                    continue;
-                }
+                };
+                seen = true;
                 // The same sums as the oracle's mix (w0 * a + w1 * b + w2 * c, left to right); the fields the pixel
                 // does not read (the other coordinate set, the fog factor when there is no fog) are left out.
                 let mix = |a: f32, b: f32, c: f32| w0 * a + w1 * b + w2 * c;

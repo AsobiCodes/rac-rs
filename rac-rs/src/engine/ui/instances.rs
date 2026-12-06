@@ -5,7 +5,7 @@
 use super::font::{role_index, FontSet};
 use super::glyph_cache::{GlyphCache, GlyphKey, SUBS};
 use super::kit::Scale;
-use super::prim::{Align, FontRole, GlyphKind, Prim, Rect, Rgba, TextRun};
+use super::prim::{Align, Border, FontRole, Glow, GlyphKind, Prim, Rect, Rgba, TextRun};
 use super::shapes::Shape;
 
 /// `Inst::q.z` (the same numbers as `K_*` in ui.wgsl; a test compares them).
@@ -13,6 +13,15 @@ pub const K_RRECT: f32 = 0.0;
 pub const K_TEXT: f32 = 1.0;
 /// A picture of the image atlas (`images.rs`): `uv` = u0, v0, u1, v1, `q.x` the corner radius.
 pub const K_IMAGE: f32 = 2.0;
+/// [b100 E1] A box with two cut corners (`Prim::Chamfer`): `fill` = top colour, `uv` = bottom colour, `border` = border colour,
+/// `q` = cut, border width, kind, -.
+pub const K_CHAMFER: f32 = 3.0;
+/// [b100 E1] A piece of the skin art (`skin_art.rs`, its own texture per piece): `uv` = u0, v0, u1, v1, `fill` = tint, `q.w` = the
+/// `skin_art::Art` id.
+pub const K_ART: f32 = 4.0;
+/// [b100 E1] The outer glow of a chamfer box, drawn right before it: `rect` / `q.x` = the box and its cut, `fill` = glow colour,
+/// `q.w` = the glow radius in px (the quad grows by 1.5 x that).
+pub const K_GLOW: f32 = 5.0;
 /// `Inst::clip.z` when the instance has no clip.
 pub const NO_CLIP: [f32; 4] = [0.0, 0.0, -1.0, -1.0];
 pub const INST_BYTES: u64 = 112;
@@ -122,6 +131,19 @@ fn place_text(t: &TextRun, sc: &Scale, fonts: &FontSet, clip: &Option<Clip>, out
 	}
 }
 
+/// A full-height square strip (the page scrim's) takes whole-pixel edges: neighbouring strips then tile exactly, with no half-covered
+/// column between two of them (which would show as a faint line).
+/// Also the pieces a page cuts out of such a strip around a picture (rac2 `modern_load_page::with_picture`: above / below / beside the
+/// hole, much shorter than 9000 units): a narrow (<= 12 units) piece of the scrim colour (5, 8, 15) is snapped the same way.
+pub(super) fn snap_strip(w: Rect, design_h: f32, design_w: f32, scrim_colour: bool, radius: f32, border: bool) -> Rect {
+	let cut_piece = scrim_colour && design_w <= 12.0;
+	if radius != 0.0 || border || (design_h < 9000.0 && !cut_piece) {
+		return w;
+	}
+	let (x0, x1) = (w.x.round(), (w.x + w.w).round());
+	Rect::new(x0, w.y, (x1 - x0).max(0.0), w.h)
+}
+
 fn rrect(w: Rect, radius: f32, fill: Rgba, border: Option<(f32, Rgba)>, clip: &Option<Clip>) -> Option<Inst> {
 	if outside(clip, w.x, w.y, w.w, w.h) || w.w <= 0.0 || w.h <= 0.0 {
 		return None;
@@ -157,6 +179,38 @@ fn glyph(rect: Rect, kind: GlyphKind, colour: Rgba, sc: &Scale, fonts: &FontSet,
 			place_text(&run, sc, fonts, clip, out);
 		}
 	}
+}
+
+/// [b100 E1] A chamfer box at window pixels: its glow first (when asked), then the box. Cut and border are clamped to the box.
+#[allow(clippy::too_many_arguments)]
+fn chamfer(w: Rect, cut: f32, top: Rgba, bottom: Rgba, border: Option<Border>, glow: Option<Glow>, s: f32, clip: &Option<Clip>, out: &mut Vec<Item>) {
+	if w.w <= 0.0 || w.h <= 0.0 {
+		return;
+	}
+	let cut = (cut * s).clamp(0.0, w.w.min(w.h) * 0.5);
+	if let Some(g) = glow {
+		let r = g.radius * s;
+		let m = r * 1.5 + 1.0;
+		if r > 0.0 && g.colour.a > 0 && !outside(clip, w.x - m, w.y - m, w.w + 2.0 * m, w.h + 2.0 * m) {
+			let i = Inst { rect: [w.x, w.y, w.w, w.h], fill: g.colour.to_f32(), q: [cut, 0.0, K_GLOW, r], ..Default::default() };
+			out.push(Item::Inst(with_clip(i, clip)));
+		}
+	}
+	if outside(clip, w.x, w.y, w.w, w.h) {
+		return;
+	}
+	let (bw, bc) = border.map(|b| ((b.width * s).min(w.w.min(w.h) * 0.5), b.colour.to_f32())).unwrap_or((0.0, [0.0; 4]));
+	let i = Inst { rect: [w.x, w.y, w.w, w.h], fill: top.to_f32(), border: bc, q: [cut, bw, K_CHAMFER, 0.0], uv: bottom.to_f32(), ..Default::default() };
+	out.push(Item::Inst(with_clip(i, clip)));
+}
+
+/// [b100 E1] A skin-art piece at window pixels (None outside the clip, empty, or an unknown id). `uv` x, y, w, h -> u0, v0, u1, v1.
+fn art(w: Rect, id: u32, uv: [f32; 4], tint: Rgba, clip: &Option<Clip>) -> Option<Inst> {
+	if super::skin_art::Art::from_id(id).is_none() || outside(clip, w.x, w.y, w.w, w.h) || w.w <= 0.0 || w.h <= 0.0 {
+		return None;
+	}
+	let i = Inst { rect: [w.x, w.y, w.w, w.h], fill: tint.to_f32(), q: [0.0, 0.0, K_ART, id as f32], uv: [uv[0], uv[1], uv[0] + uv[2], uv[1] + uv[3]], ..Default::default() };
+	Some(with_clip(i, clip))
 }
 
 /// A picture as an instance (None when it lies outside the clip or is empty).
@@ -203,7 +257,7 @@ pub fn build_with(prims: &[Prim], sc: &Scale, fonts: &FontSet, cache: &mut Glyph
 			}
 			Prim::RRect { rect, radius, fill, border } => {
 				let b = border.map(|b| (b.width * sc.s, b.colour));
-				if let Some(i) = rrect(sc.to_window(*rect), radius * sc.s, *fill, b, &clip) {
+				if let Some(i) = rrect(snap_strip(sc.to_window(*rect), rect.h, rect.w, (fill.r, fill.g, fill.b) == (5, 8, 15), *radius, border.is_some()), radius * sc.s, *fill, b, &clip) {
 					items.push(Item::Inst(i));
 				}
 			}
@@ -217,6 +271,12 @@ pub fn build_with(prims: &[Prim], sc: &Scale, fonts: &FontSet, cache: &mut Glyph
 			}
 			Prim::Image { rect, id, radius, tint } => {
 				if let Some(i) = uv_of(*id).and_then(|uv| image(sc.to_window(*rect), radius * sc.s, uv, *tint, &clip)) {
+					items.push(Item::Inst(i));
+				}
+			}
+			Prim::Chamfer { rect, cut, top, bottom, border, glow } => chamfer(sc.to_window(*rect), *cut, *top, *bottom, *border, *glow, sc.s, &clip, &mut items),
+			Prim::Art { rect, id, uv, tint } => {
+				if let Some(i) = art(sc.to_window(*rect), *id, *uv, *tint, &clip) {
 					items.push(Item::Inst(i));
 				}
 			}

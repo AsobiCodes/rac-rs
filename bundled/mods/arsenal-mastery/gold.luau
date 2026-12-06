@@ -33,6 +33,7 @@ local held = nil -- name of the weapon whose flag mega.luau has cleared for a mo
 local adjusts = {} -- fn(spare) -> spare, see add_spare_adjust
 local last_pair = ""
 local hook_ok = true
+local paged = false -- 0.3.3: the Gold Bolts pause page is open: the mod-set flags are off meanwhile so Found / Used / Available read as in the game
 
 local function log(msg)
 	if api ~= nil then
@@ -85,7 +86,7 @@ end
 
 -- One pass over the weapons; returns how many flags it changed.
 local function sync()
-	if not playing() then
+	if not playing() or paged then
 		return 0
 	end
 	if not loaded then
@@ -238,6 +239,19 @@ function M.on_event(name, a)
 	elseif name == "saving" then
 		if loaded then
 			store_marks()
+		end
+	elseif name == "pause_page" then
+		-- the Found / Used / Available lines are on the pause Items page (id 6, named "items" by the binding; FUN_00291e40 [C])
+		local on_page = (a == "items" or a == "gold_bolts")
+		if on_page and not paged then
+			paged = true
+			for n in pairs(marks) do
+				local node = node_of(n)
+				if node ~= nil and node.gold ~= 0 then node.gold = 0 end
+			end
+		elseif not on_page and paged then
+			paged = false
+			dirty = true
 		end
 	elseif name == "setting" or name == "mode" or name == "level_loaded" then
 		dirty = true

@@ -107,6 +107,36 @@ pub struct Host {
 	pub pose_debug: Option<unsafe extern "C" fn(user: *mut c_void, moby: u32, on: i32) -> i32>,
 	// ---- ABI 1.6 (size 360): follow poses (pose_follow.rs, viewer/follow.rs). NULL, or beyond `size`: not supported.
 	pub pose_follow: Option<unsafe extern "C" fn(user: *mut c_void, item: u32, source: u32, from_joint: u32, to_joint: u32, flags: u32) -> i32>,
+	// ---- ABI 1.7 (size 384): play status, bolts, HUD text (host_play.rs, hud_text.rs). NULL, or beyond `size`: not supported.
+	pub play_status: Option<unsafe extern "C" fn(user: *mut c_void, out: *mut OmniPlay) -> i32>,
+	pub bolts: Option<unsafe extern "C" fn(user: *mut c_void, add: i32, total: *mut i32) -> i32>,
+	pub hud_text_set: Option<unsafe extern "C" fn(user: *mut c_void, owner: u32, lines: *const OmniHudText, count: i32) -> i32>,
+	// ---- ABI 1.8 (size 392): a copy of a live moby (spawn.rs). NULL, or beyond `size`: not supported.
+	/// 1 = copy made (`*out` = its moby address); 0 = refused (`why` = NUL-terminated reason, at most `cap` bytes); -1 = not on this game / no level.
+	pub moby_spawn_like: Option<unsafe extern "C" fn(user: *mut c_void, src: u32, pos3: *const f32, out: *mut u32, why: *mut c_char, cap: u32) -> i32>,
+}
+
+/// What the game is doing (ABI 1.7, 20 bytes) = `openrac_play_status`; see include/omniloader.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OmniPlay {
+	pub size: u32,
+	pub phase: i32,
+	pub level: i32,
+	pub levels: i32,
+	pub loads: u32,
+}
+
+/// One HUD text line (ABI 1.7, 84 bytes) = `openrac_hud_text`; see include/omniloader.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OmniHudText {
+	pub text: [u8; 64],
+	pub x: f32,
+	pub y: f32,
+	pub scale: f32,
+	pub rgba: [u8; 4],
+	pub flags: u32,
 }
 
 /// One joint override (ABI 1.4, 48 bytes); see include/omniloader.h.
@@ -181,9 +211,13 @@ pub const HOST_SIZE_V1_3: usize = 312;
 pub const HOST_SIZE_V1_4: usize = 352;
 /// ABI 1.6: through `pose_follow` (one more entry: 352 + 8; ABI 1.5 added no entry and kept 352). The size a host sets when the DLL's `omni_abi_minor` is 6 or more.
 pub const HOST_SIZE_V1_6: usize = 360;
-/// The highest minor ABI step this game's host serves (`host_size_for` gives `HOST_SIZE_V1_6` from here on). `rac-rs omni-host-abi` prints it
+/// ABI 1.7: through `hud_text_set` (three more entries: 360 + 3 x 8). The size a host sets when the DLL's `omni_abi_minor` is 7 or more.
+pub const HOST_SIZE_V1_7: usize = 384;
+/// ABI 1.8: through `moby_spawn_like` (one more entry: 384 + 8). The size a host sets when the DLL's `omni_abi_minor` is 8 or more.
+pub const HOST_SIZE_V1_8: usize = 392;
+/// The highest minor ABI step this game's host serves (`host_size_for` gives `HOST_SIZE_V1_8` from here on). `rac-rs omni-host-abi` prints it
 /// (omni/hostabi.rs) so the launcher installs only a loader whose ABI this host can serve.
-pub const HOST_ABI_MINOR: u32 = 6;
+pub const HOST_ABI_MINOR: u32 = 8;
 pub const VALUE_SIZE: usize = 24;
 /// ABI 1.5: bit 0 of `OmniValue.reserved` on the value `call_original` returns = the original gave no result (no struct size change).
 pub const OMNI_VALUE_NO_RESULT: i32 = 1;
@@ -228,7 +262,9 @@ pub fn host_size_for(minor: u32) -> usize {
 		2 => HOST_SIZE_V1_2,
 		3 => HOST_SIZE_V1_3,
 		4 | 5 => HOST_SIZE_V1_4,
-		_ => HOST_SIZE_V1_6,
+		6 => HOST_SIZE_V1_6,
+		7 => HOST_SIZE_V1_7,
+		_ => HOST_SIZE_V1_8,
 	}
 }
 
@@ -333,10 +369,11 @@ impl Loader {
 		// An ABI 1.0 DLL reads 200 bytes; one that speaks 1.1 reads the native-mod entries (up to `size`).
 		let mut host = *host;
 		host.size = host_size_for(dll.minor) as u32;
+		// A 1.7 loader serves its own OpenRAC interface to the mods (it ignores `api_major` / `api_minor`), so it is told nothing false.
 		// A loader that speaks ABI 1.4 (pose overrides) is told the port's mod API is 1.4, so mods that need it load; one that speaks 1.5
 		// (`call_original` flags "no result" in `OmniValue.reserved` bit 0) is told 1.5, one that speaks 1.6 (`pose_follow`) 1.6; an older one keeps its default.
-		if dll.minor >= 4 {
-			(host.api_major, host.api_minor) = (1, dll.minor.clamp(4, 6));
+		if (4..7).contains(&dll.minor) {
+			(host.api_major, host.api_minor) = (1, dll.minor);
 		}
 		// SAFETY: the pointers are valid for the call; the DLL copies what it keeps.
 		let code = unsafe { (dll.create)(binding.as_ptr(), &host, config, &mut out) };

@@ -18,6 +18,15 @@ pub fn in_window(addr: u32) -> bool {
 	(OVERLAY_WINDOW..OVERLAY_WINDOW + WINDOW_SIZE).contains(&addr)
 }
 
+/// [b58 O] `translate` with the RAM image at hand: a pack that set a window mapper (`game_ext::set_dyn_window`) decides every window address
+/// itself; without one this is `translate` (R&C1).
+pub fn translate_ram(usa: bool, level_word: i32, ram: &[u8], addr: u32, len: u32) -> Option<u32> {
+	match super::game_ext::dyn_window() {
+		Some(f) if in_window(addr) => f(ram, addr - OVERLAY_WINDOW, len),
+		_ => translate(usa, level_word, addr, len),
+	}
+}
+
 /// The real address for a window address with `len` bytes behind it, in the program of the level whose word is `level_word` on the PAL
 /// (`usa` false) or USA disc; None when the global is not mapped in this level or the span crosses out of its run.
 pub fn translate(usa: bool, level_word: i32, addr: u32, len: u32) -> Option<u32> {

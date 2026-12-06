@@ -17,7 +17,7 @@ use crate::retail::menu_keys::{MAP, MISSIONS};
 use rac_engine::ui::inline;
 use rac_engine::ui::input::{Device, GlyphSet};
 use rac_engine::ui::kit::page::{MenuButton, PageScreen, Panel};
-use rac_engine::ui::kit::shell::{Shell, SHELL_SCRIM};
+use rac_engine::ui::kit::shell::{scrim, Shell};
 use rac_engine::ui::kit::text::upper;
 use rac_engine::ui::kit::TextMeasure;
 use rac_engine::ui::prim::{Align, Border, FontRole, Prim, Rect};
@@ -63,6 +63,13 @@ const HINT_GAP: f32 = 26.0;
 const BIG: f32 = 5000.0;
 /// Retail's '????' title text id.
 const T_UNKNOWN: u32 = 0x4f54;
+
+// The Modern 2.0 skin of this page (build 100): own files, children of this module so they see its private items.
+#[path = "map2.rs"]
+mod map2;
+#[cfg(test)]
+#[path = "map2_tests.rs"]
+mod map2_tests;
 
 // Not retail text: the fallback of the unknown planet's title when the game's text is not at hand.
 pub const UNKNOWN: T5 = ["????", "????", "????", "????", "????"];
@@ -270,6 +277,9 @@ fn missions_stage(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 
 /// The page of `f`.
 pub fn build(f: &Facts, m: &dyn TextMeasure) -> Built {
+	if rac_engine::ui::skin::v2() {
+		return map2::build(f, m);
+	}
 	let mut b = Built { screen: screen_of(f), prims: Vec::new(), holes: Vec::new(), acts: Vec::new(), stage: f.stage, map_tab: f.tabs.len().saturating_sub(1) };
 	match f.stage {
 		Stage::Map => map_stage(&mut b, f),
@@ -291,7 +301,7 @@ pub fn scrim_holes(holes: &[Rect]) -> Vec<Prim> {
 	let mut out = Vec::new();
 	let mut cut = |x: f32, y: f32, w: f32, h: f32| {
 		if w > 0.0 && h > 0.0 {
-			out.push(Prim::RRect { rect: Rect::new(x, y, w, h), radius: 0.0, fill: SHELL_SCRIM, border: None });
+			out.push(Prim::RRect { rect: Rect::new(x, y, w, h), radius: 0.0, fill: scrim(), border: None });
 		}
 	};
 	for band in ys.windows(2) {
@@ -313,7 +323,7 @@ pub fn scrim_holes(holes: &[Rect]) -> Vec<Prim> {
 pub fn compose(shell: Vec<Prim>, b: &Built) -> Vec<Prim> {
 	let mut out = shell;
 	if !b.holes.is_empty() {
-		if let Some(at) = out.iter().position(|p| matches!(p, Prim::RRect { fill, .. } if *fill == SHELL_SCRIM)) {
+		if let Some(at) = out.iter().position(|p| matches!(p, Prim::RRect { fill, .. } if *fill == scrim())) {
 			let rects: Vec<Rect> = b.holes.iter().map(|h| h.0).collect();
 			out.splice(at..=at, scrim_holes(&rects));
 		}

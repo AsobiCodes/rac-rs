@@ -25,6 +25,20 @@ pub fn grid(j: usize) -> u32 {
 	GRID_BASE + j as u32
 }
 
+/// [b116 C2] The id of picture `id`'s copy without its coloured square (host/icon_key.rs; user 2026-12-05 "just delete the coloured bg"):
+/// item frames 0 and 2 (slots 5 and 6 of the item's 8) and the Items page's pictures (`GRID_BASE` + 0x80 + j); None for the others.
+pub fn bare(id: u32) -> Option<u32> {
+	match id {
+		ITEM_BASE..GRID_BASE => match (id - ITEM_BASE) % 8 {
+			0 => Some(id + 5),
+			2 => Some(id + 4),
+			_ => None,
+		},
+		_ if (GRID_BASE..GRID_BASE + 0x80).contains(&id) => Some(id + 0x80),
+		_ => None,
+	}
+}
+
 #[cfg(test)]
 thread_local! {
 	/// Tests: the pictures this thread pretends the atlas holds, (id, width, height); None = ask the real atlas.
@@ -58,8 +72,9 @@ pub fn fit(id: u32, bx: Rect) -> Rect {
 }
 
 /// Draws picture `id` inside `bx` (aspect kept, centred, corners a little rounded); false when it is not registered (the caller draws
-/// its fallback shape).
+/// its fallback shape). [b116 C2] Modern 2.0 draws the copy without the coloured square (`bare`) where the host registered one.
 pub fn draw(out: &mut Vec<Prim>, id: u32, bx: Rect, tint: Rgba) -> bool {
+	let id = bare(id).filter(|&b| rac_engine::ui::skin::v2() && size(b).is_some()).unwrap_or(id);
 	if size(id).is_none() {
 		return false;
 	}
@@ -76,6 +91,16 @@ pub fn draw_item(out: &mut Vec<Prim>, id: u8, bx: Rect, tint: Rgba) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn bare_copies_have_their_own_ids() {
+		assert_eq!(bare(item(7, 0)), Some(item(7, 5)));
+		assert_eq!(bare(item(7, FRAME_AMMO_ROW)), Some(item(7, 6)));
+		assert_eq!((bare(item(7, 1)), bare(item(7, 4)), bare(item(7, 5))), (None, None, None), "worn, gold and the copies themselves have none");
+		assert_eq!(bare(grid(3)), Some(GRID_BASE + 0x83));
+		assert_eq!(bare(GRID_BASE + 0x83), None);
+		assert!(bare(item(255, 0)).is_some_and(|b| b < GRID_BASE), "the last item's copy stays in the item range");
+	}
 
 	#[test]
 	fn ids_are_distinct_and_in_their_ranges() {

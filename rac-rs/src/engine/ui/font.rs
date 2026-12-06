@@ -214,4 +214,8 @@ impl TextMeasure for FontMeasure {
 		}
 		FontSet::get().width(role, px, text)
 	}
+	/// The bundled faces are fixed for the run (`FontSet::get`): its pages may be memoized.
+	fn memo_key(&self) -> Option<u32> {
+		Some(1)
+	}
 }

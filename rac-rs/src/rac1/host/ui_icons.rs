@@ -47,10 +47,13 @@ fn pictures_with(h: &Hud, swap: impl FnOnce(&mut [Texture], &[(usize, TexName)])
 	}
 	ids.into_iter()
 		.zip(tex)
-		.map(|(id, t)| {
+		.flat_map(|(id, t)| {
 			let t = shrink(t, PACK_SIDE);
-			(id, t.w as u32, t.h as u32, t.rgba.into_iter().flatten().collect())
+			// [b116 C2] the Modern 2.0 pages' copy without the coloured square (icon_key.rs, icons.rs `bare`)
+			let copy = icons::bare(id).and_then(|b| super::icon_key::bare(&t).map(|k| (b, k)));
+			std::iter::once((id, t)).chain(copy)
 		})
+		.map(|(id, t)| (id, t.w as u32, t.h as u32, t.rgba.into_iter().flatten().collect()))
 		.collect()
 }
 
@@ -137,6 +140,43 @@ mod tests {
 		let v = pictures_with(&h, |_, _| panic!("asked without a pack"));
 		assert_eq!(v.len(), 4);
 		assert_eq!(find(&v, icons::item(0, 0)), (32, 32, [0, 0, 0, 255]));
+	}
+
+	/// [b117] (review RV116 n4) A look test, run by hand: every Modern 2.0 copy `register` makes for level 0 (the disc's pictures, no
+	/// pack: shop ammo frame 2 and the Items page sheets included) beside its coloured original, on a dark plate, into
+	/// target/test_out/hud_keyed/pair_<id>.png. Needs the disc (ORACLE_ISO).
+	#[test]
+	#[ignore = "needs the disc; run by hand with --ignored"]
+	fn dump_keyed_pairs() {
+		use crate::render::{png, Image};
+		let iso = std::env::var("ORACLE_ISO").expect("ORACLE_ISO");
+		let mut disc = crate::iso::Disc::open(std::path::Path::new(&iso)).unwrap();
+		let levels = crate::toc::read_levels(&mut disc).unwrap();
+		let info = levels.iter().find(|i| i.id == 0).unwrap();
+		let h = crate::hud::hud_sprites(&crate::level::Level::load(&mut disc, info).unwrap(), false).unwrap();
+		let v = pictures_with(&h, |_, _| {});
+		let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test_out/hud_keyed");
+		std::fs::create_dir_all(out).unwrap();
+		let plate = |p: &[u8]| -> [u8; 3] {
+			let a = (f32::from(p[3]) / 128.0).min(1.0);
+			std::array::from_fn(|c| (f32::from(p[c]) * a + 36.0 * (1.0 - a)) as u8)
+		};
+		let mut n = 0;
+		for (id, w, hh, rgba) in &v {
+			let Some(k) = icons::bare(*id).and_then(|b| v.iter().find(|p| p.0 == b)) else { continue };
+			let (w, hh) = (*w as usize, *hh as usize);
+			let mut rgb = Vec::with_capacity((2 * w + 2) * hh * 3);
+			for y in 0..hh {
+				for x in 0..2 * w + 2 {
+					let px = if x < w { plate(&rgba[(y * w + x) * 4..][..4]) } else if x < w + 2 { [255, 0, 255] } else { plate(&k.3[(y * w + x - w - 2) * 4..][..4]) };
+					rgb.extend(px);
+				}
+			}
+			std::fs::write(format!("{out}/pair_{id:05x}.png"), png(&Image { w: 2 * w + 2, h: hh, rgb })).unwrap();
+			n += 1;
+		}
+		println!("{n} pairs of {} pictures", v.len());
+		assert!(n > 0);
 	}
 
 	#[test]

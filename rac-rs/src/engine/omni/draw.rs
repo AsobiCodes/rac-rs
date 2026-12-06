@@ -88,20 +88,43 @@ pub fn submit_debug(cmds: &[OmniDrawCmd], pool: &[u8]) {
 	DEBUG_SLOT.submit(cmds, pool);
 }
 
-/// The list the renderer draws this frame: the mods' list, then the debug dots (text offsets of the second moved past the first's pool).
-pub fn current() -> Option<Arc<Frame>> {
-	match (SLOT.current(), DEBUG_SLOT.current()) {
-		(a, None) => a,
-		(None, b) => b,
-		(Some(a), Some(b)) => Some(Arc::new(merge(&a, &b))),
-	}
+/// [b84 C] The HUD text lines of `hud_set_text` (hud_text.rs), a list of their own refreshed every tick while they are shown.
+static HUD_SLOT: Slot = Slot::new();
+
+pub fn submit_hud(cmds: &[OmniDrawCmd], pool: &[u8]) {
+	HUD_SLOT.submit(cmds, pool);
 }
+
+/// The list the renderer draws this frame: the mods' list, then the debug dots, then the HUD text lines (text offsets of each moved past the
+/// pools before it).
+/// [b104 RV4-F2] With 2+ lists live the merged list is kept with its sources: the same source lists give the same merged `Arc` (no
+/// clone + concat per display frame, and `pass_omni` can keep its built quads by that pointer).
+pub fn current() -> Option<Arc<Frame>> {
+	let live = [SLOT.current(), DEBUG_SLOT.current(), HUD_SLOT.current()];
+	if live.iter().flatten().count() <= 1 {
+		return live.into_iter().flatten().next();
+	}
+	let mut kept = MERGED.lock().unwrap_or_else(|e| e.into_inner());
+	if let Some((src, out)) = kept.as_ref() {
+		if src.iter().zip(&live).all(|(a, b)| match (a, b) { (Some(a), Some(b)) => Arc::ptr_eq(a, b), (None, None) => true, _ => false }) {
+			return Some(out.clone());
+		}
+	}
+	let mut it = live.iter().flatten().cloned();
+	let first = it.next()?;
+	let out = it.fold(first, |a, b| Arc::new(merge(&a, &b)));
+	*kept = Some((live, out.clone()));
+	Some(out)
+}
+
+/// The sources of the last merged list and the list (`current`).
+static MERGED: Mutex<Option<([Option<Arc<Frame>>; 3], Arc<Frame>)>> = Mutex::new(None);
 
 /// `a`'s commands then `b`'s; the text offsets of `b` move past `a`'s pool.
 fn merge(a: &Frame, b: &Frame) -> Frame {
 	let shift = a.pool.len() as u32;
 	let mut cmds = a.cmds.clone();
-	cmds.extend(b.cmds.iter().map(|c| OmniDrawCmd { text_off: c.text_off + shift, ..*c }));
+	cmds.extend(b.cmds.iter().map(|c| OmniDrawCmd { text_off: c.text_off.checked_add(shift).unwrap_or(u32::MAX), ..*c }));
 	Frame { cmds, pool: [a.pool.as_slice(), b.pool.as_slice()].concat(), at: Instant::now() }
 }
 
@@ -119,6 +142,12 @@ pub fn note_view(hud: &[crate::overlay::Quad], ov_tex: usize, sw: f32, sh: f32) 
 /// Window size and overlay layout of the last frame; `None` before the first frame.
 pub fn view() -> Option<(f32, f32, Layout)> {
 	*VIEW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [b80 T] `Layout::proportions` of the last frame (game pixel aspect in window pixels, game x at the window's left and right edge), for
+/// a pack's host-computed fields (R&C2 `omni_bind/computed.rs`); `None` before the first frame or while no mod runs.
+pub fn proportions() -> Option<[f32; 3]> {
+	view().map(|(sw, _, l)| l.proportions(sw))
 }
 
 unsafe extern "C" fn draw_submit_cb(_user: *mut c_void, cmds: *const OmniDrawCmd, n: u32, text_pool: *const c_char, text_len: u32) {
@@ -178,6 +207,23 @@ mod tests {
 		unsafe { draw_submit_cb(std::ptr::null_mut(), std::ptr::null(), 0, std::ptr::null(), 0) };
 		assert!(current().is_none());
 		assert!(SLOT.ever());
+	}
+
+	/// [b104 RV4-B6] A mod's text offset near u32::MAX does not wrap into the first list's pool when lists are merged: it draws nothing.
+	#[test]
+	fn a_huge_text_offset_does_not_wrap_on_merge() {
+		let a = Frame { cmds: vec![cmd(2, 0.0)], pool: b"SECRET".to_vec(), at: Instant::now() };
+		let mut t = cmd(1, 0.0);
+		t.text_off = u32::MAX - 2;
+		t.text_len = 6;
+		let mut ok = cmd(1, 0.0);
+		ok.text_off = 0;
+		ok.text_len = 2;
+		let b = Frame { cmds: vec![t, ok], pool: b"hi".to_vec(), at: Instant::now() };
+		let m = merge(&a, &b);
+		assert_eq!(m.cmds[1].text_off, u32::MAX);
+		assert_eq!(m.text(&m.cmds[1]), "");
+		assert_eq!(m.text(&m.cmds[2]), "hi", "a good offset still moves past the first pool");
 	}
 
 	#[test]

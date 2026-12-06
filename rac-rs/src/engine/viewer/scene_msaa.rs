@@ -51,6 +51,13 @@ static NO_SURFACE_COPY: AtomicBool = AtomicBool::new(false);
 static DEVICE_SEEN: AtomicBool = AtomicBool::new(false);
 /// The FidelityFX upscaler DLL pair of the device's backend is next to the exe (`device_made`).
 static FSR_DLLS: AtomicBool = AtomicBool::new(false);
+/// What the latch saw besides the upscaler (`latch`): the mode row and the env value (0 none, 1, 4); `wanted_now` asks `decide`
+/// again with the upscaler as it is now (J2).
+static LATCH_ROW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static LATCH_ENV: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The last `refresh` state as `running << 8 | wanted` (0: nothing said yet), for the one log line per change.
+#[cfg_attr(test, allow(dead_code))]
+static REFRESHED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The resolves turned into copies at 1 sample (`att`), recorded by `flush`.
 static PENDING: Mutex<Vec<(wgpu::Texture, wgpu::Texture)>> = Mutex::new(Vec::new());
 
@@ -123,6 +130,74 @@ pub fn decide(env: Option<&str>, row: u8, upscaler: bool, surface_copy: bool) ->
 	}
 }
 
+/// What the running count is against what the Upscaler choice wants now (pure, J2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+	/// The count is what the choice wants.
+	None,
+	/// An upscaler runs now but the scene is still 4x (it was chosen mid-run): GPU time the upscaler does not need.
+	UpscalerOn4x,
+	/// No upscaler now but the scene is 1x (it was switched off mid-run): no anti-aliasing at all until a restart.
+	UpscalerOffNoAa,
+}
+
+/// The gap between the `running` count and the `wanted` one (pure).
+pub fn gap(running: u32, wanted: u32) -> Gap {
+	match (running, wanted) {
+		(r, w) if r == w => Gap::None,
+		(r, 1) if r > 1 => Gap::UpscalerOn4x,
+		(1, _) => Gap::UpscalerOffNoAa,
+		_ => Gap::None,
+	}
+}
+
+/// The Upscaler row's note for a gap (J2): the picture is not what a fresh start would give.
+pub const NOTE_ON: crate::ui::T5 = [
+	"Restart to save GPU time (scene still 4x MSAA)",
+	"Red\u{e9}marrer pour gagner du GPU (MSAA 4x actif)",
+	"Neustart spart GPU-Zeit (Szene noch 4x MSAA)",
+	"Reinicia para ahorrar GPU (sigue en MSAA 4x)",
+	"Riavvia per risparmiare GPU (ancora MSAA 4x)",
+];
+pub const NOTE_OFF: crate::ui::T5 = [
+	"Restart for smooth edges (scene runs without MSAA)",
+	"Red\u{e9}marrer pour lisser les bords (sans MSAA)",
+	"Neustart f\u{fc}r glatte Kanten (Szene ohne MSAA)",
+	"Reinicia para suavizar bordes (sin MSAA)",
+	"Riavvia per bordi lisci (senza MSAA)",
+];
+
+/// The count the choices want now: `decide` with the mode / env / surface the latch saw and the Upscaler as it is now.
+#[cfg_attr(test, allow(dead_code))]
+fn wanted_now() -> u32 {
+	let env = match LATCH_ENV.load(Ordering::Relaxed) { 1 => Some("1"), 4 => Some("4"), _ => None };
+	let kind = super::upscale::choice::kind();
+	decide(env, LATCH_ROW.load(Ordering::Relaxed), runs(kind), !NO_SURFACE_COPY.load(Ordering::Relaxed))
+}
+
+/// After the Upscaler choice changed (choice.rs `set_kind` / `set_runs`): the Upscaler row's note says "restart" while the running
+/// count differs from what the choice wants (the level pipelines are built for one count, so it cannot follow live), and one
+/// `upscale:` line per change. Nothing before the latch (the start-up count is what the file chose).
+pub fn refresh() {
+	#[cfg(not(test))]
+	{
+		let Some(&running) = LATCHED.get() else { return };
+		let wanted = wanted_now();
+		let g = gap(running, wanted);
+		let note = match g {
+			Gap::None => None,
+			Gap::UpscalerOn4x => Some(&NOTE_ON),
+			Gap::UpscalerOffNoAa => Some(&NOTE_OFF),
+		};
+		crate::ui::live::set_note(super::upscale::choice::KEY, note);
+		let state = running << 8 | wanted;
+		let before = REFRESHED.swap(state, Ordering::Relaxed);
+		if before != state && (g != Gap::None || before != 0) {
+			eprintln!("upscale: scene MSAA runs {running} sample(s), the Upscaler choice wants {wanted}{}", if g == Gap::None { ": in step again" } else { ": applies after a restart" });
+		}
+	}
+}
+
 #[cfg(test)]
 thread_local! {
 	static TEST_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(FULL) };
@@ -166,6 +241,8 @@ fn latch() -> u32 {
 		let up = runs(kind);
 		let copy = !NO_SURFACE_COPY.load(Ordering::Relaxed);
 		let n = decide(env.as_deref(), row, up, copy);
+		LATCH_ROW.store(row, Ordering::Relaxed);
+		LATCH_ENV.store(match env.as_deref().map(str::trim) { Some("1") => 1, Some("4") => 4, _ => 0 }, Ordering::Relaxed);
 		if !copy && decide(env.as_deref(), row, up, true) == 1 {
 			eprintln!("render: scene MSAA stays 4x for this run: the window surface takes no copies (COPY_DST)");
 		}

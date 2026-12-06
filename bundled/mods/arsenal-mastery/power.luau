@@ -55,13 +55,14 @@ local levels = nil
 local wrench = nil -- the wrench module (its active() says a swing is running)
 local nanotech = nil -- the nanotech module (its enabled() says the health pool is on)
 local omni = omni
-local mcache = nil -- mcache.luau (class of a moby, cached)
 local enemy_class = {} -- class -> true/false (known)
 local unseen = {} -- attacker classes already logged as unattributed
 local stats = {} -- weapon -> { hits, xp, kills }
 local logged = {}
 local failed = false
-local errors = 0 -- scored hits that raised an error (one odd hit must not switch XP and scaling off for good)
+local errors, ok_run, retry_at = 0, 0, 0 -- 0.3.3: scoring errors are counted; only a run of them switches scoring off, and only for a while
+local assist = nil -- the assist module (taunted enemies, fling hits)
+local clank_tick, clank_on = -1000, false
 local slow_logged = 0
 local hero_hits = 0
 local extra_orbs = 0
@@ -98,21 +99,37 @@ M.T = rebalance_T
 -- ---------------------------------------------------------------------------------------- attribution
 local function read_class(addr)
 	if addr == nil or addr == 0 then return nil end
-	if mcache ~= nil then return mcache.class(addr) end
 	local ok, m = pcall(omni.struct, "moby", addr)
 	if ok and m then return m.class, m end
 	return nil
 end
 
-local hero_cache, hero_cache_tick = 0, -1
 local function hero_moby()
-	if hero_cache_tick == tick and hero_cache ~= 0 then return hero_cache end
 	local ok, v = pcall(function() return omni.fields.omni.hero.moby end)
-	if ok then
-		hero_cache, hero_cache_tick = v, tick
-		return v
-	end
+	if ok then return v end
 	return 0
+end
+
+-- 0.3.3 (rac-rs#112): while Ratchet is inside Giant Clank on Quartu the hits are Clank's, not the held weapon's. [I] the hits carry the hero as attacker.
+local form_ok = true -- 0.3.4: omni.hero.form (build 87 binding); false once a read failed (older binding): the poll below
+local function giant_clank()
+	if omni.level() ~= 15 then return false end
+	if form_ok then
+		local ok, f = pcall(function() return omni.fields.omni.hero.form end)
+		if ok and type(f) == "number" then return f == 2 end
+		form_ok = false
+	end
+	if not have_mobys then return false end
+	if tick - clank_tick >= 30 then
+		clank_tick = tick
+		clank_on = false
+		local _, hm = read_class(hero_moby())
+		if hm then
+			local ok, list = pcall(omni.mobys, { class = 419, near = { hm.x, hm.y, hm.z }, radius = 100.0, max = 1 })
+			clank_on = ok and list ~= nil and #list > 0
+		end
+	end
+	return clank_on
 end
 
 local function held_weapon()
@@ -129,6 +146,7 @@ local function attribute(attacker)
 	if attacker == 0 then return nil, "no attacker" end
 	local cls = read_class(attacker)
 	if attacker == hero_moby() or cls == 0 then
+		if giant_clank() then return nil, "hero (Giant Clank)", 0 end
 		if wrench ~= nil and wrench.active() then return "wrench", "hero/wrench" end
 		local w = held_weapon()
 		if w then return w, "hero/held" end
@@ -136,20 +154,13 @@ local function attribute(attacker)
 	end
 	-- A mini bomb (class 121) thrown by a Visibomb split has the Visibomb gun (class 163) as its owner: credit the Visibomb.
 	if cls == 121 then
-		-- the owner of a mini bomb never changes: looked up once per bomb (kept in its mcache record)
-		local rec = mcache ~= nil and mcache.rec(attacker) or nil
-		local oc = rec and rec.owner_class or nil
-		if oc == nil then
-			local ok, v = pcall(function()
-				local m = omni.struct("moby", attacker)
-				local b = omni.struct("bomb", m.pvar)
-				if b == nil or b.owner == 0 then return 0 end
-				return mcache ~= nil and mcache.class(b.owner) or omni.struct("moby", b.owner).class
-			end)
-			oc = ok and v or false
-			if rec ~= nil and ok and oc ~= 0 then rec.owner_class = oc end
-		end
-		if oc == 163 then
+		local ok, oc = pcall(function()
+			local m = omni.struct("moby", attacker)
+			local b = omni.struct("bomb", m.pvar)
+			if b == nil or b.owner == 0 then return 0 end
+			return omni.struct("moby", b.owner).class
+		end)
+		if ok and oc == 163 then
 			if not unseen.split then
 				unseen.split = true
 				log("mini bomb of a Visibomb split (owner class 163): kills and XP credited to visibomb")
@@ -159,6 +170,8 @@ local function attribute(attacker)
 	end
 	local w = DATA.attacker[cls]
 	if w then return w, "class " .. tostring(cls), cls end
+	-- 0.3.4: no class rule here (it credited every Amoeboid / Peckbot hit on another enemy, owned cannon or not, review C m2): a fling
+	-- is credited in `score` through assist.fling_hit(victim) when the attacker stays unknown.
 	return nil, "class " .. tostring(cls), cls
 end
 
@@ -232,12 +245,7 @@ local function score(victim, entry, comp, sptr)
 	local hp = c.health
 	if hp <= 0 then return end -- already dead
 	local vclass, vm = read_class(victim)
-	if vclass == nil then return end
-	if enemy_class[vclass] == nil and vm == nil then
-		local okm, m = pcall(omni.struct, "moby", victim)
-		vm = okm and m or nil
-	end
-	if not is_enemy(victim, vclass, vm) then return end
+	if vclass == nil or not is_enemy(victim, vclass, vm) then return end
 	local hit = omni.struct("hit", entry)
 	local attacker = hit and hit.attacker or 0
 	local weapon, why, acls = attribute(attacker)
@@ -248,10 +256,14 @@ local function score(victim, entry, comp, sptr)
 		unseen[why] = true
 		log("unattributed attacker: " .. why .. " (victim class " .. vclass .. "): no XP")
 	end
+	if weapon == nil and assist ~= nil and assist.fling_hit(victim) then weapon, why = "suck_cannon", "fling hit" end
 	local power = weapon and levels.power(weapon) or 1.0
 	local T = rebalance_T()
 	local k = power / T
 	if weapon ~= nil then k = k * ratio("weapon_damage") end
+	-- Giant Clank's own hits (Quartu) are no weapon's: keep the retail damage (k = 1), neither the held weapon's power nor the
+	-- rebalance divisor (build 86 review C M1: k = 1 / T made the Giant Clank fights take 2.5x to 8x as many hits).
+	if weapon == nil and why == "hero (Giant Clank)" then k = 1.0 end
 	local s2 = s * k
 	if k ~= 1.0 then
 		write_out(sptr, s2)
@@ -275,7 +287,11 @@ local function score(victim, entry, comp, sptr)
 		end
 		levels.add_xp(weapon, gain)
 		levels.report_hit(weapon, victim, removed, killed)
-	elseif k ~= 1.0 then
+	else
+		-- 0.3.3 (rac-rs#112): a taunted enemy that runs into a barrier / hazard earns the Taunter XP (no weapon scored it)
+		if assist ~= nil and assist.hazard_hit ~= nil then assist.hazard_hit(victim, removed, killed) end
+	end
+	if weapon == nil and k ~= 1.0 then
 		local lg = logged["?"] or 0
 		if lg < DATA.log_hits_per_weapon then
 			logged["?"] = lg + 1
@@ -290,7 +306,7 @@ local function score(victim, entry, comp, sptr)
 end
 
 local function on_resolve(original, victim, entry, comp, a3, status, sptr, out2, mode)
-	if entry == 0 or sptr == 0 or failed then return original() end
+	if entry == 0 or sptr == 0 or tick < retry_at then return original() end
 	local ret = original()
 	local t0 = os.clock()
 	local ok, err = pcall(score, victim, entry, comp, sptr)
@@ -299,13 +315,15 @@ local function on_resolve(original, victim, entry, comp, a3, status, sptr, out2,
 		slow_logged += 1
 		log(string.format("power: one scored hit took %.2f ms of script time", ms))
 	end
-	if not ok then
+	if ok then
+		ok_run += 1
+		if ok_run >= 20 then errors = 0 end
+	else
+		-- 0.3.3 (rac-rs#125): one bad hit no longer ends scoring for the whole session; 20 errors in a row pause it for ~10 s, then it retries
 		errors += 1
-		if errors <= 3 then log("power: scoring one hit failed (" .. string.sub(tostring(err), 1, 160) .. ")") end
-		if errors >= 20 then
-			failed = true
-			log("power: scoring failed 20 times, XP and scaling off (" .. string.sub(tostring(err), 1, 160) .. ")")
-		end
+		ok_run = 0
+		if errors <= 5 or errors % 100 == 0 then log("power: scoring error " .. errors .. " (" .. string.sub(tostring(err), 1, 160) .. ")") end
+		if errors % 20 == 0 then retry_at = tick + 600 end
 	end
 	return ret
 end
@@ -336,11 +354,6 @@ end
 function M.setup(a)
 	api = a
 	levels = a.levels
-	local okc, mc = pcall(require, "mcache")
-	if okc and type(mc) == "table" then
-		mcache = mc
-		mc.setup()
-	end
 	have_struct = omni.has("omni.struct") and omni.has("omni.struct_set")
 	have_mobys = omni.has("omni.mobys")
 	have_out = omni.has("omni.out_f32")
@@ -348,6 +361,8 @@ function M.setup(a)
 	for _, c in ipairs(DATA.enemies) do enemy_class[c] = true end
 	local okw, w = pcall(require, "wrench")
 	if okw then wrench = w end
+	local oka, am = pcall(require, "assist")
+	if oka and type(am) == "table" and am.DATA ~= nil and am.fling_hit ~= nil then assist = am end
 	local okn, n = pcall(require, "nanotech")
 	if okn then nanotech = n end
 	if not have_struct then

@@ -145,9 +145,9 @@ fn rd(ram: &[u8], a: u32) -> u32 {
 pub fn snapshot(ram: &[u8], front: bool) -> Snapshot {
 	let g = game::get();
 	let level_word = rd(ram, g.level_word) as i32;
-	let mode = rd(ram, (g.va)(g.mode_word));
+	let mode = super::game_ext::mode_of(ram, g); // [b56 Q5]
 	let page_id = (g.pause_page)(ram, level_word, mode);
-	Snapshot { front, level_word, exit: rd(ram, (g.va)(g.exit_word)) != 0, mode, page_id }
+	Snapshot { front, level_word, exit: super::game_ext::exit_of(ram, g), mode, page_id }
 }
 
 /// The level (0..=18) the 3D game is running in right now, or None: title screen, level loop ending, or no level word. For host entries that
@@ -208,6 +208,9 @@ pub fn send(o: &Omni, c: &mut Cpu, tick: u64) {
 /// (title code: the first `call_game` of a mod there would scan 3 MB inside the mod's budget). Not for a front end that is still coming up
 /// (answers for it are not cached when a function is missing).
 fn prescan_if_needed(o: &Omni, c: &Cpu, events: &[Event]) {
+	if !super::game_ext::scans_code(game::get()) {
+		return; // [b56 Q5] a game with no function specs has nothing to find
+	}
 	let level = events.iter().any(|e| matches!(e, Event::LevelLoaded(_)));
 	let front = FRONT.load(Ordering::Relaxed);
 	let title = {

@@ -86,8 +86,10 @@ pub(in crate::viewer) struct SkyMap {
 	ubuf: wgpu::Buffer,
 	/// The top-down pass's level uniforms (buffer and group 0).
 	level: std::cell::OnceCell<(wgpu::Buffer, wgpu::BindGroup)>,
-	/// The window as built: (level, world verts), centre x, y, camera height.
-	built: Cell<Option<((usize, usize), f32, f32, f32)>>,
+	/// The window as built: (level, world verts, hidden-tie changes), centre x, y, camera height.
+	built: Cell<Option<((usize, usize, u32), f32, f32, f32)>>,
+	/// [b107 RVY1-m1] The moved ties' signature as built (`moved_sig`) and the frames drawn since the map was built.
+	moved: Cell<(u64, u32)>,
 }
 
 impl SkyMap {
@@ -95,7 +97,7 @@ impl SkyMap {
 		let stub = make_target(device, "sky map stand-in", depth_format, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
 		let stub = stub.texture().create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
 		let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sky map window"), size: std::mem::size_of::<SkyUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-		SkyMap { stub, formats: (format, depth_format), real: std::cell::OnceCell::new(), ubuf, level: std::cell::OnceCell::new(), built: Cell::new(None) }
+		SkyMap { stub, formats: (format, depth_format), real: std::cell::OnceCell::new(), ubuf, level: std::cell::OnceCell::new(), built: Cell::new(None), moved: Cell::new((0, 0)) }
 	}
 
 	/// The real targets, made on the first call.
@@ -136,6 +138,35 @@ impl WaterFx {
 	}
 }
 
+/// [b107 RVY1-m1] A moved tie's LOD-0 place change (`moved_sig`) redraws the map at most every this many frames (a tie a game
+/// turns or moves without end inside the window, a fan or a crane over the water, would redraw it every frame).
+const MOVED_EVERY: u32 = 6;
+/// The map's texel in world units: a moved tie's place is compared at this step.
+const TEXEL: f64 = (HALF as f64) * 2.0 / N as f64;
+
+/// [b107 RVY1-m1] A signature of where the ties a game moved (`Gpu::move_tie`, `Scene::tie_home`) inside the window at (cx, cy)
+/// stand in their LOD-0 vertices, the ones `sky_draw` draws (`TieHome::placed[0]`), to about a texel: translation at `TEXEL`, the
+/// linear part at `TEXEL` / the tie's radius (a vertex at its rim moves about a texel). 0 with no moved tie (R&C1, most frames), so
+/// a scene without moved ties keeps the map exactly as before. Order-free (a sum over the ties: `tie_home` is a hash map).
+fn moved_sig(scene: &Scene, cx: f32, cy: f32) -> u64 {
+	let mut sig = 0u64;
+	for (&at, h) in &scene.tie_home {
+		let (Some(c), Some(a)) = (scene.tie_cull.get(at), h.placed[0]) else { continue };
+		if (c.centre[0] - cx).abs() >= HALF + c.radius || (c.centre[1] - cy).abs() >= HALF + c.radius || scene.tie_hid.get(at) == Some(&true) {
+			continue;
+		}
+		let lin = TEXEL / (h.cull.radius as f64).max(1.0);
+		let mut x = (at as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+		for (k, v) in a.iter().enumerate() {
+			let q = (v / if k >= 9 { TEXEL } else { lin }).round();
+			let q = if q.is_finite() { q as i64 as u64 } else { u64::MAX };
+			x = (x ^ q).wrapping_mul(0x0100_0000_01B3).rotate_left(29);
+		}
+		sig = sig.wrapping_add(x);
+	}
+	sig
+}
+
 /// The sun for the water's light effects: no lower than `RISE` above the horizon. A low sun would shade a whole canyon river behind
 /// its cliff; the effects only need to know about a roof, a bridge or a close wall.
 const RISE: f32 = 0.87;
@@ -161,12 +192,18 @@ impl Gpu {
 			return;
 		}
 		let sm = self.waterfx.sky();
-		let key = (self.level, scene.world_verts.len());
+		let key = (self.level, scene.world_verts.len(), scene.tie_hid_gen); // [b77 K] a tie hidden / shown again redraws the map
 		let fits = sm.built.get().is_some_and(|(k, cx, cy, cz)| k == key && (pos[0] - cx).abs() < MOVE && (pos[1] - cy).abs() < MOVE && (pos[2] - cz).abs() < 100.0);
-		if !fits {
+		// [b107 RVY1-m1] A tie a game moved inside the window changed its place (the map is drawn from the ties' vertices).
+		let (sig, age) = sm.moved.get();
+		let moved = fits && age >= MOVED_EVERY && sm.built.get().is_some_and(|(_, cx, cy, _)| moved_sig(scene, cx, cy) != sig);
+		if !fits || moved {
 			let (cx, cy) = ((pos[0] / SNAP).round() * SNAP, (pos[1] / SNAP).round() * SNAP);
 			sm.built.set(Some((key, cx, cy, pos[2])));
+			sm.moved.set((moved_sig(scene, cx, cy), 0));
 			self.sky_draw(enc, scene, u, cx, cy, pos[2] + UP);
+		} else {
+			sm.moved.set((sig, age.saturating_add(1)));
 		}
 		let Some((_, cx, cy, cz)) = sm.built.get() else { return };
 		// The sun: the level's own light (row 0; `water_sun_rows`: the painted sun only where the pack keeps the water on it), raised as the dynamic shadows raise it; towards the sun = against its travel.
@@ -207,7 +244,7 @@ impl Gpu {
 		// its view is no less a roof (`Scene::ties.draws` / `tfrags.draws` hold only the fragments in the camera's view).
 		let near = |c: [f32; 3], r: f32| (c[0] - cx).abs() < HALF + r && (c[1] - cy).abs() < HALF + r;
 		let mut tie_all: Vec<&Draw> = Vec::new();
-		for (i, c) in scene.tie_cull.iter().enumerate().filter(|(_, c)| near(c.centre, c.radius)) {
+		for (i, c) in scene.tie_cull.iter().enumerate().filter(|(i, c)| near(c.centre, c.radius) && scene.tie_hid.get(*i) != Some(&true) /* [PC] b77 K: hidden by the game */) {
 			tie_all.extend(&scene.tie_draws[scene.tie_ranges[i][0].start as usize..scene.tie_ranges[i][0].end as usize]);
 		}
 		let mut tf_all: Vec<&Draw> = Vec::new();

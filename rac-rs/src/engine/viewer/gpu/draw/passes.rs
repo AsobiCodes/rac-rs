@@ -21,7 +21,7 @@ impl Gpu {
 		let (wrec, strip_flows, river, river_groups, water_frame) = (&mut dfx.wrec, &dfx.strip_flows, &dfx.river, &dfx.river_groups, &dfx.water_frame);
 		let ((view, gi_level, rs), (mut enc, mut cuts), (sw, sh, multi)) = ((&dt.view, dt.gi_level, dt.rs), (&mut dt.enc, &mut dt.cuts), (db.sw, db.sh, &db.multi));
 		self.star_frame(scene, &gfx); // [PC] the animated Gemlik star (star.rs), decided in every pass
-		let clouds_active = post_on && !self.under_flag && !self.under.active() && !scene.warp_shown && !self.ship_fight;
+		let clouds_active = post_on && !crate::viewer::no_world::on() && !self.under_flag && !self.under.active() && !scene.warp_shown && !self.ship_fight;
 		// [PC] Volumetric smoke (volsmoke.rs): the held sprite quads are dropped while the volumes draw (not without post targets, A5), else given back.
 		let smoke_on = Self::smoke_settle(&mut self.volsmoke, &mut self.part_verts, (self.level, &self.fx_quads, cam), clouds_active && self.post.water_inputs().is_some());
 		if clouds_active && self.post.water_inputs().is_some() { self.volsmoke.warm(&self.device, &self.queue); self.firefx.haze.warm(&self.device, self.config.format); } // [PC] Smoke, heat haze: pipelines at the first frame they could draw (R7-3, haze review S1)
@@ -66,19 +66,19 @@ impl Gpu {
 		self.fls_sets(&rows, (maps, post_on && gfx.shadows), gi_level); // [PC] lane dlit2-9: the pipelines with / without the fire-shadow lookup (metalpipe.rs)
 		drop(sp_pre);
 		{
-			let sp_lvl = super::profile::span("e_level");
+			let sp_lvl = super::profile::span("e_level"); self.ground_prepare(enc, scene); // [PC] Snow & sand: tile pool, decay, stamps, clear map, crater rows (groundfx/prepare.rs)
 			let mut pass = self.begin_level_pass(enc, scene, self.upscale.scene_view().unwrap_or(view), (post_on, part_on, water_on, rs || self.upscale.active() || grade)); // [PC] grade: Classic Brightness / Contrast keep the level picture (grade_pass.rs) // [PC] RAC_UPSCALE: a render-size resolve target
 			pass.set_bind_group(0, &self.ubind, &[]); super::levelstats::open(&mut pass, self.msaa.texture().width(), self.msaa.texture().height()); // [probe] RAC_LEVEL_STATS (levelstats.rs): the pass's own (render) size
 			// BRIDGE-35: while the arrival warp plays only its ship batch is drawn.
 			let warp = scene.warp_shown;
-			if warp { self.draw_warp_fan(&mut pass); }
+			if warp { self.draw_warp_fan(&mut pass); } self.pass_space(&mut pass, db); // [R&C2] the flight's cosmos, under everything (pass_hud.rs)
 			self.pass_sky(&mut pass, scene, warp, self.volclouds.sky.skip(), true);
 			// [PC] Volumetric clouds over the sky, under every world draw, effect and particle
 			if self.volclouds.apply(&mut pass) { pass.set_bind_group(0, &self.ubind, &[]); }
 			self.pass_world(&mut pass, scene, warp, dc, db, water_on, wrec);
 			self.pass_oceans(&mut pass, scene, warp, water_on, wrec);
 			self.pass_world_quads(&mut pass, cam, warp, water_on, wrec, river, river_groups, strips_water, strip_flows);
-			self.pass_art(&mut pass, warp); // [PC] the pack's world art (R&C1: the Ko-fi drawings on the garage wall, kofi.rs; draw/pass_art.rs)
+			self.pass_art(&mut pass, warp); self.pass_ground(&mut pass, scene, cam, u, warp); // [PC] Snow & sand (groundfx/gpu.rs) // [PC] the pack's world art (R&C1: the Ko-fi drawings on the garage wall, kofi.rs; draw/pass_art.rs); R&C2's replace-blend layers draw in pass_world (layer_fx.rs)
 			self.pass_shop_models(&mut pass, scene, cam, eye, aspect, wfar, warp); super::levelstats::close(&mut pass); // [probe] RAC_LEVEL_STATS (levelstats.rs)
 			drop(sp_lvl);
 			let sp_part = super::profile::span("e_part");
@@ -105,8 +105,8 @@ impl Gpu {
 						pass.draw(first..first + count, 0..1);
 						continue;
 					}
-					let (Some((vb, ib)), Some(tex)) = (tris.as_ref(), self.fx_tex.get(&(key as usize)).or(self.part_tex.as_ref())) else { continue };
-					pass.set_pipeline(if part_on { &self.partfx.soft[additive as usize] } else { &self.part_pipelines[additive as usize] });
+					let (Some((vb, ib)), Some(tex)) = (tris.as_ref(), self.fx_tex.get(&super::super::layer_fx::tex_key(key)).or(self.part_tex.as_ref())) else { continue };
+					pass.set_pipeline(self.part_pipeline(part_on, additive, key));
 					pass.set_bind_group(1, tex, &[]);
 					pass.set_vertex_buffer(0, vb.slice(..));
 					pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -120,7 +120,7 @@ impl Gpu {
 					pass.set_vertex_buffer(0, vb.slice(..));
 					pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
 					for &(_, additive, key, first, count) in runs.iter().filter(|r| !r.0) {
-						let Some(tex) = self.fx_tex.get(&(key as usize)).or(self.part_tex.as_ref()) else { continue };
+						let Some(tex) = self.fx_tex.get(&super::super::layer_fx::tex_key(key)).or(self.part_tex.as_ref()) else { continue };
 						pass.set_pipeline(&self.partfx.cover[additive as usize]);
 						pass.set_bind_group(1, tex, &[]);
 						pass.draw_indexed(first..first + count, 0, 0..1);
@@ -128,8 +128,8 @@ impl Gpu {
 					covered = true;
 				}
 			}
-			let fire_env = super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj };
-			self.firefx.draw(&mut pass, &fire_env, cam); // [PC] Fire (firefx.rs)
+			Self::particle_scratch_back(all, lall, runs); // [b107 RVY1-S4] kept for the next frame (pass_particles.rs)
+			self.firefx.draw(&mut pass, &super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj }, cam); // [PC] Fire (firefx.rs)
 			self.pass_pool_lines(&mut pass, warp, part_on || covered);
 			drop(sp_part);
 			let sp_post = super::profile::span("e_post");
@@ -178,8 +178,18 @@ impl Gpu {
 	/// illumination level `gi_q` = the frame's effective one: 0 under water / post off), then the weapon lights ranked in (shotlight.rs).
 	/// `maps`: the light shadow maps may draw (firefx_light.rs `sway_max`).
 	fn pass_fx_lights(&self, on: bool, eye: [f32; 3], particles_q: u8, (gi_q, maps): (u8, bool)) -> super::partfx::FxLights {
+		// [PC] R&C2: its additive effect-record triangles (layer_fx.rs `lit`, run 0 in part_verts) light too; R&C1 has none.
+		let merged;
+		let tints = match self.layer_fx.lit().is_empty() {
+			true => &self.partfx.tints,
+			false => {
+				merged = self.layer_fx.tints_over(&self.partfx.tints);
+				&merged
+			}
+		};
+		let lit = self.layer_fx.lit().iter().map(|(key, v)| (*key, &v[..]));
 		let retail = match on && super::partfx::FX_ON {
-			true => super::partfx::lights(self.part_verts.iter().filter(|((run, additive, key), _)| *run > 0 && *additive && *key != LINE_KEY).map(|((_, _, key), v)| (*key, &v[..])), &self.partfx.tints, eye, super::partfx::light_count(particles_q)),
+			true => super::partfx::lights(self.part_verts.iter().filter(|((run, additive, key), _)| *run > 0 && *additive && *key != LINE_KEY).map(|((_, _, key), v)| (*key, &v[..])).chain(lit), tints, eye, super::partfx::light_count(particles_q)),
 			false => super::partfx::FxLights::default(),
 		};
 		crate::viewer::shotlight::merge(self.firefx.merge_lights(retail, gi_q, maps), on, eye, particles_q) // [PC] weapon lights ranked in (shotlight.rs)

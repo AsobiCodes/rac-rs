@@ -80,6 +80,8 @@ pub struct Mem {
     /// [PC] (speed) Words the last captured VIF1 chain copied: the next one's buffer starts that large instead of
     /// growing (and recopying) from empty. Only a capacity, never state.
     pub vif1_words: usize,
+    /// [PC] (speed, b106 FPS2) Marks of the last captured VIF1 chain: the next chain's mark Vec starts that large. Only a capacity.
+    pub vif1_marks: usize,
 }
 
 pub const INTC_STAT: u32 = 0x1000_f000;
@@ -282,6 +284,7 @@ impl Mem {
             gsq: None,
             gs_field: 0,
             vif1_words: 0,
+            vif1_marks: 0,
         }
     }
 
@@ -722,7 +725,13 @@ impl Mem {
             }
         }
         let mut words = if cap { crate::gs::take_words(self.vif1_words) } else { Vec::new() };
-        let mut marks = vec![(0usize, 0u32)];
+        // [PC] (speed, b106 FPS2, review b104 RV7-F5) The marks are read only with the capture on; a chain's start that large as the
+        // last chain's (no regrowth per kick), a normal (mode 0) kick's one mark as before.
+        let mut marks = Vec::new();
+        if cap {
+            marks.reserve_exact(if mode == 1 { self.vif1_marks.max(1) } else { 1 });
+            marks.push((0usize, 0u32));
+        }
         let mut tie = if cap { crate::rc2::tiecap::kick_start(self) } else { None };
         if cap {
             self.dma_words(self.hw32(VIF1 + 0x10), qwc, &mut words);
@@ -738,7 +747,9 @@ impl Mem {
                     self.fault = Some(format!("VIF1 chain does not end (tadr {tadr:08x})"));
                     break;
                 }
-                let tag = self.rd64(tadr & 0x01ff_fff0);
+                // The same reader as the capture path and `gif_kick` (RV7-B3): a tag in scratchpad (tadr bit 31) is read there;
+                // a RAM tag gives the same bytes as the old `rd64(tadr & 0x01ff_fff0)`.
+                let tag = self.dma_qw(tadr) as u64;
                 let q = (tag & 0xffff) as u32;
                 let id = ((tag >> 28) & 7) as u32;
                 let addr = ((tag >> 32) as u32) & 0x7fff_fff0;
@@ -794,6 +805,7 @@ impl Mem {
         }
         if cap && mode == 1 {
             self.vif1_words = words.len();
+            self.vif1_marks = marks.len();
             self.gsc_vif1(words, marks);
         }
         if let Some(t) = tie {

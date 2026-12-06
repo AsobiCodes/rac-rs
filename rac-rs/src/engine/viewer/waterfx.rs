@@ -69,6 +69,7 @@ mod contacts;
 mod wakes;
 mod own_spray;
 mod skymap;
+pub(crate) mod surflog;
 mod flows;
 mod setup;
 mod passes;
@@ -155,6 +156,8 @@ pub(super) struct WaterFx {
 	fall_dummy: wgpu::BindGroup,
 	fall_verts: Vec<Vertex>,
 	fall: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+	/// The kept waterfall vertex / index buffers and their quad capacity (`passes.rs fall_upload`).
+	fall_bufs: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
 	/// [PC] Pokitaru's sheets as seen over time (`SheetMem`): their shape does not depend on which triangles retail drew this frame.
 	sheet_mem: SheetMem,
 	/// The level `sheet_mem` was filled in.

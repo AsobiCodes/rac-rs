@@ -3,7 +3,7 @@
 //! (`ui_pad`): d-pad or stick Up / Down scroll, L1 / R1 a page, Circle or Triangle close. Drawn in the HUD pass over the paused picture.
 use super::badge::badge;
 use super::toast::{self, fit, scale};
-use super::{store::unix_to_iso, Def};
+use super::{store::unix_to_iso, CheatCause, Def};
 use crate::overlay::{self, Quad};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, AtomicUsize, Ordering};
 use winit::keyboard::KeyCode;
@@ -189,16 +189,21 @@ pub(super) fn draw_in(out: &mut Vec<Quad>, w: f32, h: f32, paused: bool) {
 }
 
 /// The hint line under the paused picture. F6 is named only while it opens the list; once cheated it says so.
-pub(super) fn hint_text(got: usize, all: usize, owns_f6: bool, cheated: bool) -> String {
+pub(super) fn hint_text(got: usize, all: usize, owns_f6: bool, cause: CheatCause) -> String {
 	let key = if owns_f6 { "" } else { "F6  " };
-	let tail = if cheated { "  OFF: DEBUG MODE" } else { "" };
+	let tail = match cause {
+		CheatCause::None => "",
+		CheatCause::Debug => "  OFF: DEBUG MODE",
+		CheatCause::OldSave => "  OFF: OLD QUICK SAVE",
+		CheatCause::Other => "  OFF: STATE START",
+	};
 	format!("{key}ACHIEVEMENTS  {got}/{all}{tail}")
 }
 
 fn hint(out: &mut Vec<Quad>, w: f32, h: f32) {
 	let Some((n, all)) = super::hub().as_ref().map(|h| h.store.counts()) else { return };
 	let k = scale(h);
-	let s = hint_text(n, all, super::owns_f6(), super::cheated());
+	let s = hint_text(n, all, super::owns_f6(), super::cheat_cause());
 	let size = 14.0 * k;
 	let tw = overlay::text_width(&s, size);
 	overlay::rect(out, [w * 0.5 - tw * 0.5 - 8.0 * k, h - size - 26.0 * k, tw + 16.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, 0.55]);
@@ -208,6 +213,14 @@ fn hint(out: &mut Vec<Quad>, w: f32, h: f32) {
 /// The one line of the list once the session cheated (the overlay font is ASCII; the game's own five-language text is the Options
 /// row's description, pcext/achrow.rs).
 pub(super) const CHEAT_LINE: &str = "ACHIEVEMENTS ARE OFF FOR THIS SESSION: DEBUG MODE WAS ON";
+/// [b60 S] The same line per cause (review R7); Debug is R&C1's text unchanged.
+pub(super) fn cheat_line(cause: CheatCause) -> &'static str {
+	match cause {
+		CheatCause::OldSave => "ACHIEVEMENTS ARE OFF FOR THIS SESSION: THIS QUICK SAVE HAS NO OWN-PLAY MARK",
+		CheatCause::Other => "ACHIEVEMENTS ARE OFF FOR THIS SESSION: IT STARTED FROM A SAVED STATE",
+		_ => CHEAT_LINE,
+	}
+}
 
 fn status(d: &Def, e: &super::Entry) -> String {
 	if e.unlocked {
@@ -254,6 +267,7 @@ fn list(out: &mut Vec<Quad>, w: f32, h: f32) {
 	}
 	overlay::text(out, "UP/DOWN SCROLL   L1/R1 PAGE   F6/ESC/CIRCLE/TRIANGLE CLOSE", px + 24.0 * k, py + ph - 30.0 * k, 15.0 * k, [0.75, 0.78, 0.85, 1.0]);
 	if super::cheated() {
-		overlay::text(out, CHEAT_LINE, px + 24.0 * k, py + 52.0 * k, fit(CHEAT_LINE, pw - 48.0 * k, 16.0 * k), [1.0, 0.7, 0.3, 1.0]);
+		let line = cheat_line(super::cheat_cause());
+		overlay::text(out, line, px + 24.0 * k, py + 52.0 * k, fit(line, pw - 48.0 * k, 16.0 * k), [1.0, 0.7, 0.3, 1.0]);
 	}
 }

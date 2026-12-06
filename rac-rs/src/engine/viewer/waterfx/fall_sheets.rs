@@ -165,6 +165,16 @@ pub(super) struct SheetMem {
 	pub(super) feet: Vec<[f32; 3]>,
 }
 
+/// [b107 RVY1-n1] The id of a corner with a non-finite position (NaN / inf from the GS-depth rebuild): no vertex, light 0, never part
+/// of a triangle. Such a corner was a NEW vertex every frame (no search finds it) until the runaway reset wiped the whole memory.
+pub(super) const NO_ID: u32 = u32::MAX;
+
+/// Whether a corner at `p` gets a vertex (`NO_ID` if not).
+#[inline(always)]
+pub(super) fn finite(p: [f32; 3]) -> bool {
+	p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
+}
+
 impl SheetMem {
 	const CELL: f32 = 0.5;
 	/// `reach` looks this far (in cells) past SHEET_SNAP; the fast path's exactness relies on it (see `fast.rs`).
@@ -281,7 +291,7 @@ impl SheetMem {
 			*self = SheetMem::default();
 		}
 		let last = std::mem::take(&mut self.last_ids);
-		let ids: Vec<u32> = verts.iter().enumerate().map(|(k, v)| self.id_near(v.pos, last.get(k).copied())).collect();
+		let ids: Vec<u32> = verts.iter().enumerate().map(|(k, v)| if finite(v.pos) { self.id_near(v.pos, last.get(k).copied()) } else { NO_ID }).collect();
 		self.last_ids.clone_from(&ids);
 		let mut dirty = false;
 		for q in ids.chunks_exact(4) {
@@ -291,13 +301,16 @@ impl SheetMem {
 			self.reshape(false);
 		}
 		for (v, &i) in verts.iter_mut().zip(&ids) {
-			v.light = self.light[i as usize];
+			v.light = self.light.get(i as usize).copied().unwrap_or([0.0; 4]);
 		}
 		ids
 	}
 
 	/// The triangle of corner ids `q` (as retail drew it): when new, its face, its steepness for its vertices and its foot. Whether it was new.
 	fn add_triangle(&mut self, q: [u32; 3]) -> bool {
+		if q.contains(&NO_ID) {
+			return false;
+		}
 		let mut f = q;
 		f.sort_unstable();
 		if !self.known.insert(f) {
@@ -607,5 +620,31 @@ mod tests {
 		}
 		assert_eq!(m.verts.len() as u32, n, "no vertex was added");
 		assert!(hits > 15_000);
+	}
+
+	/// [b107 RVY1-n1] A sheet corner at NaN / inf gets no vertex (light 0, no triangle), frame after frame, on both paths; the
+	/// finite quad next to it is kept as before.
+	#[test]
+	fn non_finite_corners_get_no_vertex() {
+		let quad = |pos: [[f32; 3]; 3]| -> Vec<Vertex> {
+			[pos[0], pos[1], pos[2], pos[2]].into_iter().map(|p| Vertex { pos: p, uv: [0.0; 2], normal: [0.0, 2.0, 0.0], colour: [1.0; 4], light: [0.5; 4] }).collect()
+		};
+		for fast_path in [false, true] {
+			let mut m = SheetMem::default();
+			for frame in 0..5 {
+				let mut v = quad([[0.0, 0.0, 10.0], [1.0, 0.0, 10.0], [0.0, 0.0, 9.0]]);
+				v.extend(quad([[f32::NAN, 0.0, 10.0], [2.0, 0.0, 10.0], [f32::INFINITY, 0.0, 9.0]]));
+				if fast_path {
+					m.observe_fast(&mut v);
+				} else {
+					m.observe(&mut v);
+				}
+				assert_eq!(m.verts.len(), 4, "path {fast_path} frame {frame}: 3 finite corners + 1");
+				assert_eq!(m.faces.len(), 1, "path {fast_path} frame {frame}: only the finite triangle");
+				assert_eq!(v[4].light, [0.0; 4]);
+				assert_eq!(v[6].light, [0.0; 4]);
+				assert_eq!(m.last_ids[4], NO_ID);
+			}
+		}
 	}
 }

@@ -376,3 +376,17 @@ fn the_missing_files_note_yields_to_the_card_note() {
 	assert!(note_for(false, true).is_some_and(|n| *n == MISSING_NOTE));
 	assert!(note_for(false, false).is_none());
 }
+
+#[test]
+fn the_factor_is_the_shown_frames_per_real_one() {
+	use super::follow::factor_of;
+	assert_eq!([factor_of(0), factor_of(1), factor_of(2), factor_of(3), factor_of(4), factor_of(9)], [1, 2, 2, 3, 4, 4]);
+}
+
+#[test]
+fn minimised_own_swapchain_skips_until_it_has_an_area() {
+	// [b104 FF] RV1b-B1: no reconfigure (and full-window backbuffer) per redraw while minimised; one configure once restored.
+	use super::present::{no_area_answer, Acquired};
+	assert!(matches!(no_area_answer(false), Acquired::Skip));
+	assert!(matches!(no_area_answer(true), Acquired::Outdated));
+}

@@ -112,6 +112,90 @@ impl SegSide {
 	}
 }
 
+/// The line test with a mask (`seg_mask`, also the crosshair cast); `keep` puts the mobys' query stamps back (`stamps.rs`).
+fn seg_raw(c: &mut Cpu, lv: &Lv, a: [f32; 3], b: [f32; 3], mask: u32, keep: bool) -> Option<[f32; 3]> {
+	// The saved bytes live in a per-thread scratch whose buffers are kept call after call (8-30 line tests a field); taken out
+	// for the call, so a nested line test (none known) gets a fresh one. Same reads, same writes, same order as before.
+	let mut sb = SEG_BUFS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+	ram_into(&mut sb.res, c, lv.res, 0x80);
+	ram_into(&mut sb.ring, c, lv.ring, 0x1000);
+	mobys_into(&mut sb.ms, c, lv.level);
+	sb.touch.clear();
+	for &m in &sb.ms {
+		sb.touch.push((c.mem.rd8(m + 0xa4), c.mem.rd32(m + 0x9c)));
+	}
+	let sp = c.g(29) as u32;
+	let buf = (sp.wrapping_sub(0x200)) & !0xf;
+	ram_into(&mut sb.stack, c, buf.wrapping_sub(0x400), 0x600);
+	wv(c, buf, a);
+	wf(c, buf + 12, 1.0);
+	wv(c, buf + 0x10, b);
+	wf(c, buf + 0x1c, 1.0);
+	c.s(29, buf.wrapping_sub(0x40) as i32 as i64 as u64);
+	c.s(4, buf as i32 as i64 as u64);
+	c.s(5, (buf + 0x10) as i32 as i64 as u64);
+	c.s(6, mask as u64);
+	// The hero's own moby is not a wall.
+	let hero = c.mem.rd32(HERO_MOBY);
+	c.s(7, hero as i32 as i64 as u64);
+	// No collision-event record (t0 = 0, as retail's plain line tests pass): with a stale t0 the test copies 0x24 bytes from
+	// it into the event ring when it meets a moby with flag 0x4000 (FUN_001e24d8 tail), a fault when t0 holds no pointer.
+	c.s(8, 0);
+	// Nor is the follow camera's hidden marker (class 1007, slot 0x166fd4 Eudora / 0x1672d4 Rilgar, created at the
+	// camera position by cam_helper_sync FUN_001ddcd0 and kept there by its update): it rides on the eye, so a boom
+	// test that sees it pulls in, the marker follows, the boom releases into it again: the camera pulsed (cam_pulse.md).
+	// Retail's own end sphere passes it as the ignored moby (FUN_001e35c8 a3, overlay.elf.c:172530); here the hero takes
+	// that argument, so its collision pointer +0x94 (seg_collide skips mobys whose +0x94 is 0) is cleared for the call.
+	let mk = c.mem.rd32(lv.marker_slot()) & 0x01ff_ffff;
+	let mk_col = (mk != 0).then(|| c.mem.rd32(mk + 0x94));
+	if mk != 0 {
+		c.mem.wr32(mk + 0x94, 0);
+	}
+	c.call(lv.seg);
+	if let Some(v) = mk_col {
+		c.mem.wr32(mk + 0x94, v);
+	}
+	let hit = c.g(2) as u32 & 1 != 0;
+	let p = rv(c, lv.res + 0x20);
+	shoulder::note_hit(c, lv, hit);
+	put(c, lv.res, &sb.res);
+	put(c, lv.ring, &sb.ring);
+	restore(c, &sb.ms, &sb.touch, keep);
+	put(c, buf.wrapping_sub(0x400), &sb.stack);
+	c.s(29, sp as i32 as i64 as u64);
+	SEG_BUFS.with(|s| *s.borrow_mut() = sb);
+	hit.then_some(p)
+}
+
+/// `dst` = the `n` RAM bytes at `a` (`ram` into a kept buffer).
+fn ram_into(dst: &mut Vec<u8>, c: &Cpu, a: u32, n: u32) {
+	let a = (a & 0x01ff_ffff) as usize;
+	dst.clear();
+	dst.extend_from_slice(&c.mem.ram[a..a + n as usize]);
+}
+
+/// `seg_raw`'s kept buffers: result block, touch ring, stack below the call frame, moby slots and their touch index / stamp.
+#[derive(Default)]
+struct SegBufs {
+	res: Vec<u8>,
+	ring: Vec<u8>,
+	stack: Vec<u8>,
+	ms: Vec<u32>,
+	touch: Saved,
+}
+thread_local! {
+	static SEG_BUFS: std::cell::RefCell<SegBufs> = std::cell::RefCell::new(SegBufs::default());
+}
+
+/// `mobys` into a kept buffer (the same slots: read again every call, the table can grow or shrink between two hands of one field).
+fn mobys_into(dst: &mut Vec<u32>, c: &mut Cpu, level: u32) {
+	dst.clear();
+	// The end word is the START of the last slot (ram_globals.rs `moby_span`): it is walked too.
+	if let Some((s, e)) = crate::retail::ram_globals::moby_span(&mut c.mem, level) {
+		dst.extend((s..=e).step_by(0x100));
+	}
+}
+
 /// Up to `RANGES` differing byte ranges (start, length; bytes closer than 8 are one range) and the total of differing bytes.
 pub(crate) fn diff(before: &[u8], after: &[u8]) -> (u32, Vec<(usize, usize)>) {
 	const RANGES: usize = 6;

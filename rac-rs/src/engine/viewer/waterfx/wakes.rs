@@ -192,8 +192,11 @@ impl Wakes {
 			// The spray a mover throws up (the hero swimming) is its wake's, not churn.
 			let heads: Vec<[f32; 3]> = self.tracks.iter().filter_map(|t| t.head.map(|h| h.0)).chain(self.hero).collect();
 			// ... and so is what it left behind on its way (its spray lies on the water for seconds after it passed).
-			for &p in self.parts.iter().filter(|p| !heads.iter().any(|h| (h[0] - p[0]).powi(2) + (h[1] - p[1]).powi(2) < CHURN_SKIP * CHURN_SKIP) && !self.own.owns(**p)) {
-				if let Some(b) = boxes.iter().find(|b| inside(b, p, 0.3) && p[2] >= b[2] - 0.15 && p[2] <= b[5] + 1.0) {
+			// [b107 RVY1-S1] The water-box test first (most particles are not in water), then the exclusions: a pure AND of
+			// filters, so the same particles count, in the same order.
+			for &p in &self.parts {
+				let Some(b) = boxes.iter().find(|b| inside(b, p, 0.3) && p[2] >= b[2] - 0.15 && p[2] <= b[5] + 1.0) else { continue };
+				if !heads.iter().any(|h| (h[0] - p[0]).powi(2) + (h[1] - p[1]).powi(2) < CHURN_SKIP * CHURN_SKIP) && !self.own.owns(p) {
 					let e = field.entry(((p[0] / CHURN_CELL).floor() as i32, (p[1] / CHURN_CELL).floor() as i32)).or_default();
 					e.0 += 1.0;
 					e.1 = [e.1[0] + p[0], e.1[1] + p[1], e.1[2] + p[2].min(b[5])];

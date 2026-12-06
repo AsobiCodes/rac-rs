@@ -718,6 +718,51 @@ mod tests {
 		assert!(!r.failed);
 	}
 
+	/// Manual (GitHub #91 proof, 2026-11-14): RAC_TEST_STATE (a hoverboard race state) with RAC_TEST_PADFILE (a racpad: field,
+	/// buttons hex, lx, ly, rx, ry) for RAC_TEST_FIELDS fields through `Retail::tick`. In the fields RAC_TEST_R2 `from-to` a
+	/// CONTROLLER holds R2 (bound to the Aim, the default) with the left stick hard left: its R2 goes through `prompts::apply_r2`
+	/// with this field's `pad_gameplay` / `pad_ratchet`, as `route_r2` does for a real pad (a racpad or RAC_RETAIL_PAD button
+	/// skips that step, so a replayed R2 proves nothing about it). RAC_TEST_OLDRULE=1 decides with v0.5.1's rule (body form 0
+	/// alone). One line per field: the buttons sent, what the game's pad holds, board, hero.
+	#[test]
+	#[ignore]
+	fn retail_r2_board_probe() {
+		let state = std::env::var("RAC_TEST_STATE").expect("RAC_TEST_STATE");
+		let file = std::fs::read_to_string(std::env::var("RAC_TEST_PADFILE").expect("RAC_TEST_PADFILE")).unwrap();
+		let fields: u32 = std::env::var("RAC_TEST_FIELDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+		let win = std::env::var("RAC_TEST_R2").unwrap_or_else(|_| "240-275".into());
+		let (a, z) = win.split_once('-').map(|(a, z)| (a.parse::<u32>().unwrap(), z.parse::<u32>().unwrap())).unwrap();
+		let old = std::env::var("RAC_TEST_OLDRULE").is_ok_and(|v| v == "1");
+		let rows: Vec<(u16, [u8; 4])> = file
+			.lines()
+			.filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+			.map(|l| {
+				let f: Vec<&str> = l.split('\t').collect();
+				(u16::from_str_radix(f[1], 16).unwrap(), [f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap(), f[5].parse().unwrap()])
+			})
+			.collect();
+		enable(&state).unwrap();
+		let mut r = Retail::load().unwrap();
+		let (mut passed, mut taken) = (0, 0);
+		for k in 0..fields {
+			let (mut b, mut st) = rows.get(k as usize).copied().unwrap_or((0, [0x80; 4]));
+			let mut note = String::new();
+			if (a..=z).contains(&k) {
+				let mut c = 0x0002u16; // the controller's R2: the Aim's only output
+				let ratchet = if old { snapshot::live_pad().1 == 0 } else { r.pad_ratchet() };
+				let aim = prompts::apply_r2(&mut c, prompts::PadRoute { aim: true, all: 0x0002, free: 0, kb: 0 }, r.pad_gameplay(), ratchet, true);
+				if c != 0 { passed += 1 } else { taken += 1 }
+				b |= c;
+				(st[0], st[1]) = (0, 0x80);
+				note = format!(" | controller R2: gameplay {} ratchet {ratchet} -> aim {aim}, to the game {c:04x}", r.pad_gameplay());
+			}
+			r.tick(b, [st[2], st[3], st[0], st[1]]);
+			eprintln!("field {k} pad {b:04x} game held {:05x} board {} form {} hero {:?}{note}", r.snap.pad[0], r.snap.board, r.snap.form, r.snap.hero.map(|h| h.0));
+		}
+		eprintln!("R2PROBE rule {} window {a}-{z}: R2 reached the game in {passed} fields, the aim took it in {taken}", if old { "v0.5.1" } else { "v0.5.2" });
+		assert!(!r.failed);
+	}
+
 	/// Manual (GS-full proof, run with RAC_GSFULL_LOG=1 [RAC_GSFULL_DUMP=DIR]): RAC_TEST_STATE (default s07) for RAC_TEST_FIELDS
 	/// idle fields (default 20) through `Retail::tick` with the GS-full display on. The GS-full thread logs one line per field
 	/// (FNV hash of the presented 512x448 RGBA picture, ms); this test waits for it to draw them all and prints the EE thread's

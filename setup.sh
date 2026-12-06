@@ -1042,6 +1042,8 @@ vu_want="$sha1 vu1 gen=$(Stamp $vu_files)"
 vu_have=''
 if [ -f "$vu_stamp" ]; then vu_have=$(trim "$(cat "$vu_stamp")"); fi
 [ -f "$orc/src/vu0_prog0.rs" ] || vu_have=''
+# [b104 RV8-B2] the same files as setup.ps1 (step c2): a missing generated module regenerates instead of failing the build
+for vf in vu0_prog1.rs vu0_prog9hi.rs skinff_ee.rs skinff_ee_rc2.rs skinff_vu.rs; do [ -f "$orc/src/$vf" ] || vu_have=''; done
 [ -f "rac-rs/src/engine/gsfull/vu1aot_gen.rs" ] || vu_have=''
 [ -f "rac-rs/src/rac1/particles/orb_tables.rs" ] || vu_have=''
 

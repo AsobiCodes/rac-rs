@@ -50,7 +50,7 @@ pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// Unit quaternion (x, y, z, w) of the rotation in a column-major 4x4 (columns 0..2 = the rotated basis).
-fn quat_of(m: &[f32; 16]) -> [f32; 4] {
+pub fn quat_of(m: &[f32; 16]) -> [f32; 4] {
 	let (m00, m11, m22) = (m[0], m[5], m[10]);
 	// r(row, col) = m[col * 4 + row]
 	let r = |row: usize, col: usize| m[col * 4 + row];
@@ -73,7 +73,7 @@ fn quat_of(m: &[f32; 16]) -> [f32; 4] {
 }
 
 /// Spherical blend of two unit quaternions along the shorter arc.
-pub(super) fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 	let mut d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
 	let b = if d < 0.0 {
 		d = -d;

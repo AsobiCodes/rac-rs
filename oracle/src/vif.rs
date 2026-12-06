@@ -18,6 +18,11 @@ pub struct Vif {
 
 const VIF0: u32 = 0x1000_8000;
 
+thread_local! {
+    /// [PC] (speed, RV7b-F1) The word buffer of `vif0_kick`, kept between kicks (a fresh Vec per kick regrew it 1..3 times).
+    static VIF0_WORDS: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
 impl Mem {
     /// VIF0 kick: gather the transfer (normal or source chain, TTE words
     /// included) and run the VIF codes in it.
@@ -25,7 +30,8 @@ impl Mem {
         let chcr = self.hw32(VIF0);
         let mode = (chcr >> 2) & 3;
         let tte = chcr & 0x40 != 0;
-        let mut words: Vec<u32> = Vec::new();
+        let mut words: Vec<u32> = VIF0_WORDS.with(|c| c.take());
+        words.clear();
         let push = |m: &mut Mem, w: &mut Vec<u32>, addr: u32, qwc: u32| {
             // [PC] (speed) Inside RAM, `rd32` of each word is a plain read of those bytes: copy them at once
             // (the per-word path and the byte copy in `vif0_unpack` took ~17% of the EE thread with skinning).
@@ -97,6 +103,8 @@ impl Mem {
             self.set_hw32(VIF0, (self.hw32(VIF0) & !0x30) | (asp as u32) << 4);
         }
         self.vif0_run(&words);
+        // a nested kick (none known) took an empty buffer and keeps its own; this one goes back for the next kick
+        VIF0_WORDS.with(|c| c.set(words));
     }
 
     fn vif0_run(&mut self, w: &[u32]) {

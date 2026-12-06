@@ -36,12 +36,19 @@ pub(super) fn row_of(d: &Def, e: &Entry) -> RowView {
 	RowView { name: d.name, desc: d.desc, grade: d.grade, masked: d.hidden && !e.unlocked, unlocked: e.unlocked, at: e.at, progress: e.progress, max: d.max }
 }
 
+/// [b85 N] rac-rs2#22: the newest unlock on top. Unlocked rows first by unlock time (newest first; unknown time after the dated ones),
+/// then the locked ones in the game's own order (the sort is stable).
+pub(super) fn newest_first(mut rows: Vec<RowView>) -> Vec<RowView> {
+	rows.sort_by_key(|r| if r.unlocked { (0, std::cmp::Reverse(r.at)) } else { (1, std::cmp::Reverse(0)) });
+	rows
+}
+
 /// The list now; None = this game has no list or its file is not loaded yet.
 pub fn list_view() -> Option<ListView> {
 	let hub = super::hub();
 	let h = hub.as_ref()?;
 	let (got, all) = h.store.counts();
-	let rows = h.pack.defs.iter().zip(&h.store.entries).map(|(d, e)| row_of(d, e)).collect();
+	let rows = newest_first(h.pack.defs.iter().zip(&h.store.entries).map(|(d, e)| row_of(d, e)).collect());
 	Some(ListView { rows, got, all, cheated: super::cheated() })
 }
 
@@ -139,5 +146,12 @@ mod tests {
 		e.at = 7;
 		let r = row_of(&d, &e);
 		assert!(!r.masked && r.unlocked && r.at == 7 && r.grade == Grade::Gold);
+	}
+
+	#[test]
+	fn the_newest_unlock_is_on_top_and_the_locked_keep_the_game_order() {
+		let row = |name: &'static str, unlocked: bool, at: u64| RowView { name, desc: "", grade: Grade::Bronze, masked: false, unlocked, at, progress: 0, max: 0 };
+		let v = newest_first(vec![row("a", false, 0), row("b", true, 10), row("c", false, 0), row("d", true, 30), row("e", true, 0)]);
+		assert_eq!(v.iter().map(|r| r.name).collect::<String>(), "dbeac");
 	}
 }

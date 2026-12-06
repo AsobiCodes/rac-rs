@@ -207,9 +207,9 @@ impl App {
 				g.set_particles(&self.sprites, &self.ribbons, &self.lines, &self.effect_mobys, &self.cam, self.retail.as_ref().and_then(|r| r.fx()).map(|f| f.pool_fx_with(self.retail.as_ref().and_then(|r| r.fx_tick()))));
 				// [PC] PREVIEW (vegfx.rs): the hero and the drawn mobys bend the extra plants.
 				g.veg.actors(self.retail.as_ref().and_then(|r| r.fx()).and_then(|f| f.hero), self.retail.as_ref().map_or(&[][..], |r| r.live_mobys()).iter().filter(|m| m.shown).map(|m| (m.class, m.pos, m.scale)));
-				// [PC] A Moderate <-> Lush change of the Vegetation row replans the plants on a thread (vegfx.rs).
-				g.veg_follow(self.world.as_ref());
+				g.veg_follow(self.world.as_ref()); // [PC] A Moderate <-> Lush change of the Vegetation row replans the plants on a thread (vegfx.rs).
 				g.fire_ground(self.world.as_ref()); // [PC] Fire Medium / High: this frame's explosions start their ground fire (firefx_blast.rs)
+				if let Some(f) = self.retail.as_ref().and_then(|r| r.fx()) { crate::ground_src::game_field(g, self.level as u32, f.frames as u64, f.hero, &f.movers); } // [b88 D3b] snow / sand sources
 				if title != self.title {
 					g.window.set_title(&title);
 					self.title = title;

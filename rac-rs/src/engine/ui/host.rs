@@ -208,7 +208,12 @@ impl Ui {
 	/// The layout and the draw list of the current state, in design units.
 	pub fn frame(&self) -> (Layout, Vec<Prim>) {
 		super::keycaps::set_lang(self.model.lang);
-		kit::frame(&screen::build(&self.model).0, &*self.measure)
+		let s = screen::build(&self.model).0;
+		// [b100] Modern 2.0 draws its frame and header to the window's edges and the badge without the pause glyph from the title.
+		if super::skin::v2() {
+			return kit::layout::screen2::frame(&s, self.model.front, &self.scale, &*self.measure);
+		}
+		kit::frame(&s, &*self.measure)
 	}
 
 	pub fn take_changes(&mut self) -> Vec<Change> {

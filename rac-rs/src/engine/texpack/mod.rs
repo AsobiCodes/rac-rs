@@ -156,9 +156,10 @@ pub fn level_loaded(l: &Level, textures: &std::collections::HashMap<u32, crate::
 /// The BC texture formats are requested from the GPU whenever the adapter has them: the pack folder is not scanned while the device is
 /// made, and a textures mod switched on later (Mods page) still gets BC textures. Without a pack nothing uses the feature.
 ///
-/// This is also where the loaders learn whether they may hand BC chains to the GPU as they are (`repl::set_bc_native`): `Gpu::new` makes
-/// the device with exactly the features returned here (no fallback descriptor), so the device has BC iff this returns it. Do not move
-/// that into a call after the device is made (the `gpu_features_is_called_for_real` test reads `gpu/setup.rs`).
+/// This is also where the loaders first learn whether they may hand BC chains to the GPU as they are (`repl::set_bc_native`). Since
+/// v0.5.2 the device is opened down a ladder of feature sets (`gpu/device_plan.rs`) whose last rung drops BC, so `Gpu::new` sets the
+/// flag once more from the features the opened device really has. Keep this call too (the `gpu_features_is_called_for_real` test reads
+/// `gpu/setup.rs`).
 pub fn gpu_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 	bc_features(adapter.features())
 }

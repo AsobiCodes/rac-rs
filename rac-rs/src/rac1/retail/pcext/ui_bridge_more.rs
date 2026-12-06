@@ -47,6 +47,13 @@ pub(super) fn set(mem: &mut Mem, s: &mut St, id: &str, v: i32) -> Option<bool> {
 			s.opts.texfilter.replace(on) != Some(on)
 		}
 		"wrenchthrow" => wrench_throw::set_from_ui(&mut s.opts, on),
+		"snow" => {
+			let changed = rac_engine::snow_option::set_from_ui(&mut s.opts, v); // [PC] Snow & sand
+			rac_engine::ui::live::set_dim("cratercoll", rac_engine::ground_tune::coll_dim(&s.opts)); // [b88 D3a] Sand craters is greyed while it is Off
+			changed
+		}
+		"cratercoll" => rac_engine::ground_tune::set_coll_from_ui(&mut s.opts, on), // [b88 D3a]
+		"surfdetail" => rac_engine::detail_option::set_from_ui(&mut s.opts, v), // [b104 BM-1] Surface detail
 		"upscaler" => upscale_choice::set_kind(&mut s.opts, v),
 		"upscale_q" => upscale_choice::set_quality(&mut s.opts, v),
 		"framegen" => rac_engine::viewer::fgen_choice::set(&mut s.opts, v),
@@ -88,6 +95,9 @@ pub(super) fn publish(mem: &mut Mem, v: &mut Vec<(&'static str, i32)>) {
 		("stickdz", pcinput::stick_byte() as i32),
 		("glyphs", glyphs::byte() as i32),
 		("wrenchthrow", wrench_throw::moving() as i32),
+		("snow", rac_engine::snow_option::setting() as i32),
+		("cratercoll", rac_engine::ground_tune::get().crater_coll as i32),
+		("surfdetail", rac_engine::detail_option::setting() as i32),
 		("upscaler", upscale_choice::kind() as i32),
 		("upscale_q", upscale_choice::quality() as i32),
 		("framegen", rac_engine::viewer::fgen_follow::shown_now() as i32), // lane fglive: what fits the Upscaler (Off while not)

@@ -9,7 +9,7 @@ use crate::retail::menu_model::{submit, Command};
 use crate::modern_menu::pause_quick::ring_steps;
 use crate::retail::mouse_menu::{DOWN, L1, LEFT, R1, RIGHT, UP};
 use rac_engine::ui::input::Action;
-use rac_engine::ui::kit::shell::SHELL_SCRIM;
+use rac_engine::ui::kit::shell::scrim as shell_scrim;
 use rac_engine::ui::kit::Scale;
 use rac_engine::ui::prim::Prim;
 
@@ -94,7 +94,7 @@ pub(super) fn click_grid(st: &mut State, x: f32, y: f32, now: u64) -> bool {
 
 /// The draw list of a grid page: the shell's giant scrim becomes four strips around the preview's hole, then the grid panels follow.
 pub(super) fn with_grid(mut prims: Vec<Prim>, g: &GridBuilt) -> Vec<Prim> {
-	if let Some(at) = prims.iter().position(|p| matches!(p, Prim::RRect { fill, .. } if *fill == SHELL_SCRIM)) {
+	if let Some(at) = prims.iter().position(|p| matches!(p, Prim::RRect { fill, .. } if *fill == shell_scrim())) {
 		prims.splice(at..=at, holed_scrim(g.hole));
 	}
 	prims.extend(g.prims.iter().cloned());

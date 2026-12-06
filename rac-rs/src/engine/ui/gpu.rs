@@ -8,17 +8,21 @@
 //! A frame without a scene (`sleep`) frees what scales with the window or the page: the blur chain, the instance buffer and the
 //! glyph atlas TEXTURE (a few MB), and restarts the backdrop ease. The CPU glyph cache stays (1 to 4 MB, drops itself when the UI
 //! scale changes): it holds every rasterised glyph, so a reopened page uploads one bitmap instead of rasterising its text again.
+//! [b100 E1] The skin art of Modern 2.0 (`skin_art.rs`, one texture with mips per piece) is uploaded the first time a frame draws
+//! a piece and kept like the pipelines (a closed menu keeps it: the same art serves every page and level).
 //! `release` frees everything, the pipelines included. A driver that refuses the UI shader switches `Effect::Ui` off (`refused()`),
 //! which `warm` already knows before any menu can open: nothing is drawn and the game side keeps the classic menu from the start.
 use super::backdrop::{self, Ease};
 use super::backdrop_gpu::BackRes;
 use super::font::{FontMeasure, FontSet};
 use super::glyph_cache::GlyphCache;
+use super::gpu_last::Last;
 use super::gpu_pipes::{self, Params, Pipes};
 use super::images;
 use super::instances::{self, Inst, INST_BYTES};
 use super::kit::Scale;
 use super::prim::Prim;
+use super::skin_art;
 use super::{demo, Ui};
 use crate::fmv::present::QueueWrites;
 use crate::viewer::pipe_guard::{self, Effect};
@@ -35,6 +39,8 @@ pub struct UiGpu {
 	live: Option<Live>,
 	/// How often the shader and pipelines were built (tests: open, close, open must build once).
 	builds: u32,
+	/// [b107 RV4-F3] How often a frame built and uploaded its instances (tests: an unchanged scene builds once).
+	inst_builds: u32,
 }
 
 struct Live {
@@ -45,8 +51,12 @@ struct Live {
 	atlas: Option<(wgpu::Texture, wgpu::BindGroup)>,
 	/// The picture atlas (`images.rs`) with the generation of the set it holds.
 	pics: Option<(u64, wgpu::Texture, wgpu::BindGroup)>,
+	/// [b100 E1] The skin art, one texture per `skin_art::Art` (None = that piece failed); kept through `sleep`.
+	art: Option<Vec<Option<(wgpu::Texture, wgpu::BindGroup)>>>,
 	back: Option<BackRes>,
 	ease: Ease,
+	/// [b107 RV4-F3] The instances in `insts` and what they were built from (`gpu_last.rs`).
+	last: Option<Last>,
 }
 
 /// What a `UiGpu` holds (the lifecycle tests read it).
@@ -64,6 +74,8 @@ pub struct Held {
 	pub backdrop: bool,
 	/// The instance buffer.
 	pub insts: bool,
+	/// [b100 E1] The skin art textures (once a frame drew a piece; kept while the menu is closed).
+	pub art: bool,
 }
 
 /// The driver refused the UI shader or pipelines (`Effect::Ui`): the modern menu cannot be drawn, use the classic one.
@@ -77,6 +89,11 @@ impl UiGpu {
 		self.scene = Some(prims);
 	}
 
+	/// The draw list set for the next frame (None once drawn): a page that must stay up through a short gap keeps a copy.
+	pub fn scene(&self) -> Option<&[Prim]> {
+		self.scene.as_deref()
+	}
+
 	/// Whether anything is held (the off-state test): a scene, a demo screen or any GPU object, the kept pipelines included.
 	pub fn is_allocated(&self) -> bool {
 		self.scene.is_some() || self.demo.is_some() || self.pipes.is_some() || self.live.is_some()
@@ -85,12 +102,17 @@ impl UiGpu {
 	/// What is held right now.
 	pub fn held(&self) -> Held {
 		let l = self.live.as_ref();
-		Held { pipes: self.pipes.is_some(), cache: l.is_some(), atlas: l.is_some_and(|l| l.atlas.is_some()), pics: l.is_some_and(|l| l.pics.is_some()), backdrop: l.is_some_and(|l| l.back.is_some()), insts: l.is_some_and(|l| l.insts.is_some()) }
+		Held { pipes: self.pipes.is_some(), cache: l.is_some(), atlas: l.is_some_and(|l| l.atlas.is_some()), pics: l.is_some_and(|l| l.pics.is_some()), backdrop: l.is_some_and(|l| l.back.is_some()), insts: l.is_some_and(|l| l.insts.is_some()), art: l.is_some_and(|l| l.art.is_some()) }
 	}
 
 	/// How many times the shader and pipelines were built.
 	pub fn pipe_builds(&self) -> u32 {
 		self.builds
+	}
+
+	/// How many frames built and uploaded their instances (an unchanged scene keeps the last ones).
+	pub fn inst_builds(&self) -> u32 {
+		self.inst_builds
 	}
 
 	/// Frees everything, the pipelines included.
@@ -128,6 +150,9 @@ impl UiGpu {
 	/// decides to hide the retail menu (a refusal found by the first draw would cost one frame with neither menu on screen).
 	pub fn warm(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
 		self.ensure_pipes(device, format);
+		if super::skin::v2() {
+			skin_art::prefetch(); // decoded off the render thread before the first Modern 2.0 menu needs it
+		}
 	}
 
 	fn take_prims(&mut self, win: (u32, u32)) -> Option<Vec<Prim>> {
@@ -157,7 +182,9 @@ impl UiGpu {
 		}
 		let Some((_, pipes)) = self.pipes.as_ref() else { return false };
 		let live = self.live.get_or_insert_with(|| Live::new(device));
-		live.draw(device, q, enc, target, pipes, format, win, &prims);
+		if live.draw(device, q, enc, target, pipes, format, win, prims) {
+			self.inst_builds += 1;
+		}
 		true
 	}
 }
@@ -165,7 +192,7 @@ impl UiGpu {
 impl Live {
 	fn new(device: &wgpu::Device) -> Live {
 		let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-		Live { cache: GlyphCache::default(), params, insts: None, cap: 0, atlas: None, pics: None, back: None, ease: Ease::default() }
+		Live { cache: GlyphCache::default(), params, insts: None, cap: 0, atlas: None, pics: None, art: None, back: None, ease: Ease::default(), last: None }
 	}
 
 	/// No scene this frame: frees the window-size and page-size GPU objects and restarts the backdrop ease (the next page takes its
@@ -175,25 +202,36 @@ impl Live {
 		self.atlas = None;
 		self.pics = None;
 		self.insts = None;
+		self.last = None;
 		self.cap = 0;
 		self.ease.reset();
 	}
 
+	/// Draws `prims`; true when it built and uploaded the instances (false: the scene, window and picture set of the last frame,
+	/// whose instances the buffer still holds, [b107 RV4-F3]).
 	#[allow(clippy::too_many_arguments)]
-	fn draw(&mut self, device: &wgpu::Device, q: &dyn QueueWrites, enc: &mut wgpu::CommandEncoder, target: &wgpu::Texture, pipes: &Pipes, format: wgpu::TextureFormat, win: (u32, u32), prims: &[Prim]) {
+	fn draw(&mut self, device: &wgpu::Device, q: &dyn QueueWrites, enc: &mut wgpu::CommandEncoder, target: &wgpu::Texture, pipes: &Pipes, format: wgpu::TextureFormat, win: (u32, u32), prims: Vec<Prim>) -> bool {
 		let sc = Scale::fit(win.0, win.1);
+		super::kit::skin2::set_window(super::kit::skin2::window_rect(&sc));
 		let knobs = backdrop::knobs();
 		self.cache.begin_frame(sc.s);
 		// ONE read of the picture set for the UVs and the texture: a level load registering a new set mid-frame cannot pair this
 		// frame's UVs with the next set's atlas.
 		let pics = images::current();
-		let uv_of = |id: u32| pics.as_ref().and_then(|(_, set)| set.uv(id));
-		let built = instances::build_with(prims, &sc, FontSet::get(), &mut self.cache, &uv_of);
+		let pics_gen = pics.as_ref().map(|(g, _)| *g);
+		let fresh = !self.last.as_ref().is_some_and(|l| l.matches(&prims, win, pics_gen));
+		if fresh {
+			let uv_of = |id: u32| pics.as_ref().and_then(|(_, set)| set.uv(id));
+			let built = instances::build_with(&prims, &sc, FontSet::get(), &mut self.cache, &uv_of);
+			self.upload_insts(device, q, &built.insts);
+			self.last = Some(Last::new(prims, win, pics_gen, &built));
+		}
+		let Some((image, art, backdrop_req)) = self.last.as_ref().map(|l| (l.image, l.art, l.backdrop)) else { return fresh };
 		self.upload_atlas(device, q, pipes);
-		self.upload_pics(device, q, pipes, built.insts.iter().any(|i| i.q[2] == instances::K_IMAGE), pics);
-		self.upload_insts(device, q, &built.insts);
+		self.upload_pics(device, q, pipes, image, pics);
+		self.upload_art(device, q, pipes, art);
 		q.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { a: [win.0 as f32, win.1 as f32, knobs.text_gamma, 0.0], ..Default::default() }));
-		let blur_level = self.backdrop(device, q, enc, target, pipes, format, win, &sc, built.backdrop, &knobs);
+		let blur_level = self.backdrop(device, q, enc, target, pipes, format, win, &sc, backdrop_req, &knobs);
 		let view = target.create_view(&Default::default());
 		let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
 			label: Some("modern ui"),
@@ -208,19 +246,24 @@ impl Live {
 			pass.set_bind_group(0, back.comp_group(k), &[]);
 			pass.draw(0..3, 0..1);
 		}
-		if let (false, Some((_, group)), Some(insts)) = (built.insts.is_empty(), &self.atlas, &self.insts) {
+		let runs = self.last.as_ref().map_or(&[][..], |l| &l.runs[..]);
+		if let (false, Some((_, group)), Some(insts)) = (runs.is_empty(), &self.atlas, &self.insts) {
 			pass.set_pipeline(&pipes.inst);
 			pass.set_vertex_buffer(0, insts.slice(..));
 			// One draw per run of instances that read the same texture (glyph atlas, or the picture atlas for `K_IMAGE`), in draw order.
-			for (is_pic, a, b) in runs(&built.insts) {
-				match (is_pic, &self.pics) {
-					(false, _) => pass.set_bind_group(0, group, &[]),
-					(true, Some((_, _, pg))) => pass.set_bind_group(0, pg, &[]),
-					(true, None) => continue,
-				}
+			// [b100 E1] + one skin-art texture per `K_ART` piece; a run whose texture is missing is skipped.
+			for &(tex, a, b) in runs {
+				let g = match tex {
+					Tex::Glyph => Some(group),
+					Tex::Pic => self.pics.as_ref().map(|(_, _, pg)| pg),
+					Tex::Art(id) => self.art.as_ref().and_then(|v| v.get(id as usize)).and_then(|o| o.as_ref()).map(|(_, g)| g),
+				};
+				let Some(g) = g else { continue };
+				pass.set_bind_group(0, g, &[]);
 				pass.draw(0..6, a..b);
 			}
 		}
+		fresh
 	}
 
 	/// Blurs the window image into the chain when the scene asks for a backdrop; returns the blur level the composite uses.
@@ -233,6 +276,9 @@ impl Live {
 		let now = backdrop::now_secs();
 		self.ease.target([blur_px, scrim.a as f32 / 255.0], now, knobs.ease_s);
 		let [blur, alpha] = self.ease.value(now, knobs.ease_s);
+		if backdrop::is_clear(blur * knobs.blur * sc.s, alpha * knobs.scrim) {
+			return None; // the peek: the game picture stays untouched
+		}
 		if self.back.as_ref().map(|b| b.win) != Some(win) {
 			self.back = BackRes::new(device, pipes, format, win);
 		}
@@ -288,6 +334,17 @@ impl Live {
 		self.pics = Some((generation, tex, group));
 	}
 
+	/// [b100 E1] Uploads the skin art the first time a frame draws a piece: one texture per piece with its mip chain (the pixels come
+	/// decoded from `skin_art::take` and stay cached in skin_art); kept until the UI is released.
+	fn upload_art(&mut self, device: &wgpu::Device, q: &dyn QueueWrites, pipes: &Pipes, wanted: bool) {
+		if !wanted || self.art.is_some() {
+			return;
+		}
+		let max = device.limits().max_texture_dimension_2d;
+		let all = skin_art::take().iter().map(|px| px.as_ref().and_then(|px| art_texture(device, q, pipes, &self.params, px, max))).collect();
+		self.art = Some(all);
+	}
+
 	/// Makes the atlas texture again when the cache grew or the texture was freed (uploaded whole), else uploads only the rows that changed.
 	fn upload_atlas(&mut self, device: &wgpu::Device, q: &dyn QueueWrites, pipes: &Pipes) {
 		let size = self.cache.size();
@@ -312,17 +369,64 @@ impl Live {
 	}
 }
 
-/// The instances split into runs of the same texture: (reads the picture atlas, first, past the last).
-fn runs(insts: &[Inst]) -> Vec<(bool, u32, u32)> {
-	let mut out: Vec<(bool, u32, u32)> = Vec::new();
+/// The texture an instance reads: the glyph atlas (text; also bound for the shapes, which read none), the picture atlas
+/// (`K_IMAGE`) or one skin-art piece (`K_ART`, by `skin_art::Art` id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tex {
+	Glyph,
+	Pic,
+	Art(u32),
+}
+
+pub(super) fn tex_of(i: &Inst) -> Tex {
+	if i.q[2] == instances::K_IMAGE {
+		Tex::Pic
+	} else if i.q[2] == instances::K_ART {
+		Tex::Art(i.q[3] as u32)
+	} else {
+		Tex::Glyph
+	}
+}
+
+/// The instances split into runs of the same texture: (texture, first, past the last).
+pub(super) fn runs(insts: &[Inst]) -> Vec<(Tex, u32, u32)> {
+	let mut out: Vec<(Tex, u32, u32)> = Vec::new();
 	for (i, inst) in insts.iter().enumerate() {
-		let pic = inst.q[2] == instances::K_IMAGE;
+		let t = tex_of(inst);
 		match out.last_mut() {
-			Some(r) if r.0 == pic => r.2 = i as u32 + 1,
-			_ => out.push((pic, i as u32, i as u32 + 1)),
+			Some(r) if r.0 == t => r.2 = i as u32 + 1,
+			_ => out.push((t, i as u32, i as u32 + 1)),
 		}
 	}
 	out
+}
+
+/// [b100 E1] One skin-art piece as a texture with its mip chain and bind group. A piece past the device's texture size starts at
+/// the first mip level that fits.
+fn art_texture(device: &wgpu::Device, q: &dyn QueueWrites, pipes: &Pipes, params: &wgpu::Buffer, px: &skin_art::Pixels, max: u32) -> Option<(wgpu::Texture, wgpu::BindGroup)> {
+	let first = (0..px.levels.len()).find(|&k| {
+		let (w, h) = px.level_size(k);
+		w <= max && h <= max
+	})?;
+	let (w, h) = px.level_size(first);
+	let tex = device.create_texture(&wgpu::TextureDescriptor {
+		label: Some("ui skin art"),
+		size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+		mip_level_count: (px.levels.len() - first) as u32,
+		sample_count: 1,
+		dimension: wgpu::TextureDimension::D2,
+		format: wgpu::TextureFormat::Rgba8Unorm,
+		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+		view_formats: &[],
+	});
+	for (k, data) in px.levels[first..].iter().enumerate() {
+		let (lw, lh) = px.level_size(first + k);
+		let info = wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+		let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(lw * 4), rows_per_image: Some(lh) };
+		q.write_texture(info, data, layout, wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 });
+	}
+	let group = gpu_pipes::bind_art(device, pipes, &tex.create_view(&Default::default()), params);
+	Some((tex, group))
 }
 
 fn inst_buffer(device: &wgpu::Device, cap: u64) -> wgpu::Buffer {

@@ -7,6 +7,11 @@ use super::*;
 pub(super) static GSF_SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Retail {
+	/// [PC] GitHub #96: the Trespasser lock puzzle is on screen (the shown snapshot, like the picture): HUD position / scale stand down.
+	pub fn trespasser_puzzle(&self) -> bool {
+		self.snap.puzzle
+	}
+
 	/// Gameplay on screen (game mode 0): the modern camera may capture the mouse.
 	pub fn gameplay(&self) -> bool {
 		self.snap.mode == 0 && !self.snap.front && !self.failed
@@ -25,7 +30,8 @@ impl Retail {
 	/// The hero is Ratchet in his own body (form 0), as of the newest field: the only body with an aim (strafe.rs / aim.rs); for
 	/// Clank, Giant Clank and the Hologuise the pad's R2 goes to retail.
 	pub fn pad_ratchet(&self) -> bool {
-		snapshot::live_pad().1 == 0
+		// [PC] GitHub #91: not on the hoverboard either (no aim there; the board's air tricks read R2).
+		snapshot::live_pad().1 == 0 && !snapshot::live_board()
 	}
 
 	/// The vendor screen is up (game mode 5): the world behind it stands still.

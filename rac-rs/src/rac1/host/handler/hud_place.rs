@@ -16,7 +16,7 @@ const BREATH_TANK: SideBand = SideBand { u0: 440.0 / 512.0, v0: 104.0 / 448.0, v
 /// Whether the picture on screen is live gameplay (game mode 0, not paused, no shop, no menu): the only place the cells are used here, and
 /// the only place the guard's hold and 4:3 debounce (hud_hold.rs, `Gpu::set_retail_overlay`) work.
 pub(super) fn live(r: &crate::retail::Retail) -> bool {
-	r.gameplay() && !r.paused() && r.shop().is_none() && !r.menu_presents()
+	r.gameplay() && !r.paused() && r.shop().is_none() && !r.menu_presents() && !r.trespasser_puzzle() // [PC] #96: not in the Trespasser puzzle
 }
 
 /// The overlay quads of a frame (frame_render.rs): HUD position / scale of the Display rows in gameplay (game mode 0, not paused, no

@@ -8,7 +8,7 @@
 //! happens here. See `map_host.rs`.
 use super::*;
 use crate::modern_menu::map::{self, KeyRow, Stage};
-use crate::modern_menu::{btn_text, hide, host as mhost, look, map_host, pause, pause_host, ship_marks, style};
+use crate::modern_menu::{btn_text, hide, host as mhost, look, map_host, map_tabs, pause, pause_host, ship_marks, style};
 use crate::retail::map_open::{self, Goal};
 use crate::retail::menu_model::text::{Btn, RichText, Span};
 use crate::retail::menu_model::Strings;
@@ -77,7 +77,7 @@ fn map_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: usiz
 	if let Some(l) = &lm {
 		map_host::note_header(l.level, l.bolts); // the shell's figures for the frames the Map tab's presses are on their way
 	}
-	let gate = map::Gate { modern: true, ui_open: ui::is_open(), refused: ui_gpu::refused(), page: lm.as_ref().map(|l| l.menu.id) };
+	let gate = map::Gate { modern: true, ui_open: ui::is_open() || crate::omni_pc::screen_held(), /* [b83 PA] a mod screen holds the cursor */ refused: ui_gpu::refused(), page: lm.as_ref().map(|l| l.menu.id) };
 	let page = lm.filter(|_| map::wanted(&gate));
 	let opening = page.is_none()
 		&& !gate.ui_open
@@ -113,7 +113,8 @@ fn map_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: usiz
 	let sc = menu_keys::screen_of_id(if stage == Stage::Missions { menu_keys::MISSIONS } else { menu_keys::MAP });
 	let key = |b: Btn| prompts::menu_key(btn_text::glyph_code(b), &sc);
 	let ids: &[(u32, u16)] = if stage == Stage::Missions { &MISSION_KEYS } else { &MAP_KEYS };
-	let keys: Vec<KeyRow> = ids.iter().filter_map(|&(id, bit)| key_row(&strings.rich(id), style, &key, bit)).collect();
+	// The planet rows (L1 / R1 = bits 4 / 8) show L2 / R2: those keys switch the planets on this page, L1 / R1 the tabs (map_tabs.rs).
+	let keys: Vec<KeyRow> = ids.iter().filter_map(|&(id, bit)| key_row(&if matches!(bit, 4 | 8) { map_tabs::planet_keys(&strings.rich(id)) } else { strings.rich(id) }, style, &key, bit)).collect();
 	let seen = extra.and_then(|x| x.map);
 	let gold = seen.and_then(|s| s.planet).zip(extra.and_then(|x| x.ship.as_ref())).map(|(p, sh)| (sh.gold_found(p), ship_marks::gold_total(p))).filter(|g| g.1 > 0);
 	let shell = pause::shell_for(level, bolts, lang, &t);

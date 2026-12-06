@@ -399,6 +399,18 @@ impl GatedQueue {
 		}
 	}
 
+	/// [b108 F2] `Queue::write_texture` of a whole buffer the caller is done with: listed without a copy (qdefer.rs `Op::OwnTex`) when
+	/// deferring, else made at once; either way `back` gets the buffer when the bytes are spent.
+	pub(super) fn write_texture_owned(&self, texture: wgpu::TexelCopyTextureInfo<'_>, data: Vec<u8>, layout: wgpu::TexelCopyBufferLayout, size: wgpu::Extent3d, back: fn(Vec<u8>)) {
+		match self.deferring() {
+			Some(p) => p.write_texture_owned(texture.texture, TexMeta { mip_level: texture.mip_level, origin: texture.origin, aspect: texture.aspect, layout, size }, data, back),
+			None => {
+				self.sync().write_texture(texture, &data, layout, size);
+				back(data);
+			}
+		}
+	}
+
 	/// `Queue::get_timestamp_period` (a constant of the device: no wait, no flush).
 	pub(super) fn get_timestamp_period(&self) -> f32 {
 		self.q.get_timestamp_period()

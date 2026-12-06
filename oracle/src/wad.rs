@@ -12,6 +12,8 @@ pub enum WadError {
 	Truncated { src_pos: usize },
 	BadOffset { src_pos: usize, dest_pos: usize, distance: usize },
 	DoubleLiteral { src_pos: usize, flag: u8 },
+	/// The output grew past the caller's cap (`decompress_capped`).
+	TooBig { cap: usize },
 }
 
 impl fmt::Display for WadError {
@@ -31,6 +33,12 @@ pub fn compressed_size(data: &[u8]) -> usize {
 }
 
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>, WadError> {
+	decompress_capped(data, usize::MAX)
+}
+
+/// `decompress` with an output cap: a packet that would take the output past `cap` bytes fails with `TooBig` (a crafted pack
+/// grows ~288 bytes per 4 input bytes). The check runs per packet, so the output may exceed `cap` by one packet (< 300 bytes).
+pub fn decompress_capped(data: &[u8], cap: usize) -> Result<Vec<u8>, WadError> {
 	if !is_wad(data) {
 		return Err(WadError::BadMagic);
 	}
@@ -56,6 +64,9 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, WadError> {
 	}
 
 	while src < end {
+		if out.len() > cap {
+			return Err(WadError::TooBig { cap });
+		}
 		let flag = byte(src)?;
 		if flag < 0x10 {
 			if last_flag < 0x10 {
@@ -150,4 +161,36 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, WadError> {
 		last_flag = flag;
 	}
 	Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A WAD of `n` medium-match packets `3f 00 00` (33 bytes each, distance 1) after a one-byte initial literal: 1 + 33 n bytes of 'A'.
+	fn growing(n: usize) -> Vec<u8> {
+		let mut d = b"WAD".to_vec();
+		d.extend_from_slice(&[0; 13]);
+		d.extend_from_slice(&[0x12, b'A']);
+		for _ in 0..n {
+			d.extend_from_slice(&[0x3f, 0x00, 0x00]);
+		}
+		let len = d.len() as u32;
+		d[3..7].copy_from_slice(&len.to_le_bytes());
+		d
+	}
+
+	/// [b87 R2, review86 B2 n2] The output cap stops a packet stream that grows past it; uncapped decoding is unchanged.
+	#[test]
+	fn decompress_capped_stops_a_growing_stream() {
+		let d = growing(10);
+		let all = decompress(&d).unwrap();
+		assert_eq!((all.len(), all.iter().all(|&b| b == b'A')), (1 + 33 * 10, true));
+		assert_eq!(decompress_capped(&d, usize::MAX).unwrap(), all);
+		assert!(matches!(decompress_capped(&d, 100), Err(WadError::TooBig { cap: 100 })));
+		// a cap the output stays under is no error; the check runs per packet, so it may be passed by one packet
+		assert!(decompress_capped(&d, 1 + 33 * 10).is_ok());
+		let over = decompress_capped(&growing(1), 10).unwrap();
+		assert_eq!(over.len(), 1 + 33, "a stream that ends before the next check is not cut");
+	}
 }

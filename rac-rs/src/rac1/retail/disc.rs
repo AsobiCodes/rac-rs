@@ -89,6 +89,7 @@ pub fn rescope(ram: &[u8]) {
 /// level's now (omni/layer.rs), and the overlay in RAM is found again. `rescope` alone (every field) leaves the hook layer's cache alone.
 pub fn rebuilt(ram: &[u8]) {
 	crate::omni::layer_rebuilt();
+	super::pcext::crater_coll::code_rebuilt();
 	rescope(ram);
 }
 

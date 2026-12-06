@@ -174,6 +174,8 @@ pub struct MobysDef {
 	/// Window address of the zero-terminated pointer array of the target registry.
 	pub registry: u32,
 	pub max_slots: u32,
+	/// [b58 O] The game has the enemy test and the target registry the two query flags use (`"enemies": false` in the section = it has not; default true).
+	pub enemies: bool,
 }
 
 /// The `skeletons.hero` section: the body the pose overrides (pose.rs) can re-pose. The names, chains and mirror pairs are the loader's
@@ -241,6 +243,7 @@ fn parse_mobys(j: &Json) -> Option<MobysDef> {
 		pvar: n("pvar")?,
 		registry: n("registry")?,
 		max_slots: n("max_slots")?,
+		enemies: !matches!(m.get("enemies"), Some(Json::Bool(false))),
 	})
 }
 

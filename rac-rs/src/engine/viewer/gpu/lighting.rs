@@ -100,7 +100,9 @@ impl Gpu {
 			sun_texel: [0.0; 4],
 			sun_q: [0.0; 4],
 			keep_tail: [0.0; 4],
+			detail: [0.0; 4], // [PC] Surface detail: set per frame (draw/prepare.rs)
 			metal: [[0.0; 4]; 14],
+			crater: crate::viewer::groundfx::crater_mesh::CraterU::ZERO, // [PC] build 88: craters written by groundfx/prepare.rs
 			flit: bytemuck::Zeroable::zeroed(),
 		}
 	}

@@ -93,7 +93,7 @@ fn rgba(c: [f32; 3], a: f32) -> Rgba {
 }
 
 fn text(x: f32, y: f32, role: FontRole, px: f32, colour: Rgba, max_w: f32, s: &str) -> Prim {
-	Prim::Text(TextRun { x, y, role, px, colour, align: Align::Left, max_w, track: 0.0, text: s.to_string() })
+	Prim::Text(TextRun { x, y, role, px, colour, align: Align::Left, max_w, track: 0.0, text: if rac_engine::ui::skin::v2() { rac_engine::ui::inline::modern2(s) } else { s.to_string() } })
 }
 
 /// The width the stat column (grade over status) keeps free at a card's right.
@@ -103,6 +103,9 @@ const STAT_W: f32 = 170.0;
 /// bar. The kit drew the cards, their selection and the grade / status stat.
 pub(super) fn with_ach(mut prims: Vec<Prim>, layout: &PageLayout, a: &AchBuilt) -> Vec<Prim> {
 	let Some(panel) = layout.panel.as_ref() else { return prims };
+	if rac_engine::ui::skin::v2() {
+		return crate::modern_menu::pause_ach::ach2::with_ach(prims, panel, a);
+	}
 	if let (Some(words), Some(item)) = (&a.banner, panel.items.first()) {
 		let r = item.rect;
 		prims.push(Prim::RRect { rect: r, radius: 12.0, fill: ACCENT.tint(0.10), border: Some(Border { width: 1.5, colour: ACCENT }) });

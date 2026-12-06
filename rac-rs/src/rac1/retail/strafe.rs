@@ -27,6 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::retail::disc::va;
 
 mod chain;
+mod exit;
 mod pack_fx;
 pub use pack_fx::exhaust_shift;
 mod pack_light;
@@ -35,6 +36,10 @@ pub use pack_light::flame_lights as pack_flame_lights;
 mod clock_tests;
 #[cfg(test)]
 mod off_tests;
+#[cfg(test)]
+mod entry_tests;
+#[cfg(test)]
+mod exit_tests;
 
 /// RAC_MOVE_CLASSIC=1 keeps the classic (retail) movement. A later options row ("Controls: Classic / Modern") replaces the
 /// env read here; everything else asks `enabled()`.
@@ -177,6 +182,9 @@ pub struct Draw {
 	pub rev: bool,
 	/// How far retail's leg rotation overrides are faded out (0 = as retail, 1 = none; `leg_fx`): eased in and out with `rev`.
 	pub leg_off: f32,
+	/// The upper body's offset from the drawn yaw in radians (strafe/exit.rs): the jump of the drawn yaw at the aim's end,
+	/// easing back to 0; the joints take it by the share the twist leaves them (`pose_mats`).
+	pub upper: f32,
 }
 
 struct S {
@@ -198,6 +206,11 @@ struct S {
 	/// The drawn yaw of the last field and whether it is known: a camera turn keeps the legs' world heading (`post_field`).
 	drawn: f32,
 	have_drawn: bool,
+	/// The strafe aim was in force last field, and the twist is still easing in from the press (`entry_twist`, `BLEND_RATE`).
+	was_aim: bool,
+	blend: bool,
+	/// The upper body's ease back at the aim's end (exit.rs).
+	ex: exit::Exit,
 	flips: u32,
 	/// Start, stop and flip speeds while aiming (strafe_feel.rs).
 	feel: super::strafe_feel::Feel,
@@ -205,7 +218,7 @@ struct S {
 	log_tried: bool,
 }
 
-static ST: Mutex<S> = Mutex::new(S { field: 0, pos: [0.0; 2], have_pos: false, twist: 0.0, rev: false, dir: 0.0, have_dir: false, hist: [[0.0; 2]; AVG], hn: 0, hi: 0, cand: 0, draw: Draw { twist: 0.0, rev: false, leg_off: 0.0 }, drawn: 0.0, have_drawn: false, flips: 0, feel: super::strafe_feel::Feel::new(), log: None, log_tried: false });
+static ST: Mutex<S> = Mutex::new(S { field: 0, pos: [0.0; 2], have_pos: false, twist: 0.0, rev: false, dir: 0.0, have_dir: false, hist: [[0.0; 2]; AVG], hn: 0, hi: 0, cand: 0, draw: Draw { twist: 0.0, rev: false, leg_off: 0.0, upper: 0.0 }, drawn: 0.0, have_drawn: false, was_aim: false, blend: false, ex: exit::Exit::NEW, flips: 0, feel: super::strafe_feel::Feel::new(), log: None, log_tried: false });
 static IN: AtomicBool = AtomicBool::new(false);
 
 /// The twist / reverse state of the last field (`retail::snap` copies it into the hero parts).
@@ -393,6 +406,9 @@ const REV_OFF: f32 = 1.710;
 /// Smoothing of the path direction per field, the twist's rate limit (radians per field, 31.5 degrees) and the ease back to 0.
 const DIR_SMOOTH: f32 = 0.35;
 const RATE: f32 = 0.55;
+/// The twist's rate limit while it eases in from a press of the strafe button during a walk (about 10 degrees per field: a 90 degree
+/// swing takes 9 fields, 0.18 s; `RATE` alone swung the legs 31 degrees a field, a snap).
+const BLEND_RATE: f32 = 0.18;
 const SMOOTH: f32 = 0.3;
 /// A path change larger than this (a reversal: A <-> D, W <-> S) takes the new direction at once instead of sweeping through
 /// the side.
@@ -419,17 +435,32 @@ const AIR_STATES: [u32; 4] = [6, 7, 9, 0xe];
 /// Run states in which a stall (wall, turn-around: move vector about 0 for a few fields) holds the twist.
 const STALL_STATES: [u32; 2] = [2, 0x73];
 
+/// The leg twist at the field the strafe button goes down while Ratchet walks or runs: the aim turns the drawn yaw to the camera
+/// at once (modcam `face`, `dd` = the jump) while the legs, which were drawn with the body, keep their world heading: twist = -dd
+/// (clamped to the legs' limit). Before, the twist started at 0, so the whole body snapped to the camera heading and the legs
+/// swung back to the path at `RATE` over the next 3 fields.
+fn entry_twist(twist: f32, dd: f32) -> f32 {
+	(twist - dd).clamp(-LIMIT, LIMIT)
+}
+
+/// The states a press of the strafe button carries the legs through (a walk or run; a standing press turns the whole body).
+fn walking(state: u32) -> bool {
+	matches!(state, 2 | 0x73)
+}
+
 /// Worker, after each field (after modcam's): measures the ground path against the drawn yaw and updates the twist.
 /// Track (moving on the ground): the path direction `dir` relative to the aim is smoothed, the run direction latches with
 /// hysteresis away from sideways, and the twist moves toward its target at most `RATE` per field. Hold (air, stall): nothing
 /// changes. Reset (anything else: standing, skid, flips, attacks, no aim): the twist eases to 0, the run goes forward.
 pub fn post_field(m: &ee_oracle::Machine) {
 	if !enabled() {
-		// The Strafe aiming row went Off while the legs were twisted: draw straight again.
+		// The Strafe aiming row went Off, or Camera Classic between aims: the legs draw straight again (the drawn yaw's jump at
+		// the aim's end already matches the twist), the upper body eases back (exit.rs). The drawn yaw stays current: the first
+		// field of the next aim needs the field before it.
 		if let Ok(mut s) = ST.lock() {
-			if s.draw != Draw::default() || s.twist != 0.0 {
-				(s.twist, s.rev, s.draw, s.have_pos, s.have_dir, s.hn, s.hi, s.cand) = (0.0, false, Draw::default(), false, false, 0, 0, 0);
-			}
+			(s.twist, s.rev, s.have_pos, s.have_dir, s.hn, s.hi, s.cand, s.blend) = (0.0, false, false, false, 0, 0, 0, false);
+			exit::field(&mut s, m, false);
+			(s.draw, s.was_aim) = (Draw { upper: s.ex.upper, ..Draw::default() }, false);
 		}
 		return;
 	}
@@ -441,18 +472,21 @@ pub fn post_field(m: &ee_oracle::Machine) {
 	let raw = [m.rdf(HERO_MOVE), m.rdf(HERO_MOVE + 4)];
 	let state = m.rd32(HERO_STATE);
 	let aim = modcam::aim_yaw();
-	let moby = m.rd32(HERO_MOBY) & 0x01ff_ffff;
-	let drawn = if moby != 0 { m.rdf(moby + 0x48) } else { 0.0 };
 	// The camera turned since the last field (the drawn yaw is the aim): the path direction and the legs keep their world heading
 	// instead of turning with the camera and swinging back at the twist's rate (a fast mouse turn read as a foot jump).
-	let dd = if s.have_drawn && moby != 0 { wrap(drawn - s.drawn) } else { 0.0 };
-	(s.drawn, s.have_drawn) = (drawn, moby != 0);
+	let (moby, drawn, dd) = exit::field(&mut s, m, aim.is_some());
 	if s.have_dir {
 		s.dir = wrap(s.dir - dd);
 		s.twist = (s.twist - dd).clamp(-LIMIT, LIMIT);
 	}
 	let inst = raw[0].fhypot(raw[1]);
 	let ok = aim.is_some() && m.rd8(BODY_FORM) == 0 && m.rd32(va(GAME_MODE)) == 0;
+	// The press of the strafe button during a walk: the legs keep their world heading and ease to the path (`entry_twist`).
+	if ok && !s.was_aim && !s.have_dir && walking(state) {
+		s.twist = entry_twist(s.twist, dd);
+		s.blend = true;
+	}
+	s.was_aim = aim.is_some();
 	let min = if state == 0 { MIN_STEP } else { MIN_WALK };
 	let moving = ok && TWIST_STATES.contains(&state) && inst > min && inst < 2.0;
 	let mut mv = [0.0f32; 2];
@@ -504,7 +538,11 @@ pub fn post_field(m: &ee_oracle::Machine) {
 		// Reversed: the legs face the path + 180 (so |twist| <= 90 at all times). While a switch is pending the twist holds.
 		if s.cand == 0 {
 			let target = (if s.rev { wrap(s.dir - std::f32::consts::PI * s.dir.signum()) } else { s.dir }).clamp(-LIMIT, LIMIT);
-			s.twist += (target - s.twist).clamp(-RATE, RATE);
+			let rate = if s.blend { BLEND_RATE } else { RATE };
+			s.twist += (target - s.twist).clamp(-rate, rate);
+			if (target - s.twist).abs() < 0.05 {
+				s.blend = false;
+			}
 		}
 		mode = if s.cand > 0 { 'P' } else { 'T' };
 	} else if hold {
@@ -512,6 +550,7 @@ pub fn post_field(m: &ee_oracle::Machine) {
 	} else {
 		s.rev = false;
 		s.cand = 0;
+		s.blend = false;
 		s.have_dir = false;
 		s.hn = 0;
 		s.hi = 0;
@@ -525,7 +564,7 @@ pub fn post_field(m: &ee_oracle::Machine) {
 	// half way through the legs' swing, and a reversal (W <-> S) runs forward at once instead of backwards for the `LATCH` fields.
 	let rev = if track { wrap(s.dir - s.twist).abs() > LIMIT } else { hold && s.draw.rev };
 	let leg_off = (s.draw.leg_off + if rev { LEG_FADE } else { -LEG_FADE }).clamp(0.0, 1.0);
-	s.draw = Draw { twist: s.twist, rev, leg_off };
+	s.draw = Draw { twist: s.twist, rev, leg_off, upper: s.ex.upper };
 	if s.log.is_some() || !s.log_tried {
 		let (seq, cur, nxt, old, ph) = if moby != 0 { (m.rd8(moby + 0x53), m.rd8(moby + 0x50), m.rd8(moby + 0x51), m.rd8(moby + 0x52), m.rdf(moby + 0x54)) } else { (0, 0, 0, 0, 0.0) };
 		// Leg direction against the path (0 = the legs point along the path, forward or reversed).
@@ -553,8 +592,8 @@ pub fn post_field(m: &ee_oracle::Machine) {
 			r = m.rd32(r + 8) & 0x01ff_ffff;
 		}
 		let line = format!(
-			"field {} state {state:#x} eq {} layers{lay} seq {seq} cur {cur} next {nxt} pos {:.3} {:.3} {:.3} speed {speed:.3} step {:.3} {:.3} vel {:.3} {:.3} logic {:.3} drawn {drawn:.3} wish {:.3} aim {} d {:.1} twist {:.1} rev {} flips {} dir {:.1} mode {mode} err {err:.1} old {old} p {ph:.3} inst {inst:.4} ramp {:.3} carry {:.3} fh {:.3} fc {:.3} land {} tick {}",
-			s.field, m.rd32(0x140408), pos[0], pos[1], m.rdf(HERO_POS + 8), step[0], step[1], mv[0], mv[1], m.rdf(HERO_YAW), m.rdf(HERO_WISH), aim.map_or("-".to_string(), |a| format!("{a:.3}")), d_log.to_degrees(), s.twist.to_degrees(), s.draw.rev, s.flips, s.dir.to_degrees(), m.rdf(0x13f7a8), m.rdf(0x13f7a4), m.rdf(FLIP_HEAD), m.rdf(FLIP_CARRY), m.rd32(0x13f768), m.rd32(0x13f4e8)
+			"field {} state {state:#x} eq {} layers{lay} seq {seq} cur {cur} next {nxt} pos {:.3} {:.3} {:.3} speed {speed:.3} step {:.3} {:.3} vel {:.3} {:.3} logic {:.3} drawn {drawn:.3} wish {:.3} aim {} d {:.1} twist {:.1} upper {:.1} rev {} flips {} dir {:.1} mode {mode} err {err:.1} old {old} p {ph:.3} inst {inst:.4} ramp {:.3} carry {:.3} fh {:.3} fc {:.3} land {} tick {}",
+			s.field, m.rd32(0x140408), pos[0], pos[1], m.rdf(HERO_POS + 8), step[0], step[1], mv[0], mv[1], m.rdf(HERO_YAW), m.rdf(HERO_WISH), aim.map_or("-".to_string(), |a| format!("{a:.3}")), d_log.to_degrees(), s.twist.to_degrees(), s.ex.upper.to_degrees(), s.draw.rev, s.flips, s.dir.to_degrees(), m.rdf(0x13f7a8), m.rdf(0x13f7a4), m.rdf(FLIP_HEAD), m.rdf(FLIP_CARRY), m.rd32(0x13f768), m.rd32(0x13f4e8)
 		);
 		log(&mut s, &line);
 	}
@@ -606,9 +645,14 @@ fn part_turn(m: &ee_oracle::Machine) -> Option<(f32, [f32; 3])> {
 /// rows lag the drawn yaw by it; unturned the flame trailed the nozzle). The parts are listed in `fx.hero_parts`: the renderer
 /// also carries them from retail's pose onto the drawn one (viewer/smooth.rs `attach`, `PoseFix`), and the Thruster-Pack's exhaust
 /// particles and flames are carried with the pack (pack_fx.rs). Draw only; RAM is not written.
+/// While the upper body eases back after the aim (`Draw::upper`, exit.rs) the parts are listed unturned (the rows are retail's
+/// again), so the pose fix carries them onto the turned torso.
 pub fn turn_parts(m: &ee_oracle::Machine, hero: u32, held: u32, mobys: &mut [super::Moby], fx: Option<&mut super::RetailFx>) {
 	let hook = super::aim::take_pyro_frame();
-	if !modcam::enabled() || modcam::aim_yaw().is_none() {
+	let aiming = modcam::enabled() && modcam::aim_yaw().is_some();
+	// One lock for the three reads (RV6-F3); a poisoned lock reads as before: no upper turn, field 0, no log.
+	let (upper, field, logging) = ST.lock().map_or((0.0, 0, false), |s| (s.draw.upper, s.field, s.log.is_some()));
+	if !aiming && upper == 0.0 {
 		if let Some(fx) = fx {
 			pack_fx::carry(m, m.rdv3(hero + 0x10), 0.0, fx, &[]);
 		}
@@ -620,10 +664,9 @@ pub fn turn_parts(m: &ee_oracle::Machine, hero: u32, held: u32, mobys: &mut [sup
 		return;
 	}
 	let rows = r0[1].fatan2(r0[0]);
-	let delta = wrap(drawn - rows);
-	let field = ST.lock().map_or(0, |s| s.field);
+	let delta = if aiming { wrap(drawn - rows) } else { 0.0 };
 	let hp = m.rdv3(hero + 0x10);
-	if field % 10 == 0 && ST.lock().is_ok_and(|s| s.log.is_some()) {
+	if field % 10 == 0 && logging {
 		let mut l = format!("parts field {field} drawn {drawn:.3} rows {rows:.3} logic {:.3} delta {:.1} near", m.rdf(HERO_YAW), delta.to_degrees());
 		for mb in mobys.iter() {
 			let (dx, dy, dz) = (mb.pos[0] - hp[0], mb.pos[1] - hp[1], mb.pos[2] - hp[2]);
@@ -644,7 +687,7 @@ pub fn turn_parts(m: &ee_oracle::Machine, hero: u32, held: u32, mobys: &mut [sup
 		}
 	};
 	let (d0, d4) = (m.rd32(0x1404d0) & 0x01ff_ffff, m.rd32(0x1404d4) & 0x01ff_ffff);
-	let (pilot, hook_turn) = hook.as_ref().map_or((0, 0.0), |h| (h.pilot, wrap(drawn - h.yaw)));
+	let (pilot, hook_turn) = hook.as_ref().map_or((0, 0.0), |h| (h.pilot, if aiming { wrap(drawn - h.yaw) } else { 0.0 }));
 	let angle = |a: u32| if a == pilot && pilot != 0 { hook_turn } else { delta };
 	let gun_at = (held != 0 && m.rd16(held + 0xa6) as u32 == crate::game::pyro::PYRO_CLASS).then(|| m.rdv3(held + 0x10));
 	let mut turned = Vec::new();
@@ -709,17 +752,34 @@ fn twist_share(joint: usize) -> f32 {
 /// matrices (3x4 row major, bind -> posed model space, z up) `Animated::pose_held` returns; the joint matrix of the pelvis
 /// gives the pivot.
 pub fn twist_mats(mats: &mut [[f32; 12]], anim: &crate::anim::Animated, theta: f32) {
-	if theta.abs() < 1e-4 || mats.len() < 111 {
+	turn_mats(mats, anim, theta, 0.0);
+}
+
+/// The whole `Draw` on the posed hero: the legs' twist (`twist_mats`) and the upper body's ease back at the aim's end
+/// (`Draw::upper`, exit.rs), which each joint takes by the share the twist leaves it (1 - `twist_share`: chest, arms, head all,
+/// the spine handing it down, pelvis and legs none), in one pass about the posed pelvis.
+pub fn pose_mats(mats: &mut [[f32; 12]], anim: &crate::anim::Animated, d: Draw) {
+	turn_mats(mats, anim, d.twist, d.upper);
+}
+
+/// The angle joint `j` turns by for a leg twist `theta` and an upper body offset `upper`.
+fn joint_turn(j: usize, theta: f32, upper: f32) -> f32 {
+	let w = twist_share(j);
+	theta * w + upper * (1.0 - w)
+}
+
+fn turn_mats(mats: &mut [[f32; 12]], anim: &crate::anim::Animated, theta: f32, upper: f32) {
+	if (theta.abs() < 1e-4 && upper.abs() < 1e-4) || mats.len() < 111 {
 		return;
 	}
 	let jw = anim.joint_world(mats, 1);
 	let p = [jw[3], jw[7]];
 	for (j, m) in mats.iter_mut().enumerate() {
-		let w = twist_share(j);
-		if w == 0.0 {
+		let a = joint_turn(j, theta, upper);
+		if a == 0.0 {
 			continue;
 		}
-		let (s, c) = (theta * w).fsin_cos();
+		let (s, c) = a.fsin_cos();
 		// Rotation of the rows x, y of the linear part and of the translation about the pivot.
 		for k in 0..4 {
 			let (x, y) = if k == 3 { (m[3] - p[0], m[7] - p[1]) } else { (m[k], m[4 + k]) };

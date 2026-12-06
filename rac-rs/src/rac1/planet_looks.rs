@@ -23,6 +23,7 @@ pub static LOOKS: Looks = Looks {
 	river_fx_tex: water::river_fx_tex,
 	strips_are_water: water::strips_are_water,
 	known_tide: water::known_tide,
+	split_water_quads: |_| false,
 	sky_sun,
 	sky_key: |l| SKY_KEY.contains(&l),
 	sky_key_lit: |l| SKY_KEY_LIT.contains(&l),
@@ -34,13 +35,20 @@ pub static LOOKS: Looks = Looks {
 	sky_mask: clouds::sky_mask,
 	sun_disc: clouds::sun_disc,
 	sunless: |l| l == FLEET,
+	sun_mobys_only: |_| false,
+	sun_small_casters: |_| None,
+	sun_min_rise: |_| 0.0,
+	sun_face_test: |_| false,
 	air,
+	retail_fog_shape: |_| false,
 	pool_cap,
 	fog_floor: tune,
 	liquid_bottom,
 	ice_keys,
 	swamp: |l| SWAMP_LEVELS.contains(&l),
 	natural_water: |l| SEA_LEVELS.contains(&l),
+	// R&C1's sky paints a known sun (`sky_sun`): the rays follow it, never the key light.
+	rays_from_key: |_| false,
 };
 
 /// Drek's fleet: space and ship insides, no sun. Its bright outdoor light row cast Dynamic shadows from the ceilings, and the

@@ -207,11 +207,11 @@ impl Retail {
 		let want = self.depth();
 		while self.inflight < want && !self.failed {
 			// RAC_RETAIL_HOLD=N (shots): run no field past N, so a normal and a --gsfull shot show the same retail field.
-			if std::env::var("RAC_RETAIL_HOLD").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| self.fields as u64 >= n) {
+			if retail_hold().is_some_and(|n| self.fields as u64 >= n) {
 				return;
 			}
 			// Debug shots (RAC_SHOT_FIELD = N): the game stops after field N, so the shot shows exactly that field.
-			if std::env::var("RAC_SHOT_FIELD").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|f| self.fields >= f + SHOT_ALLOW.load(std::sync::atomic::Ordering::Relaxed)) {
+			if shot_field().is_some_and(|f| self.fields >= f + SHOT_ALLOW.load(std::sync::atomic::Ordering::Relaxed)) {
 				return;
 			}
 			// [PC] DEV ONLY: the dev tools' planet warp (devtools.rs, RAC_DEV_TOOLS=1) is the same travel request, in gameplay only.
@@ -322,7 +322,7 @@ impl Retail {
 	/// Debug shots: RAC_SHOT_FIELD = N holds the capture until N retail fields were sent (same field in normal and gsfull).
 	pub fn shot_field_wait(&self) -> bool {
 		// Field N = the snap of the Nth field is shown (and in --gsfull the frame of that field is rasterised).
-		std::env::var("RAC_SHOT_FIELD").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|f| { let f = f + SHOT_ALLOW.load(std::sync::atomic::Ordering::Relaxed); self.snap.field < f || self.gsfull.is_some() && GSF_SHOWN.load(std::sync::atomic::Ordering::Relaxed) < f as u64 })
+		shot_field().is_some_and(|f| { let f = f + SHOT_ALLOW.load(std::sync::atomic::Ordering::Relaxed); self.snap.field < f || self.gsfull.is_some() && GSF_SHOWN.load(std::sync::atomic::Ordering::Relaxed) < f as u64 })
 	}
 }
 
@@ -371,4 +371,16 @@ mod ui_lockstep_tests {
 		assert!(with_ui(true, false));
 		assert!(!with_ui(false, false));
 	}
+}
+
+/// RAC_SHOT_FIELD as a number, read once (RV6-F2: no env lookup per field / frame; nothing sets it at run time).
+fn shot_field() -> Option<u32> {
+	static V: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var("RAC_SHOT_FIELD").ok().and_then(|v| v.parse().ok()))
+}
+
+/// RAC_RETAIL_HOLD as a number, read once.
+fn retail_hold() -> Option<u64> {
+	static V: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var("RAC_RETAIL_HOLD").ok().and_then(|v| v.parse().ok()))
 }

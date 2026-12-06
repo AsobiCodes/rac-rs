@@ -269,6 +269,10 @@ pub struct Streams {
     /// The VAG payloads (ADPCM blocks after the 0x30-byte header) of the files cid 44 named, by lba of the file's first
     /// sector, read from the disc by the host (stage 11). Streams without a payload run silent (register writes only).
     pub payload: HashMap<u32, Arc<Vec<u8>>>,
+    /// [PC] (speed) Payloads whose disc read still runs on a helper thread (cid 44), by lba; never also in `payload`. They
+    /// count and trim as cache entries like `payload`'s and are joined at their first use (`ready`): host-side only, the
+    /// driver model sees the same bytes at the same tick as with a synchronous read (RV7b-F2).
+    pub pending: HashMap<u32, PayloadJob>,
     /// Next stream id for `Reg::StreamSrc`.
     next_id: u32,
 }
@@ -283,6 +287,12 @@ const BLOCK: usize = 16;
 /// result is the file's blocks in sequence.]
 pub fn new_part_buf(raw: &[u8], looping: bool) -> Vec<u8> {
     let mut b = raw[..raw.len() & !(BLOCK - 1)].to_vec();
+    patch_part(&mut b, looping);
+    b
+}
+
+/// The loop flags of one part's blocks (in place), as [`new_part_buf`] sets them.
+fn patch_part(b: &mut [u8], looping: bool) {
     if looping && b.len() >= BLOCK {
         b[1] |= 4;
         let n = b.len();
@@ -291,7 +301,6 @@ pub fn new_part_buf(raw: &[u8], looping: bool) -> Vec<u8> {
         }
         b[n - BLOCK + 1] = 3;
     }
-    b
 }
 
 /// A part queued behind the data already in `buf` (gapless: the SPU2 reads straight on). The previous part's end flags
@@ -303,7 +312,24 @@ pub fn append_part(buf: &mut Vec<u8>, raw: &[u8], looping: bool) {
             buf[n - k * BLOCK + 1] = 0;
         }
     }
-    buf.extend_from_slice(&new_part_buf(raw, looping));
+    // [PC] (speed) the part's blocks are copied once, straight behind the ring (no temporary part buffer)
+    let start = buf.len();
+    buf.extend_from_slice(&raw[..raw.len() & !(BLOCK - 1)]);
+    patch_part(&mut buf[start..], looping);
+}
+
+/// A VAG payload read running on a helper thread (cid 44, `driver::spawn_vag_payload`).
+pub type PayloadJob = std::thread::JoinHandle<Option<Vec<u8>>>;
+
+/// The payload of `lba` for the ring: a read still running on its helper thread (`Streams::pending`) is joined first, so
+/// the bytes are the disc's whatever the thread's timing (a failed read leaves the stream silent, as a failed cid 44 read).
+fn ready(payload: &mut HashMap<u32, Arc<Vec<u8>>>, pending: &mut HashMap<u32, PayloadJob>, lba: u32) -> Option<Arc<Vec<u8>>> {
+    if let Some(j) = pending.remove(&lba) {
+        if let Ok(Some(d)) = j.join() {
+            payload.insert(lba, Arc::new(d));
+        }
+    }
+    payload.get(&lba).cloned()
 }
 
 impl Streams {
@@ -320,6 +346,7 @@ impl Streams {
             events: Vec::new(),
             errors: Vec::new(),
             payload: HashMap::new(),
+            pending: HashMap::new(),
             next_id: 1,
         }
     }
@@ -328,13 +355,16 @@ impl Streams {
     fn make_bufs(&mut self, s: &mut Stream) {
         for ch in 0..2 {
             let lba = s.lba[ch];
-            let Some(raw) = (lba != 0).then(|| self.payload.get(&lba).cloned()).flatten() else { continue };
-            let mut b = new_part_buf(&raw, s.looping());
-            for seg in &s.queue {
-                let l = if ch == 0 { seg.lba } else { seg.lba_r };
-                if let Some(r) = self.payload.get(&l) {
-                    append_part(&mut b, r, seg.flags & 4 != 0);
-                }
+            let Some(raw) = (lba != 0).then(|| ready(&mut self.payload, &mut self.pending, lba)).flatten() else { continue };
+            let parts: Vec<(Arc<Vec<u8>>, bool)> = (s.queue.iter())
+                .filter_map(|seg| ready(&mut self.payload, &mut self.pending, if ch == 0 { seg.lba } else { seg.lba_r }).map(|r| (r, seg.flags & 4 != 0)))
+                .collect();
+            // [PC] (speed) one allocation for the whole ring (the queued parts used to regrow it part by part)
+            let mut b = Vec::with_capacity(raw.len() + parts.iter().map(|(r, _)| r.len()).sum::<usize>());
+            b.extend_from_slice(&raw[..raw.len() & !(BLOCK - 1)]);
+            patch_part(&mut b, s.looping());
+            for (r, looping) in &parts {
+                append_part(&mut b, r, *looping);
             }
             let id = self.next_id;
             self.next_id += 1;
@@ -348,15 +378,33 @@ impl Streams {
     /// between the intro's cid 44 and its delayed key-on: the stream ran silent for the whole track, #74.) `keep` = both lbas
     /// of the call in progress (left, right): its other channel's payload has no slot yet and must survive the trim.
     pub fn keep_payload(&mut self, lba: u32, data: Arc<Vec<u8>>, keep: [u32; 2]) {
-        if self.payload.len() >= 6 {
+        self.trim_payload(keep);
+        self.payload.insert(lba, data);
+    }
+
+    /// [`Streams::keep_payload`] for a payload whose read runs on a helper thread: the same cache entry, joined at its first
+    /// use (`ready`).
+    pub fn keep_payload_job(&mut self, lba: u32, job: PayloadJob, keep: [u32; 2]) {
+        self.trim_payload(keep);
+        self.pending.insert(lba, job);
+    }
+
+    /// A cid 44 already read (or is reading) the payload of `lba`.
+    pub fn has_payload(&self, lba: u32) -> bool {
+        self.payload.contains_key(&lba) || self.pending.contains_key(&lba)
+    }
+
+    fn trim_payload(&mut self, keep: [u32; 2]) {
+        if self.payload.len() + self.pending.len() >= 6 {
             let mut need: Vec<u32> = keep.to_vec();
             for s in self.slots.iter().flatten().filter(|s| !s.keyed) {
                 need.extend(s.lba);
                 need.extend(s.queue.iter().flat_map(|q| [q.lba, q.lba_r]));
             }
             self.payload.retain(|l, _| need.contains(l));
+            // a dropped job's thread finishes on its own; its bytes are thrown away
+            self.pending.retain(|l, _| need.contains(l));
         }
-        self.payload.insert(lba, data);
     }
 
     /// cid 42 with the oracle's EE call (4, 0xf000, 0, 1).
@@ -430,8 +478,10 @@ impl Streams {
                     // a playing stream: the ring goes on with the new part's blocks
                     for ch in 0..2 {
                         let l = if ch == 0 { a.lba } else { a.lba_r };
-                        if let (Some((_, d)), Some(raw)) = (&s.bufs[ch], self.payload.get(&l)) {
-                            append_part(&mut d.write().unwrap(), raw, a.flags & 4 != 0);
+                        if let Some((_, d)) = &s.bufs[ch] {
+                            if let Some(raw) = ready(&mut self.payload, &mut self.pending, l) {
+                                append_part(&mut d.write().unwrap(), &raw, a.flags & 4 != 0);
+                            }
                         }
                     }
                     if a.flags & 8 != 0 {

@@ -121,6 +121,11 @@ impl SheetMem {
 		cur.clear();
 		cur.reserve(verts.len());
 		for (k, v) in verts.iter().enumerate() {
+			// [b107 RVY1-n1] A non-finite corner gets no vertex (`NO_ID`), as in `observe`.
+			if !super::finite(v.pos) {
+				cur.push(super::NO_ID);
+				continue;
+			}
 			let hint = prev.get(k).copied().filter(|&h| self.certified(h, v.pos));
 			cur.push(match hint {
 				Some(h) => h,
@@ -139,7 +144,7 @@ impl SheetMem {
 			self.reshape(true);
 		}
 		for (v, &i) in verts.iter_mut().zip(&cur) {
-			v.light = self.light[i as usize];
+			v.light = self.light.get(i as usize).copied().unwrap_or([0.0; 4]);
 		}
 		self.last_ids = cur;
 		self.ids_spare = prev;

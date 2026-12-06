@@ -17,6 +17,8 @@ pub struct Facts {
 	pub hero: Option<[f32; 3]>,
 	/// The camera mode's name ("" = unknown).
 	pub camera: &'static str,
+	/// [b51 G5] A movie plays (state word "movie"; default false: R&C1 never sets it).
+	pub movie: bool,
 }
 
 /// Number of CPU phases (viewer/profile.rs `PHASES`).
@@ -94,6 +96,8 @@ pub struct Second {
 	pub causes: u32,
 	/// Spikes found / written in full this second.
 	pub spikes: u32,
+	/// [b51 G5] What was outside the redraws (detail mode's extra columns only).
+	pub ext: super::outside::Ext,
 }
 
 impl Second {
@@ -168,6 +172,8 @@ pub struct RowIn<'a> {
 pub fn state(f: &Facts, causes: u32) -> &'static str {
 	if causes & 1 != 0 {
 		"load"
+	} else if f.movie {
+		"movie"
 	} else if f.menu {
 		"menu"
 	} else if f.paused {
@@ -309,6 +315,7 @@ mod tests {
 	fn state_prefers_load_then_menu_then_paused() {
 		let f = Facts { paused: true, ..Facts::default() };
 		assert_eq!(state(&f, 1), "load");
+		assert_eq!(state(&Facts { movie: true, menu: true, ..f.clone() }, 0), "movie");
 		assert_eq!(state(&f, 0), "paused");
 		assert_eq!(state(&Facts { menu: true, ..f.clone() }, 0), "menu");
 		assert_eq!(state(&Facts::default(), 2), "play");

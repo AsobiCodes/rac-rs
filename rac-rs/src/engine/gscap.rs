@@ -14,6 +14,8 @@ mod draw;
 mod font;
 pub use font::FontPatch;
 mod hd;
+mod hd_gen; // [b56 P2]
+pub use hd_gen::{hd_buf, hd_recycle};
 pub use hd::{hd_expect_rows, set_hd_target, HD_MAX_H, HD_MIN_PX_PER_ROW};
 pub(crate) use hd::{hd_dims, hd_note_rows, hd_target};
 pub mod edge_cut;
@@ -95,6 +97,8 @@ pub struct Hd {
     pub w: u32,
     pub rows: u32,
     pub rgba: Vec<[u8; 4]>,
+    /// [b56 P2] Content number (gscap/hd_gen.rs): equal non-zero numbers = equal pictures; 0 = not stamped (R&C1, RAC2_HD_GEN=0).
+    pub seq: u64,
 }
 
 pub struct Gs {
@@ -220,6 +224,8 @@ pub struct Gs {
     rc2: rc2::Rc2,
     /// [PC] Texture-pack replacements of the overlay prims (texrepl.rs); empty without a pack.
     repl: texrepl::ReplState,
+    /// [PC] b106 FPS1 (RV3b-F4): draw.rs `sprite`'s per-column then per-row texture coordinates (scratch, was two Vecs per sprite).
+    sprite_uv: Vec<(i32, f32)>,
 }
 
 /// P1 mode: the menu page draws an actor (the post-game page's green robot, class 1957) through VU1 (path 1) into a
@@ -380,6 +386,7 @@ impl Gs {
             sp_r: None,
             rc2: Default::default(),
             repl: Default::default(),
+            sprite_uv: Vec::new(),
             trace: std::env::var("RAC_GSCAP_TRACE").ok().and_then(|v| {
                 let (a, b) = v.split_once('-')?;
                 Some((a.parse().ok()?, b.parse().ok()?))

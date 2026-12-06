@@ -57,6 +57,9 @@ pub(super) struct ShadowPipes {
 	darken: wgpu::RenderPipeline,
 	/// M3a shadows: the hero (marker batch) is on retail's deferred draw path this frame: drawn after the volumes.
 	pub(super) marker_late: bool,
+	/// The prop slots on retail's shadow caster list this field (`set_volumes_retail`'s `late`, all of them, shown or not): the only
+	/// mobys that cast a Dynamic shadow on a `Looks::sun_mobys_only` level (sunshadow.rs `SunFrame::casters`).
+	pub(super) casters: Vec<usize>,
 }
 
 impl ShadowPipes {
@@ -106,6 +109,7 @@ impl ShadowPipes {
 			// The test is `reference op stored`: reference 128 Less stored = the stored count is above 128.
 			darken: make(false, wgpu::StencilOperation::Keep, wgpu::CompareFunction::Less),
 			marker_late: false,
+			casters: Vec::new(),
 		}
 	}
 
@@ -225,6 +229,8 @@ impl Gpu {
 	pub fn set_volumes_retail(&mut self, casters: &[shadowgeom::RecCaster], late: &[usize], hero_late: bool) {
 		self.volume_counts = (0, 0);
 		self.shadow.marker_late = false;
+		self.shadow.casters.clear();
+		self.shadow.casters.extend_from_slice(late);
 		let Some(scene) = &mut self.scene else { return };
 		scene.props_late.clear();
 		let Some(view) = scene.clip_view else { return };

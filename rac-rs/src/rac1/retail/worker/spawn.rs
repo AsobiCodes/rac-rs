@@ -37,21 +37,56 @@ pub(super) fn spawn_worker(inp: ThreadIn) -> Option<std::thread::JoinHandle<()>>
 	Some(worker)
 }
 
+/// [PC] The worker's steps for the run log's stall notes (rac-rs#126: a hang after a death where the log could not name the
+/// worker's step). Index = the order in `worker_main`; one relaxed store per step.
+const STEPS: &[&str] = &[
+	"field_begin (pad, travel, replay)",
+	"field_ee (the EE field: Machine::frame, mod scripts)",
+	"field_front (front end / load gates)",
+	"field_load_loop",
+	"field_post (GS capture hand-over)",
+	"field_capture_end",
+	"field_snap (snapshot, snap pipe)",
+	"field_levels",
+	"field_overlay",
+	"field_end (send the snapshot)",
+	"waiting for the main thread's next field request",
+	"start (opening the machine)",
+	"finished",
+];
+static PHASE: crate::runlog::Phase = crate::runlog::Phase::new(STEPS);
+
 fn worker_main(inp: ThreadIn) {
+	crate::runlog::watch(&PHASE);
+	crate::runlog::watch_names(&["ee", "gs", "vu1", "snap", "snap-prep", "gscap", "present"]);
+	PHASE.set(11);
 	let mut w = Worker::start(inp);
+	PHASE.set(10);
 	while let Ok(fin) = w.prx.recv() {
+		PHASE.set(0);
 		let t = w.field_begin(fin);
+		PHASE.set(1);
 		let (r, frame_ns) = w.field_ee();
+		PHASE.set(2);
 		let in_front = w.field_front(frame_ns);
+		PHASE.set(3);
 		let turbo = w.field_load_loop(in_front);
+		PHASE.set(4);
 		let own = w.field_post(frame_ns);
+		PHASE.set(5);
 		w.field_capture_end(turbo);
+		PHASE.set(6);
 		let mut s = w.field_snap(own);
+		PHASE.set(7);
 		w.field_levels(&mut s, turbo);
+		PHASE.set(8);
 		w.field_overlay(&mut s);
+		PHASE.set(9);
 		if w.field_end(s, t, r, frame_ns).is_break() {
 			break;
 		}
+		PHASE.set(10);
 	}
+	PHASE.set(12);
 	w.finish();
 }

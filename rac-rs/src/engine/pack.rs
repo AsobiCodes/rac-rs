@@ -54,6 +54,9 @@ pub struct Pack {
 	pub metal_subdued_classes: &'static [u32],
 	/// The smoke puffs of the effect pool the volumetric smoke (viewer/volsmoke.rs) turns into volumes (engine/smoke_rows.rs); none = no smoke volumes.
 	pub smoke: &'static [crate::smoke_rows::SmokeRow],
+	/// [PC] Snow & sand (viewer/groundfx): the terrain textures that are snow or sand, by texture identity (engine/ground_rows.rs);
+	/// none = no footprints, nothing runs.
+	pub ground: &'static [crate::ground_rows::GroundRow],
 	/// The alpha-blended world quads of loaded level `n` that are smoke (a level fire's grey columns and volume sheets): the volumetric
 	/// smoke turns them into volumes and the quad pass leaves them out (engine/smoke_rows.rs `QuadRow`). None = they stay quads.
 	pub smoke_quads: fn(usize) -> &'static [crate::smoke_rows::QuadRow],
@@ -92,6 +95,9 @@ pub struct Pack {
 	pub is_usa: fn() -> bool,
 	/// [PC] Fur on the hero model (viewer/furfx.rs): which of its textures are fur and how each part looks. None = no fur.
 	pub fur: fn() -> Option<&'static crate::furspec::FurSpec>,
+	/// [PC] The engine class id of a prop slot that is the hero for the fur (viewer/furfx/prop.rs: a game that draws its hero as a
+	/// prop, R&C2), `u32::MAX` = none (the marker gets the fur: R&C1).
+	pub fur_prop: fn() -> u32,
 	/// [PC] The game's achievements: its list and detector (engine/achievements.rs), None = the game has none (R&C2).
 	pub achievements: Option<&'static crate::achievements::AchPack>,
 	/// [PC] The modern options screen (engine/ui): its rows and the hooks to read and write them. None = the game has no modern menu.
@@ -100,9 +106,17 @@ pub struct Pack {
 	pub ui_sound: fn(crate::ui::UiSound),
 	/// [PC] RAC_DIAG (diag.rs): the game's facts for the diagnostic record (level, paused / menu, hero, camera); default none.
 	pub diag_facts: fn() -> crate::diag::Facts,
+	/// [b51 G5] [PC] RAC_DIAG: the key that marks and photographs a moment (default F9; a pack whose F9 is taken names another key).
+	pub diag_mark_key: winit::keyboard::KeyCode,
+	/// [b51 G5] [PC] RAC_DIAG: the detailed record (diag/outside.rs): a block for every frame over max(12 ms, 2x the median), where the
+	/// time was outside the redraw, extra perf.csv columns at the end of the row. Default off = R&C1's record byte for byte.
+	pub diag_detail: bool,
 	/// [PC] The scene MSAA mode when the options file has no `scene_msaa` (viewer/scene_msaa.rs `NAMES` index; no menu row): 0 = 4x,
 	/// 1 = Off while DLSS / FSR runs; default 4x.
 	pub scene_msaa_default: u8,
+	/// The sharp HUD keeps a Z buffer for overlay prims (gscap/draw/hd_z.rs; R&C2: the vendor's 3D weapon model). Off = the record
+	/// word stays 0 and `k_hd` draws in send order as before (R&C1 pixel-identical; its vendor may have the same see-through model).
+	pub hud_z: bool,
 }
 
 /// [PC] A game's size options (`Pack::reset_sizes`; R&C1: rac1/retail/pcext/ui_bridge.rs `reset_sizes`).
@@ -158,6 +172,7 @@ pub static NONE: Pack = Pack {
 	metal_subdued_textures: &[],
 	metal_subdued_classes: &[],
 	smoke: &[],
+	ground: &[],
 	smoke_quads: |_| &[],
 	shot_lights: &[],
 	fire_rows: |_| &[],
@@ -173,11 +188,15 @@ pub static NONE: Pack = Pack {
 	reset_sizes: None,
 	is_usa: no,
 	fur: || None,
+	fur_prop: || u32::MAX,
 	achievements: None,
 	ui: None,
 	ui_sound: |_| {},
 	diag_facts: crate::diag::Facts::default,
+	diag_mark_key: winit::keyboard::KeyCode::F9,
+	diag_detail: false,
 	scene_msaa_default: 0,
+	hud_z: false,
 };
 
 fn classic() -> Graphics {

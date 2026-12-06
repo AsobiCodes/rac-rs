@@ -17,7 +17,31 @@ pub struct TieCap {
     pub wait: u32,
     /// Instance -> the colour words of its last draw (its pool blocks in chain order, padding included).
     pub got: HashMap<u32, Vec<u32>>,
+    /// [PC] b106 FPS1 (RV7-F1): what the chains reuse (kept here between chains, lent to the chain by `kick_start`).
+    reuse: Reuse,
 }
+
+impl TieCap {
+    /// A capture of `count` tie instances, nothing found yet.
+    pub fn new(count: u32) -> Self {
+        Self { count, at: None, wait: 0, got: HashMap::new(), reuse: Reuse::default() }
+    }
+}
+
+/// [PC] b106 FPS1 (RV7-F1): the chains' scratch, so a chain does not build a new map, a new Vec per drawn instance and a new
+/// sorted range list each time. `key`: the records' (offset, size) words the cached `ranges` were built from; the ranges are a
+/// function of those words alone (`ranges_of`), so equal words give the same ranges. `spare`: emptied colour Vecs.
+#[derive(Default)]
+struct Reuse {
+    key: Vec<u32>,
+    key_new: Vec<u32>,
+    ranges: Vec<(u32, u32, u32)>,
+    cur: HashMap<u32, Vec<u32>>,
+    spare: Vec<Vec<u32>>,
+}
+
+/// Emptied colour Vecs kept at most (a few per tie instance of a level is far more than a field draws).
+const SPARE_MAX: usize = 8192;
 
 pub static TIE_CAP: std::sync::Mutex<Option<TieCap>> = std::sync::Mutex::new(None);
 static TIE_ON: AtomicBool = AtomicBool::new(false);
@@ -35,14 +59,34 @@ pub fn take() -> HashMap<u32, Vec<u32>> {
     TIE_CAP.lock().ok().and_then(|mut g| g.as_mut().map(|g| std::mem::take(&mut g.got))).unwrap_or_default()
 }
 
+/// [PC] b106 FPS1 (RV7-F1): a map `take` gave, read: its Vecs (emptied) go back to the chains, the map itself becomes `got` again
+/// when nothing arrived meanwhile. Only storage is kept; no colour word of it is read again.
+pub fn give_back(mut m: HashMap<u32, Vec<u32>>) {
+    let Ok(mut g) = TIE_CAP.lock() else { return };
+    let Some(g) = g.as_mut() else { return };
+    for (_, mut v) in m.drain() {
+        if g.reuse.spare.len() >= SPARE_MAX {
+            break;
+        }
+        v.clear();
+        g.reuse.spare.push(v);
+    }
+    m.clear();
+    if g.got.is_empty() {
+        g.got = m;
+    }
+}
+
 /// One VIF1 chain's tie colour blocks.
 pub(crate) struct TieKick {
     rec: u32,
     pool: u32,
     count: u32,
-    /// (pool offset in qwords, size in qwords, instance), sorted; built at the first pool block.
-    ranges: Option<Vec<(u32, u32, u32)>>,
-    cur: HashMap<u32, Vec<u32>>,
+    /// Whether `reuse.ranges` holds this chain's (pool offset in qwords, size in qwords, instance), sorted: set at the first
+    /// pool block.
+    ranged: bool,
+    /// `reuse.cur`: instance -> colour words of this chain.
+    reuse: Reuse,
 }
 
 /// A VIF1 chain starts (one that goes to the GS capture): the level's record and pool bases, when the capture is on.
@@ -66,7 +110,7 @@ pub(crate) fn kick_start(m: &Mem) -> Option<TieKick> {
     }
     let a = t.at? as usize;
     let w = |o: usize| u32::from_le_bytes(m.ram[a + o..a + o + 4].try_into().unwrap()) & 0x01ff_ffff;
-    Some(TieKick { rec: w(0), pool: w(0x10), count: t.count, ranges: None, cur: HashMap::new() })
+    Some(TieKick { rec: w(0), pool: w(0x10), count: t.count, ranged: false, reuse: std::mem::take(&mut t.reuse) })
 }
 
 /// A VIF1 block from the tie colour pool: append it to its instance (the record whose pool range holds it; a block at
@@ -77,42 +121,91 @@ pub(crate) fn block(m: &Mem, t: &mut TieKick, src: u32, q: u32) {
     }
     let o = (src - t.pool) / 16;
     let ram = &m.ram;
-    let ranges = t.ranges.get_or_insert_with(|| {
-        let mut v = Vec::new();
+    let Reuse { key, key_new, ranges, cur, spare } = &mut t.reuse;
+    if !t.ranged {
+        t.ranged = true;
+        // The records as they are now: (offset u16, size u16) at +0x14, one word per record.
+        key_new.clear();
         for i in 0..t.count {
             let a = (t.rec + i * 0x20) as usize;
             if a + 0x18 > RAM {
                 break;
             }
-            let off = u16::from_le_bytes([ram[a + 0x14], ram[a + 0x15]]) as u32;
-            let size = u16::from_le_bytes([ram[a + 0x16], ram[a + 0x17]]) as u32;
-            if off != 0xffff && size != 0 {
-                v.push((off, size, i));
-            }
+            key_new.push(u32::from_le_bytes([ram[a + 0x14], ram[a + 0x15], ram[a + 0x16], ram[a + 0x17]]));
         }
-        v.sort_unstable();
-        v
-    });
+        if key_new != key {
+            std::mem::swap(key, key_new);
+            ranges_of(key, ranges);
+        }
+    }
     let k = ranges.partition_point(|r| r.0 <= o);
     let Some(&(off, size, inst)) = k.checked_sub(1).and_then(|k| ranges.get(k)) else { return };
     if o >= off + size {
         return;
     }
-    let e = t.cur.entry(inst).or_default();
+    // A reused Vec is empty, as a new one.
+    let e = cur.entry(inst).or_insert_with(|| spare.pop().unwrap_or_default());
     if o == off {
         e.clear();
     }
     m.dma_words(src, q, e);
 }
 
-/// The chain ended: its instances' colours go to `TIE_CAP.got`.
+/// The chain ended: its instances' colours go to `TIE_CAP.got` (the same entries `got.extend(cur)` gave; a replaced Vec is emptied
+/// for reuse), and the scratch goes back.
 pub(crate) fn kick_end(t: TieKick) {
-    if t.cur.is_empty() {
-        return;
-    }
+    let mut r = t.reuse;
     if let Ok(mut g) = TIE_CAP.lock() {
         if let Some(g) = g.as_mut() {
-            g.got.extend(t.cur);
+            for (k, v) in r.cur.drain() {
+                if let Some(mut old) = g.got.insert(k, v) {
+                    if r.spare.len() < SPARE_MAX {
+                        old.clear();
+                        r.spare.push(old);
+                    }
+                }
+            }
+            // Spares `give_back` added while this chain ran stay too.
+            r.spare.append(&mut g.reuse.spare);
+            r.spare.truncate(SPARE_MAX);
+            g.reuse = r;
         }
+    }
+}
+
+/// The sorted (pool offset, size, instance) ranges of the records' (offset | size << 16) words `key` (offset 0xffff or size 0:
+/// no range), into `out`.
+fn ranges_of(key: &[u32], out: &mut Vec<(u32, u32, u32)>) {
+    out.clear();
+    for (i, &w) in key.iter().enumerate() {
+        let (off, size) = (w & 0xffff, w >> 16);
+        if off != 0xffff && size != 0 {
+            out.push((off, size, i as u32));
+        }
+    }
+    out.sort_unstable();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RV7-F1: the ranges from the words are the ones the old per-record build made (u16 offset at +0x14, size at +0x16).
+    #[test]
+    fn ranges_of_the_words_match_the_record_reads() {
+        let recs: [(u16, u16); 6] = [(40, 3), (0xffff, 2), (0, 5), (7, 0), (12, 1), (5, 2)];
+        let mut bytes = Vec::new();
+        for &(o, s) in &recs {
+            bytes.extend_from_slice(&o.to_le_bytes());
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let key: Vec<u32> = bytes.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        let mut got = vec![(9, 9, 9)];
+        ranges_of(&key, &mut got);
+        let mut want: Vec<(u32, u32, u32)> = recs.iter().enumerate().filter(|(_, r)| r.0 != 0xffff && r.1 != 0).map(|(i, r)| (r.0 as u32, r.1 as u32, i as u32)).collect();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        ranges_of(&[], &mut got);
+        assert!(got.is_empty());
     }
 }

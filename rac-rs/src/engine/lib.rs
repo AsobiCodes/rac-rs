@@ -10,6 +10,7 @@ pub mod audio;
 pub mod audio_out;
 pub mod awake;
 pub mod awake_linux;
+pub mod cursor_vis;
 pub mod devtune;
 pub mod diag;
 pub mod dialog_linux;
@@ -51,7 +52,14 @@ pub mod spumix;
 pub mod spurev;
 pub mod texfilter;
 pub mod metal_option;
+pub mod detail_option; // [b104] Surface detail (bump + grain) setting
 pub mod smoke_option;
+pub mod snow_option;
+pub mod ground_rows;
+pub mod ground_crater;
+pub mod ground_feed;
+pub mod ground_tune;
+pub mod ground_src; // [b88 D3b]
 pub mod smoke_rows;
 pub mod shot_rows;
 pub mod fire_option;

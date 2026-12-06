@@ -351,3 +351,31 @@ fn device_follows_last_input() {
 	ui.mouse(super::MouseEvent::Move { x: 10.0, y: 10.0 }, 40);
 	assert_eq!(ui.screen().0.device, Device::Keyboard, "the device follows the move at once, only the hover waits for the frame");
 }
+
+/// [b59 M] A dimmed row (live::set_dim) is drawn dim and keeps its value; normal again it changes.
+#[test]
+fn a_dimmed_row_is_drawn_dim_and_keeps_its_value() {
+	let mut m = model();
+	// [b60 S] R6: the dim state is process-global: this test's copy of the row gets an id no other test uses, so tests running in
+	// parallel never see it dim.
+	const OWN_ID: &str = "b60 test: the dimmed row";
+	let r = m.rows[FOV].row;
+	m.rows[FOV].row = Box::leak(Box::new(super::rows::UiRow { id: OWN_ID, kind: r.kind, label: r.label, desc: r.desc, values: r.values, def: r.def, cost: r.cost, needs: r.needs, note: r.note }));
+	let id = OWN_ID;
+	let before = m.value(FOV);
+	super::live::set_dim(id, true);
+	m.step_row(FOV, 1);
+	m.set_value(FOV, m.rows[FOV].row.def.wrapping_add(1));
+	let (s, map) = screen::build(&m);
+	let dim_of = |s: &super::kit::Screen, map: &screen::ScreenMap| match &s.items[map.row_item(FOV).unwrap()] {
+		super::kit::Item::Row(r) => r.dim,
+		_ => panic!("not a row"),
+	};
+	assert!(dim_of(&s, &map), "drawn dim");
+	assert_eq!(m.value(FOV), before, "the value did not move");
+	super::live::set_dim(id, false);
+	let (s, map) = screen::build(&m);
+	assert!(!dim_of(&s, &map), "normal again");
+	m.step_row(FOV, 1);
+	assert_ne!(m.value(FOV), before, "changes again");
+}

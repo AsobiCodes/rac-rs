@@ -124,6 +124,14 @@ pub struct Border {
 	pub colour: Rgba,
 }
 
+/// [b100 E1] Outer glow round a `Prim::Chamfer`: a soft falloff outside the shape over `radius` design units (the mockup's CSS
+/// `box-shadow: 0 0 <blur>` with `radius` = blur x 2/3; Gaussian with sigma = radius / 2, drawn outside the shape only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+	pub colour: Rgba,
+	pub radius: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prim {
 	/// The window behind the UI: blurred by `blur_px` (design units) and covered by `scrim`; covers the whole window.
@@ -141,6 +149,13 @@ pub enum Prim {
 	/// A picture of the registered set (`images`, by the pack's id), stretched over `rect`, corners rounded by `radius`; `tint` multiplies
 	/// the picture (white = as is, a lower alpha fades it). Nothing is drawn for an id that is not registered.
 	Image { rect: Rect, id: u32, radius: f32, tint: Rgba },
+	/// [b100 E1] Box with the top-left and bottom-right corners cut at 45 degrees by `cut` (design units), vertical gradient
+	/// `top`..`bottom`, the border drawn inside, an outer glow under it (Modern 2.0).
+	Chamfer { rect: Rect, cut: f32, top: Rgba, bottom: Rgba, border: Option<Border>, glow: Option<Glow> },
+	/// [b100 E1] A piece of the skin art (`skin_art`, always loaded, independent of the pack's `images` set): `id` = `skin_art::Art`
+	/// as u32, `uv` = the sub-rectangle of that picture in 0..1 (x, y, w, h; a negative w / h mirrors), `tint` multiplies it
+	/// (straight alpha, white = as is).
+	Art { rect: Rect, id: u32, uv: [f32; 4], tint: Rgba },
 }
 
 fn n(v: f32) -> String {
@@ -181,6 +196,12 @@ impl Prim {
 				format!("chevron {} {} {}", r(rect), if *right { "right" } else { "left" }, colour.hex())
 			}
 			Prim::Image { rect, id, radius, tint } => format!("image {} id {} r {} tint {}", r(rect), id, n(*radius), tint.hex()),
+			Prim::Chamfer { rect, cut, top, bottom, border, glow } => {
+				let b = border.map(|b| format!(" border {} {}", n(b.width), b.colour.hex())).unwrap_or_default();
+				let g = glow.map(|g| format!(" glow {} {}", n(g.radius), g.colour.hex())).unwrap_or_default();
+				format!("chamfer {} cut {} top {} bottom {}{}{}", r(rect), n(*cut), top.hex(), bottom.hex(), b, g)
+			}
+			Prim::Art { rect, id, uv, tint } => format!("art {} id {} uv {} {} {} {} tint {}", r(rect), id, n(uv[0]), n(uv[1]), n(uv[2]), n(uv[3]), tint.hex()),
 		}
 	}
 }

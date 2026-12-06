@@ -46,6 +46,7 @@ mod startup;
 mod app_state;
 mod sfx;
 mod ui_icons;
+mod icon_key;
 use hud::*;
 use hudart::*;
 use popups::*;

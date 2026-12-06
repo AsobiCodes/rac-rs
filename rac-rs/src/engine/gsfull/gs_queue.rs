@@ -591,6 +591,8 @@ impl Drop for Queue {
 struct ChunkBins {
     off: Vec<u32>,
     items: Vec<u32>,
+    /// [PC] b106 FPS1 (RV3b-F4): the fill cursor per tile while binning (scratch kept with the chunk, was a new Vec per chunk).
+    pos: Vec<u32>,
 }
 
 /// Palette used by prims without a CLUT.
@@ -754,11 +756,12 @@ unsafe fn run_job(j: &Job) {
                 b.off[t + 1] += b.off[t];
             }
             b.items.resize(b.off[NT] as usize, 0);
-            let mut pos: Vec<u32> = b.off[..NT].to_vec();
+            b.pos.clear();
+            b.pos.extend_from_slice(&b.off[..NT]);
             for (i, p) in ps.iter().enumerate() {
                 for t in tiles(p) {
-                    b.items[pos[t] as usize] = (c * j.chunk + i) as u32;
-                    pos[t] += 1;
+                    b.items[b.pos[t] as usize] = (c * j.chunk + i) as u32;
+                    b.pos[t] += 1;
                 }
             }
             j.binned.fetch_add(1, Ordering::Release);
@@ -874,7 +877,7 @@ impl Exec {
         let chunk = b.prims.len().div_ceil(16).clamp(256, CHUNK);
         let nch = if serial { 0 } else { b.prims.len().div_ceil(chunk) };
         while self.bins.len() < nch {
-            self.bins.push(ChunkBins { off: vec![0; NT + 1], items: Vec::new() });
+            self.bins.push(ChunkBins { off: vec![0; NT + 1], items: Vec::new(), pos: Vec::new() });
         }
         let want = if serial { 1 } else { pool.current_num_threads() };
         // The slices point into the boxed batch, which `Fly` keeps alive (and unmoved) until the workers are done.

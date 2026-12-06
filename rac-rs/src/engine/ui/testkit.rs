@@ -79,6 +79,7 @@ pub static MENU: UiMenu = UiMenu {
 	preset_reset: 2,
 	preset_also: &[("filter", 1)],
 	needs: &NEEDS,
+	dead: &[],
 	notices: &NOTICES,
 	chrome: UiChrome {
 		title: t("Paused - Options"),

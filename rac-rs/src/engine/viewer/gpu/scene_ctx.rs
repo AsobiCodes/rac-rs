@@ -27,7 +27,7 @@ impl Gpu {
 /// `buffer` of `bytes` (rounded up to 4, at least 4) for data written later (copyable: `append_props` grows the prop
 /// buffers by a GPU copy).
 pub(super) fn sized_buffer(device: &wgpu::Device, label: &str, bytes: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-	device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (bytes as u64).max(4).next_multiple_of(4), usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
+	device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: super::buffer_fit::clamp_size(device, label, (bytes as u64).max(4).next_multiple_of(4)), usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
 }
 
 pub(super) fn push_mesh_vertices(m: &Mesh, mi: usize, colours: Option<&[Vec<[f32; 4]>]>, verts: &mut Vec<Vertex>, lo: &mut [f32; 3], hi: &mut [f32; 3]) {
@@ -151,12 +151,43 @@ pub fn register_moby_chains(chains: HashMap<u32, Vec<Texture>>) {
 	*MOBY_CHAINS.lock().unwrap() = Some(std::sync::Arc::new(chains));
 }
 
+/// Mip chains a game pack reads at run time (R&C2: the levels of a GS texture its RAM classes sample, gsfull::texreq_mips), by texture
+/// key (`KEY_MASK`; level 0 first). A key with one draws like a moby texture: its face keys' TEX1 K code picks the level as the GS does.
+static RUNTIME_CHAINS: std::sync::Mutex<Option<HashMap<u32, std::sync::Arc<Vec<Texture>>>>> = std::sync::Mutex::new(None);
+
+/// Sets (Some, level 0 first, at least 2 levels) or removes (None) the run-time chain of texture key `key`; `None` for every key
+/// (`key` = u32::MAX) forgets them all (a new level).
+pub fn register_runtime_chain(key: u32, chain: Option<Vec<Texture>>) {
+	let mut g = RUNTIME_CHAINS.lock().unwrap();
+	match chain.filter(|c| c.len() > 1) {
+		_ if key == u32::MAX => *g = None,
+		Some(mut c) => {
+			c.truncate(4); // the slot word carries the top level in 2 bits (`moby_word`)
+			g.get_or_insert_with(HashMap::new).insert(key & crate::mobies::KEY_MASK, std::sync::Arc::new(c));
+		}
+		None => {
+			if let Some(m) = g.as_mut() {
+				m.remove(&(key & crate::mobies::KEY_MASK));
+			}
+		}
+	}
+}
+
+/// Does face key `key` draw with a moby texture's TEX1 K level choice (the moby key group, or a key with a run-time chain)?
+pub(super) fn k_slot(key: u32) -> bool {
+	(key & crate::mobies::KEY_MASK) >> 16 == 1 || RUNTIME_CHAINS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&(key & crate::mobies::KEY_MASK)))
+}
+
 /// The authored chain of a moby draw slot (key with a TEX1 K code), only when its level 0 is exactly the texture the draw uses
-/// (the warp actors' texture keys 0..2 are other textures than the level's).
+/// (the warp actors' texture keys 0..2 are other textures than the level's); a run-time chain (`register_runtime_chain`) first.
 pub(super) fn moby_chain(slot_key: u32, t: Option<&Texture>) -> Option<std::sync::Arc<Vec<Texture>>> {
 	let t = t?;
-	if crate::mobies::key_k(slot_key).is_none() || (slot_key & crate::mobies::KEY_MASK) >> 16 != 1 {
+	if crate::mobies::key_k(slot_key).is_none() || !k_slot(slot_key) {
 		return None;
+	}
+	let run = RUNTIME_CHAINS.lock().unwrap().as_ref().and_then(|m| m.get(&(slot_key & crate::mobies::KEY_MASK)).cloned());
+	if let Some(c) = run {
+		return c.first().filter(|c| c.w == t.w && c.h == t.h && c.rgba == t.rgba).map(|_| c.clone());
 	}
 	let all = MOBY_CHAINS.lock().unwrap().clone()?;
 	let chain = all.get(&(slot_key & crate::mobies::KEY_MASK))?;
@@ -167,10 +198,51 @@ pub(super) fn moby_chain(slot_key: u32, t: Option<&Texture>) -> Option<std::sync
 /// The first-instance word of a moby draw slot (`vs` / `vs_props` `moby_kmx`): TEX1 K (bits 2..14) and the top level of the
 /// authored chain (bits 14..16); 0 when the material has no K or its texture no authored chain (plain sample).
 pub(super) fn moby_word(slot_key: u32, t: Option<&Texture>) -> u32 {
-	match (crate::mobies::key_k(slot_key), moby_chain(slot_key, t)) {
-		(Some(k), Some(chain)) => (k & 0xfff) << 2 | (chain.len() as u32 - 1) << 14,
+	moby_word_for(slot_key, moby_chain(slot_key, t).as_deref())
+}
+
+/// `moby_word` with the slot's chain (`moby_chain`) already found.
+pub(super) fn moby_word_for(slot_key: u32, chain: Option<&Vec<Texture>>) -> u32 {
+	match (crate::mobies::key_k(slot_key), chain) {
+		(Some(k), Some(chain)) => (k & 0xfff) << 2 | (chain.len() as u32 - 1) << 14 | if run_chain(slot_key) { GS_LEVELS } else { 0 },
 		_ => 0,
 	}
+}
+
+/// Slot word bit 31: the slot's texture has a run-time chain (a game pack's GS texture, R&C2). Its level 0 can hold another
+/// texture's texels while the GS samples only the levels it needs (gsfull::texreq_mips), so even Lighting Enhanced's plain sample
+/// (pass_world `moby_inst`) keeps the GS level choice for it. Never reaches the shader (`moby_inst` clears it).
+pub(super) const GS_LEVELS: u32 = 1 << 31;
+
+/// Does the texture of face key `slot_key` have a run-time chain (`register_runtime_chain`)?
+fn run_chain(slot_key: u32) -> bool {
+	RUNTIME_CHAINS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&(slot_key & crate::mobies::KEY_MASK)))
+}
+
+thread_local! {
+	/// [PC] (stutter lane stut2) Set on a scene builder thread of R&C2 (`pace_texture_uploads`): bytes of texture data written since the last pause.
+	static TEX_PACE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// [PC] This thread's texture uploads (`upload`, `upload_chain`) pause 1 ms after every 2 MB, as `SceneCtx::wb` does for buffers: wgpu
+/// copies a texture write into staging memory under the queue's lock, so a level's thousands of uploads in a row stall the render thread's
+/// submit for 100+ ms. Pixels, order and result are unchanged. R&C1's prefetch does not call this.
+pub fn pace_texture_uploads() {
+	TEX_PACE.with(|c| c.set(Some(0)));
+}
+
+fn tex_pace(bytes: usize) {
+	TEX_PACE.with(|c| {
+		if let Some(acc) = c.get() {
+			let acc = acc + bytes;
+			if acc >= 2 << 20 {
+				std::thread::sleep(std::time::Duration::from_millis(1));
+				c.set(Some(0));
+			} else {
+				c.set(Some(acc));
+			}
+		}
+	});
 }
 
 impl SceneCtx {
@@ -179,6 +251,7 @@ impl SceneCtx {
 	/// write would stall the main thread's acquire/submit for 100+ ms. Same bytes, same buffer, same order.
 	pub(super) fn wb(&self, buf: &wgpu::Buffer, off: u64, data: &[u8]) {
 		const CHUNK: usize = 4 << 20;
+		let data = super::buffer_fit::clamp_write(buf.size(), off, data); // a buffer cut to the device limit takes the part that fits
 		if !self.paced || data.len() <= CHUNK {
 			self.queue.write_buffer(buf, off, data);
 			return;
@@ -223,6 +296,7 @@ impl SceneCtx {
 				wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
 			);
 		}
+		tex_pace(t.rgba.len() * 4 * 4 / 3);
 		let view = tex.create_view(&Default::default());
 		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: None,
@@ -283,7 +357,7 @@ impl SceneCtx {
 			let cull = ((tex >> 24) & 3) as u8;
 			// Key bits 26..28 are the CLAMP wrap of the draw (`mobies::SLOT_MASK`): the slot's sampler clamps u, v or both.
 			let wrap = (tex >> crate::shrubs::WRAP_SHIFT) & 3;
-			let moby = (tex & crate::mobies::KEY_MASK) >> 16 == 1;
+			let moby = k_slot(tex);
 			let kcode = if moby { tex >> crate::mobies::K_CODE_SHIFT } else { 0 };
 			let slot_key = tex & (crate::mobies::KEY_MASK | 3 << crate::shrubs::WRAP_SHIFT) | kcode << crate::mobies::K_CODE_SHIFT;
 			let tex = tex & crate::mobies::KEY_MASK;
@@ -331,6 +405,7 @@ impl SceneCtx {
 				wgpu::Extent3d { width: m.w as u32, height: m.h as u32, depth_or_array_layers: 1 },
 			);
 		}
+		tex_pace(chain.iter().map(|m| m.rgba.len() * 4).sum());
 		let view = tex.create_view(&Default::default());
 		let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: None,
@@ -355,10 +430,17 @@ impl SceneCtx {
 	pub(in crate::viewer) fn batch_instances(&self, meshes: &[&Mesh], textures: &HashMap<u32, Texture>, bind: &mut Vec<wgpu::BindGroup>, slots: &mut HashMap<u32, usize>, terrain: Option<&TerrainRule>, shrub_chains: &[Option<Vec<Texture>>], extra: wgpu::BufferUsages) -> (Batch, [f32; 3], [f32; 3], Vec<Vertex>, Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>) {
 		let mut verts: Vec<Vertex> = Vec::new();
 		let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+		// [PC] buffer_fit.rs: a batch over the device's buffer limit keeps the leading meshes that fit (the others get empty ranges).
+		let all = meshes.len();
+		let counts: Vec<(usize, usize)> = meshes.iter().map(|m| (m.positions.len(), m.faces.len() * 3)).collect();
+		let keep = super::buffer_fit::fit_prefix(&counts, std::mem::size_of::<Vertex>() as u64, self.device.limits().max_buffer_size);
+		if keep < all { eprintln!("gpu: instance batch of {all} meshes ({} vertices) is over the device buffer limit: the first {keep} meshes are kept", counts.iter().map(|c| c.0).sum::<usize>()); }
+		let meshes = &meshes[..keep];
 		for (mi, m) in meshes.iter().enumerate() {
 			push_mesh_vertices(m, mi, None, &mut verts, &mut lo, &mut hi);
 		}
-		let (indices, runs, ranges) = instance_layout(meshes);
+		let (indices, runs, mut ranges) = instance_layout(meshes);
+		ranges.resize(all, (ranges.last().map_or(0, |r| r.0.end)..ranges.last().map_or(0, |r| r.0.end), verts.len()..verts.len()));
 		let mut draws = Vec::new();
 		for (mi, (dr, _)) in ranges.iter().enumerate() {
 			for &(key, start, count) in &runs[dr.clone()] {
@@ -402,6 +484,7 @@ impl SceneCtx {
 				draws.push(Draw { inst, cull, texture, start, count });
 			}
 		}
+		if crate::loadlog::on() { crate::loadlog::say(|| format!("gpu: instance batch {} meshes, {} vertices ({} MB), {} indices, max {} per mesh", all, verts.len(), verts.len() * std::mem::size_of::<Vertex>() >> 20, indices.len(), counts.iter().map(|c| c.0).max().unwrap_or(0))); }
 		let vbuf = buffer(&self.device, "instance vertices", bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX | extra);
 		self.wb(&vbuf, 0, bytemuck::cast_slice(&verts));
 		let ibuf = buffer(&self.device, "instance indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);

@@ -13,8 +13,12 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Mutex, OnceLock};
 
 /// Where retail code can live (the executable and the overlay).
+/// [b81] 0x50_0000, was 0x40_0000: R&C1's code ends below 0x40_0000, but R&C2's level overlays run up to 0x4b_0210 (PAL) /
+/// 0x4a_ac40 (USA) [C whole-overlay function lists], so a mod's between-field call of a hook point there (Heavy Lancer, Sheepinator
+/// morph, Bouncer split, the Gravity Bomb blast on most levels) was refused as "not in the code loaded now", and the level-load prescan
+/// missed them. The first match below 0x40_0000 is unchanged for R&C1.
 pub const CODE_LO: u32 = 0x10_0000;
-pub const CODE_HI: u32 = 0x40_0000;
+pub const CODE_HI: u32 = 0x50_0000;
 
 /// One function the host can find.
 pub struct FuncSpec {
@@ -132,7 +136,33 @@ pub fn find_in(words: &[u32], base: u32, r: &Reloc) -> Option<u32> {
 }
 
 pub(super) fn code_words(c: &ee_oracle::cpu::Cpu) -> Vec<u32> {
-	c.mem.ram.get(CODE_LO as usize..CODE_HI as usize).map_or_else(Vec::new, |b| b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect())
+	let mut v = Vec::new();
+	fill_code_words(c, &mut v);
+	v
+}
+
+/// The code words read into `v` (its old content replaced, its allocation kept).
+fn fill_code_words(c: &ee_oracle::cpu::Cpu, v: &mut Vec<u32>) {
+	v.clear();
+	if let Some(b) = c.mem.ram.get(CODE_LO as usize..CODE_HI as usize) {
+		v.extend(b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
+	}
+}
+
+thread_local! {
+	/// [b104 FO RV4b-F1] One 4 MB buffer per thread for the code words: `resolve` / raycast / prescan built a fresh 4 MB Vec on every miss.
+	static WORDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` on the code words loaded now (the same words as `code_words`), reusing this thread's buffer; a nested call gets its own Vec.
+pub(super) fn with_code_words<R>(c: &ee_oracle::cpu::Cpu, f: impl FnOnce(&[u32]) -> R) -> R {
+	WORDS.with(|cell| match cell.try_borrow_mut() {
+		Ok(mut v) => {
+			fill_code_words(c, &mut v);
+			f(&v)
+		}
+		Err(_) => f(&code_words(c)),
+	})
 }
 
 fn still_there(c: &ee_oracle::cpu::Cpu, r: &Reloc, entry: u32) -> bool {
@@ -163,7 +193,7 @@ pub fn resolve(c: &ee_oracle::cpu::Cpu, number: u32, ntsc: bool, level_word: i32
 	if cache.failed.get(&number) == Some(&level_word) {
 		return Err(format!("game function {} (0x{number:x}) is not in the code loaded now", spec.name));
 	}
-	match find_in(&code_words(c), CODE_LO, &spec.reloc) {
+	match with_code_words(c, |w| find_in(w, CODE_LO, &spec.reloc)) {
 		Some(e) => {
 			cache.found.insert(number, e);
 			Ok((e, spec))

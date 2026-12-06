@@ -72,6 +72,31 @@ pub fn has(s: &str) -> bool {
 	s.contains(OPEN)
 }
 
+/// The keycap tag a 2.0 widget gives its chips (`modern2`); `K` = build 99's cap.
+const KEY2_TAG: char = 'k';
+
+/// [b101 m1] `s` with every keycap chip marked for Modern 2.0's cap (`OPEN K` -> `OPEN k`; same box, same width). Only text drawn
+/// by a Modern 2.0 widget (`skin2::text`) is marked, so inline keycaps elsewhere (game prompts, message boxes, Classic / Original
+/// screens) keep build 99's look whatever the skin.
+pub fn modern2(s: &str) -> String {
+	if !has(s) {
+		return s.to_string();
+	}
+	let (from, to): (String, String) = ([OPEN, 'K'].iter().collect(), [OPEN, KEY2_TAG].iter().collect());
+	s.replace(&from, &to)
+}
+
+/// A run whose keycaps take Modern 2.0's cap (`modern2`).
+fn is_modern2(s: &str) -> bool {
+	let mut c = s.chars();
+	while c.any(|ch| ch == OPEN) {
+		if c.clone().next() == Some(KEY2_TAG) {
+			return true;
+		}
+	}
+	false
+}
+
 fn chip_of(body: &str) -> Option<Chip> {
 	let mut c = body.chars();
 	match c.next()? {
@@ -86,7 +111,7 @@ fn chip_of(body: &str) -> Option<Chip> {
 			let set = GlyphSet::from_index(c.next()?.to_digit(10)? as u8);
 			Some(Chip::Pad(sym, set))
 		}
-		'K' => Some(Chip::Key(c.map(|ch| if ch == SPACE { ' ' } else { ch }).collect())),
+		'K' | KEY2_TAG => Some(Chip::Key(c.map(|ch| if ch == SPACE { ' ' } else { ch }).collect())),
 		_ => None,
 	}
 }
@@ -211,6 +236,7 @@ pub fn expand(t: &TextRun, m: &dyn TextMeasure) -> Vec<Prim> {
 			Align::Center => total * 0.5,
 			Align::Right => total,
 		};
+	let cap2 = is_modern2(&t.text);
 	let mut out = Vec::with_capacity(shown.len() * 2);
 	for p in &shown {
 		let w = piece_w(m, t, px, p);
@@ -222,7 +248,14 @@ pub fn expand(t: &TextRun, m: &dyn TextMeasure) -> Vec<Prim> {
 				match c {
 					Chip::Pad(sym, set) => out.push(Prim::Glyph { rect, kind: set.glyph(*sym), colour: symbol_colour(*sym) }),
 					Chip::Key(k) => {
-						out.push(Prim::RRect { rect, radius: bh * 0.25, fill: CAP_BG, border: Some(Border { width: 1.0, colour: CAP_BORDER }) });
+						// [b100] Modern 2.0: the dark cap with the light border of `skin2::cap_rect`; [b101 m1] only in a run a 2.0
+						// widget drew (`modern2`), not by the global skin.
+						let cap = if cap2 {
+							Prim::RRect { rect, radius: bh / 6.0, fill: super::kit::skin2::col::CAP_FILL, border: Some(Border { width: 1.0, colour: super::kit::skin2::col::CAP_BORDER }) }
+						} else {
+							Prim::RRect { rect, radius: bh * 0.25, fill: CAP_BG, border: Some(Border { width: 1.0, colour: CAP_BORDER }) }
+						};
+						out.push(cap);
 						let label = TextRun { x: rect.cx(), y: t.y, role: FontRole::SemiBold, px: px * LABEL_EM, colour: t.colour, align: Align::Center, max_w: 0.0, track: 0.0, text: k.clone() };
 						out.push(Prim::Text(label));
 					}

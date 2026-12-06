@@ -16,11 +16,13 @@ Support the project (no pressure tho!): https://ko-fi.com/asobicodes
 - Optional modern graphics on the Graphics page (Pause > Options > Graphics): enhanced lighting with volumetric fog, 3D clouds and shining stars, global illumination, ambient occlusion, dynamic shadows, clear reflective water with waves and tides, vegetation, animated fire that lights the scene, rising volumetric smoke, fur on Ratchet, shiny metal, sun rays, frame smoothing and a sharp HUD, each with quality levels, plus a Graphics Preset row (Low / Medium / High / Custom). The Classic settings keep the original PS2 look.
 - Two renderers: Vulkan (the default) and DirectX 12 (Options > Graphics > Screen > Renderer). ReShade works with both.
 - **Upscalers** (since v0.5, Windows): AMD FidelityFX Super Resolution (FSR) and, on NVIDIA RTX graphics cards, NVIDIA DLSS (Graphics > Resolution > Upscaler), with Vulkan and DirectX 12. See [Upscalers](#upscalers).
-- **Modern menus** (since v0.5): the title screen, pause menu, vendor, Galactic Map, Save / Load, Quick Select, Controls and Mods as modern pages with mouse support. The Classic menus stay (Graphics > Menu style).
+- **Modern menus** (since v0.5): the title screen, pause menu, vendor, Galactic Map, Save / Load, Quick Select, Controls and Mods as modern pages with mouse support. Since v0.6 they come in the new **Modern 2.0** look (the default); **Modern 1.0** (the v0.5.1 look), **Original** and **Classic** stay available (Options > Camera > Menu style).
+- **Snow and sand** (since v0.6): Hoven's snow is a knee-deep layer you can plough through and melt with fire; the sand of Veldin, Aridia and the Pokitaru beach takes tracks; explosions on snow, sand and dirt dig craters you can step into (Options > Graphics > Snow & sand, Options > Game > Craters).
+- **Surface detail** (since v0.6): bump mapping and a fine grain on walls, floors and rocks, made from their own textures (Options > Graphics > Surface detail; Off = the PS2 look).
 - **Achievements** (since v0.5): 35 achievements, shown as toasts when you earn them, in the pause menu's Achievements tab and in the launcher.
 - **Aspect ratio** (since v0.5): Auto, 4:3, 16:9, 16:10, 21:9 or 32:9 (Display > Screen > Aspect ratio).
 - **RAC-RS Launcher** (since v0.4): a separate app to play, change every option, manage texture packs and mods, keep several game versions side by side, and update with a backup first. See [Launcher](#launcher).
-- **Mods** (since v0.4): script mods through the bundled OmniLoader mod loader. **Arsenal Mastery** comes preinstalled and switched off. See [Mods and texture packs](#mods-and-texture-packs).
+- **Mods** (since v0.4): script mods through the bundled OmniLoader mod loader, which also loads OpenRAC mods (mod interface 1.42, since v0.6). **Arsenal Mastery** and **Arsenal Mastery 2016** come preinstalled and switched off. See [Mods and texture packs](#mods-and-texture-packs).
 - **PCSX2 texture packs** (since v0.4): packs made for PCSX2 work as they are.
 - Plays from the PAL / Europe disc and, since v0.2, from the USA disc.
 - Windows 10 and 11, and since v0.4.1 Linux (x86-64). See [Linux](#linux).
@@ -46,7 +48,7 @@ That's all. Setup downloads anything else it needs into its own folder.
 
 ## Setup
 
-1. Download **rac-rs-0.5.1.zip** from the [latest release](https://github.com/AsobiCodes/rac-rs/releases/latest) (or click the green **Code** button above and choose **Download ZIP**), and unzip it anywhere. Drives formatted as exFAT, USB sticks and SD cards work too.
+1. Download **rac-rs-0.6.0.zip** from the [latest release](https://github.com/AsobiCodes/rac-rs/releases/latest) (or click the green **Code** button above and choose **Download ZIP**), and unzip it anywhere. Drives formatted as exFAT, USB sticks and SD cards work too.
 2. Double-click **Setup.cmd**. A window opens (no black console window).
 3. Click **Browse** and pick your `.iso` file. The window checks it and shows a green **Disc OK**. Two boxes below choose whether to also install the **RAC-RS Launcher** and whether to **add the game to Steam** (close Steam first). Then click **Install**.
 4. Wait. The window shows the steps and a progress bar (about 15 minutes; you can keep using your PC). When it says **Ready to play**, click **Play**.
@@ -118,8 +120,9 @@ The game works the same without the launcher; everything it changes can also be 
 ## Mods and texture packs
 
 - **Script mods** run through **OmniLoader**, this project's own mod loader, which comes with the game (`bundled\omniloader.dll` on Windows, `bundled/libomniloader.so` on Linux). Turn mods on or off in the launcher's Mods page or on the title screen under Options > Mods. With no mod switched on, the game plays exactly as before.
-- **The mod format comes from OpenRAC.** OmniLoader is this project's own code, written from the public, MIT-licensed mod SDK of [OpenRAC](https://github.com/OpenRAC/OpenRAC) (another Ratchet & Clank PC project). It follows OpenRAC's script-mod format and Luau API, so a mod folder with OpenRAC's `openrac-mod.json` is read too. No code of OpenRAC's game port is used. Credit and the SDK licence are in [NOTICE.md](NOTICE.md).
-- **Arsenal Mastery** is preinstalled and switched off: a fan-remaster style mod where weapons level up like in Ratchet & Clank 3, Nanotech levels raise Ratchet's health and enemies are rebalanced to match. Switch it on in the launcher when you want it.
+- **The mod format comes from OpenRAC.** OmniLoader is this project's own code, written from the public, MIT-licensed mod SDK of [OpenRAC](https://github.com/OpenRAC/OpenRAC) (another Ratchet & Clank PC project). It follows OpenRAC's script-mod format and Luau API, so a mod folder with OpenRAC's `openrac-mod.json` is read too. Since v0.6 it also speaks the current OpenRAC mod interface (1.42), so native OpenRAC mods such as Xbox Icons, Ammo Max, Lock Strafe, Live Splits, Difficulty and Button Swap load; a mod that needs something RAC-RS does not offer yet is refused, and Options > Mods says why. No code of OpenRAC's game port is used. Credit and the SDK licence are in [NOTICE.md](NOTICE.md).
+- **Arsenal Mastery** is preinstalled and switched off: a fan-remaster style mod where weapons level up like in Ratchet & Clank 3, Nanotech levels raise Ratchet's health and enemies are rebalanced to match. Switch it on in the launcher's Mods tab or in Options > Mods when you want it.
+- **Arsenal Mastery 2016** (new in v0.6) is preinstalled and switched off too: upgrade paths on a hexagon grid like the 2016 game, a unique grid shape for every weapon, 45 special powers, Raritanium Shards dropped by enemies (at least one per enemy) and an Upgrade button next to Equip in Pause > Weapons (or the key U). Switch it on the same way.
 - **PCSX2 texture packs:** add a pack made for PCSX2 (a folder or a .zip) in the launcher, or import it from your PCSX2 texture folder. Packs cover world textures, water, sky, chrome and glass, the ship, particles, grass, and the HUD and menus. A pack made for the other disc region mostly works too. Turn packs on or off on the title screen under Options > Mods; while one is on, Pause > Options > Mods has the switches in game too.
 
 ## Upscalers

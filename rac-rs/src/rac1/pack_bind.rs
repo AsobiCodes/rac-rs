@@ -27,6 +27,7 @@ pub static RAC1: Pack = Pack {
 	metal_subdued_textures: crate::metal_equipment::TEXTURES,
 	metal_subdued_classes: crate::metal_equipment::CLASSES,
 	smoke: crate::smoke_table::ROWS,
+	ground: crate::ground_table::ROWS,
 	smoke_quads: crate::smoke_table::quad_rows,
 	shot_lights: crate::weapon_lights::ROWS,
 	fire_rows: crate::fire_look::rows,
@@ -43,11 +44,15 @@ pub static RAC1: Pack = Pack {
 	reset_sizes: Some(crate::pack::SizeReset { names: "Upscaler, Render scale and Aspect ratio", reset: retail::pcext::ui_bridge::reset_sizes }),
 	is_usa: retail::disc::usa,
 	fur: crate::hero_fur::spec,
+	fur_prop: || u32::MAX,
 	achievements: Some(&crate::trophies::PACK),
 	ui: Some(&crate::modern_menu::PACK),
 	ui_sound: rac_engine::ui::sound::request,
 	diag_facts: crate::diag_facts::get,
+	diag_mark_key: winit::keyboard::KeyCode::F9, // [b51 G5] today's mark key
+	diag_detail: false, // [b51 G5] R&C1's record stays as it is
 	scene_msaa_default: SCENE_MSAA_DEFAULT,
+	hud_z: false,
 };
 
 /// The scene MSAA mode (engine scene_msaa.rs): Off with DLSS/FSR (user 2026-11-08 after test build 13: "Yes, make it default",

@@ -32,6 +32,17 @@ fn pause_step(paused: &AtomicBool, resumed: &AtomicBool, boxed: bool) -> Option<
 	Some(boxed)
 }
 
+/// Whether this frame's generation is paused (a picture box, the cause lines of follow.rs): the present then makes one frame per real one.
+#[cfg(windows)]
+pub(super) fn paused_now() -> bool {
+	PAUSED.load(Ordering::Relaxed)
+}
+/// [v0.6 Linux check] No frame generation off Windows (the statics above are Windows-only): never paused.
+#[cfg(not(windows))]
+pub(super) fn paused_now() -> bool {
+	false
+}
+
 impl Gpu {
 	/// [S2] The frame generation inputs of this frame (nothing unless our swapchain runs FSR frame generation).
 	pub(in crate::viewer) fn fg_encode(&mut self, enc: &mut wgpu::CommandEncoder, cuts: &mut crate::viewer::presenter::Cuts) {

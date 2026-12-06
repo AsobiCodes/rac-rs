@@ -60,10 +60,27 @@ pub fn enabled() -> bool {
 	*ON.get_or_init(|| std::env::var("RAC_GMAP_ANIM").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Tests: pin the clock (None = the real one).
+/// Tests: pin the clock (None = the real one). Only inside `with_clock_for_test` (the pin is global).
 #[cfg(test)]
 pub fn set_clock_for_test(t: Option<f64>) {
 	CLOCK_TEST.store(t.map_or(u64::MAX, f64::to_bits), Ordering::Relaxed);
+}
+
+/// Tests: run `f` with the clock pinned at `t`, one such test at a time, and free the pin after (also on a panic). [b104] Two tests
+/// pinning the global clock in parallel made `ship2_tests::v1_is_unchanged_by_the_switch` fail now and then (b103 test run).
+#[cfg(test)]
+pub fn with_clock_for_test<R>(t: f64, f: impl FnOnce() -> R) -> R {
+	struct Unpin;
+	impl Drop for Unpin {
+		fn drop(&mut self) {
+			set_clock_for_test(None);
+		}
+	}
+	static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+	let _held = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	set_clock_for_test(Some(t));
+	let _unpin = Unpin;
+	f()
 }
 
 /// The engine's animation of the painting at time `t` seconds.

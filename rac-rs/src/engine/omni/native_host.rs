@@ -17,7 +17,8 @@ use super::host::{cpu, state};
 use ee_oracle::cpu::Cpu;
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use super::data_map::DataMap;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// The return address the oracle uses for calls out of hands (`rec::CALL_RET`): no code lives there.
@@ -30,6 +31,8 @@ const STACK_FLOOR: u32 = 0x10_0000;
 const LEVEL_UNSUPPORTED: i32 = i32::MIN;
 
 static RAM_PTR: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// [b86 O] The length of that buffer (the program reader reads the code window in it).
+static RAM_LEN: AtomicUsize = AtomicUsize::new(0);
 static STALE: AtomicBool = AtomicBool::new(false);
 static DEPTH: AtomicU32 = AtomicU32::new(0);
 
@@ -44,6 +47,23 @@ pub fn say_once(key: &str, msg: &str) -> bool {
 	first
 }
 
+/// [b106 RVX3-N2] `say_once` keyed by a fixed tag and a number: no key String per call (a mod may meet a refusal every frame), and
+/// `msg` is built only the first time.
+pub fn say_once_by(tag: &'static str, n: u64, msg: impl FnOnce() -> String) -> bool {
+	static SAID: Mutex<Option<HashSet<(&'static str, u64)>>> = Mutex::new(None);
+	let mut g = SAID.lock().unwrap_or_else(|e| e.into_inner());
+	let first = g.get_or_insert_with(HashSet::new).insert((tag, n));
+	if first {
+		super::logq::line(&format!("omni: {}", msg()));
+	}
+	first
+}
+
+/// A `say_once_by` number for `n` with a reason text (FNV-1a over both).
+pub fn text_key(n: u64, why: &str) -> u64 {
+	n.to_le_bytes().iter().chain(why.as_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// The mods were switched off by a second machine (see the module doc).
 pub fn stale() -> bool {
 	STALE.load(Ordering::Relaxed)
@@ -51,6 +71,7 @@ pub fn stale() -> bool {
 
 /// Records the RAM of the machine the mods load on (before `omni_load`).
 pub fn set_ram(c: &mut Cpu) {
+	RAM_LEN.store(c.mem.ram.len(), Ordering::SeqCst);
 	RAM_PTR.store(c.mem.ram.as_mut_ptr(), Ordering::SeqCst);
 }
 
@@ -104,25 +125,121 @@ pub fn loaded_level_of(word: i32) -> i32 {
 /// NTSC-U level-0 program) in the program of `level` (-1: none loaded) on the disc that runs. The executable's globals are where they are on this
 /// disc; the overlay's (from `Game::exe_data_end`) go through the per-level map (data_map.rs), None when it has no run for the address.
 pub fn relocate_in(usa: bool, level: i32, addr: u32) -> Option<u32> {
-	if addr < super::game::get().exe_data_end {
-		return Some(addr);
-	}
-	super::data_map::builtin().lookup(usa, level, addr)
+	in_map(super::data_map::builtin(), super::game::get().exe_data_end, usa, level, addr)
 }
 
-/// The level word read through the RAM pointer the mods hold (also before the machine is in scope: the mods ask while they load).
-fn level_word_now() -> i32 {
-	let p = RAM_PTR.load(Ordering::SeqCst);
-	if p.is_null() {
-		return -1;
+fn in_map(map: &DataMap, exe_end: u32, usa: bool, level: i32, addr: u32) -> Option<u32> {
+	if addr < exe_end {
+		return Some(addr);
 	}
-	let at = super::game::get().level_word as usize;
-	if at + 4 > 32 << 20 {
-		return -1;
+	map.lookup(usa, level, addr)
+}
+
+/// [b86 O] Why `relocate*` gave the mod 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+	/// The map has no single answer for the address (no run holds it, or two runs disagree).
+	Unmapped,
+	/// No program is identified in RAM (a load is writing the code): no program's address would be right now.
+	NoProgram,
+}
+
+/// [b86 O] `relocate_data(addr)` (`from` None) and `relocate_level_data(from, addr)` on a disc (`usa`), answered for the program `loaded`
+/// (Some(L) level L's, Some(-1) the executable's, None none identified). Pure (the map, the executable's data end and the front-end mover are
+/// given), so every case is a unit test.
+/// - R&C1's map (NTSC-U numbering, no `reference own`): exactly as build 85 (`relocate_in` / `relocate_from`): `loaded` is the level word's.
+/// - R&C2's (`reference own`, review b85 A2 M1 / B M1): OpenRAC's `relocate_data` takes the EXECUTABLE's numbering (SDK openrac_mod.h
+///   `OPENRAC_DATA`; difficulty-mod's game state 0x1A8C60, xbox-icons' bank 0x1B1604), which is not level 0's above 0x1A8988 (the map's
+///   section -1): it goes to level 0's numbering through section -1 (`reverse`), then to the loaded program. `relocate_level_data(0, a)` is
+///   level 0's numbering, `(L, a)` level L's (back through L's section), `(-1, a)` the executable's. While the executable's program runs (the
+///   title, the New Game intro, the front end after Quit Game) its globals are at `exe_addr` (the post-quit copy moved part of its data).
+///   The program is the one IN RAM, not the level word's: retail writes the word when a load begins and the old program runs the whole
+///   ship flight; difficulty-mod writes 119 x 0xE0 bytes at the answer without a zero check (`rewrite_rows`), so an answer for the
+///   wrong program, or a refusal while a program runs, would write over another global or RAM 0x80.. .
+#[allow(clippy::too_many_arguments)]
+pub fn relocate_for(map: &DataMap, exe_end: u32, levels: i32, usa: bool, from: Option<i32>, loaded: Option<i32>, exe_addr: &dyn Fn(u32) -> u32, addr: u32) -> Result<u32, Miss> {
+	if addr < exe_end {
+		return Ok(addr);
 	}
-	// SAFETY: the pointer is the first machine's RAM (32 MB) and the level word + 4 lies inside it (checked); the buffer lives for the
-	// process (set_ram).
-	i32::from_le_bytes(unsafe { std::ptr::read_unaligned(p.add(at) as *const [u8; 4]) })
+	let loaded = loaded.ok_or(Miss::NoProgram)?;
+	if !map.own_reference() {
+		let found = match from {
+			None => in_map(map, exe_end, usa, loaded, addr),
+			Some(f) => from_map(map, exe_end, usa, f, loaded, addr),
+		};
+		return found.ok_or(Miss::Unmapped);
+	}
+	let reference = match from {
+		None | Some(-1) if loaded == -1 => return Ok(exe_addr(addr)),
+		None | Some(-1) => map.reverse(usa, -1, addr),
+		Some(0) => Some(addr),
+		Some(f) if (1..levels).contains(&f) => map.reverse(usa, f, addr),
+		Some(_) => None,
+	}
+	.ok_or(Miss::Unmapped)?;
+	if loaded == -1 {
+		map.lookup(usa, -1, reference).map(exe_addr).ok_or(Miss::Unmapped)
+	} else {
+		map.lookup(usa, loaded, reference).ok_or(Miss::Unmapped)
+	}
+}
+
+/// [b84] OpenRAC's `relocate_level_data(from, addr)`: `addr` is a global of level `from`'s program (guest.h `OPENRAC_LDATA`; lock-strafe:
+/// "level 0's program's, through relocate_level(0, ...)", the NTSC addresses its table holds) and the answer is that global in the program of
+/// `loaded`. Level 0's program is the map's reference numbering; another level's address goes back to it through that level's USA runs
+/// (mods are told "ntsc" on R&C1 and use NTSC numbers). Build 83 and before read `from` as the level to answer for, so lock-strafe got
+/// Veldin's camera slot on every planet and crashed in its own code.
+pub fn relocate_from(usa: bool, from: i32, loaded: i32, addr: u32) -> Option<u32> {
+	from_map(super::data_map::builtin(), super::game::get().exe_data_end, usa, from, loaded, addr)
+}
+
+fn from_map(map: &DataMap, exe_end: u32, usa: bool, from: i32, loaded: i32, addr: u32) -> Option<u32> {
+	if addr < exe_end {
+		return Some(addr);
+	}
+	// [b85] R&C2 numbers by its own disc's level 0, R&C1 by the NTSC-U one.
+	let reference = if from <= 0 { addr } else { map.reverse(if map.own_reference() { usa } else { true }, from, addr)? };
+	in_map(map, exe_end, usa, loaded, reference)
+}
+
+/// [b86 O] The program the mods' answers are for: the pack's reader (`game_ext::Program`, R&C2: the code in RAM) or the level word's level
+/// (R&C1), and where the executable's global `a` is in the program now in RAM.
+fn program_now(ram: &[u8]) -> (Option<i32>, i32) {
+	let word = loaded_level_of(level_word_in(ram));
+	match super::game_ext::program() {
+		Some(p) => ((p.level)(ram), word),
+		None => (Some(word), word),
+	}
+}
+
+/// Runs `f` on the RAM of the machine in scope, or on the buffer the mods hold (they also ask while they load, out of scope).
+fn with_ram<T>(f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+	if let Some(c) = cpu() {
+		return Some(f(&c.mem.ram));
+	}
+	let (p, n) = (RAM_PTR.load(Ordering::SeqCst), RAM_LEN.load(Ordering::SeqCst));
+	if p.is_null() || n == 0 {
+		return None;
+	}
+	// SAFETY: the pointer and length are the first machine's RAM buffer (set_ram), which lives for the process; out of scope no game code
+	// runs on this thread while the callback reads it.
+	Some(f(unsafe { std::slice::from_raw_parts(p as *const u8, n) }))
+}
+
+/// The two callbacks' body: the answer for the program in RAM, written to `out` (1) or 0 with one log line.
+fn relocate_cb_for(usa: bool, from: Option<i32>, addr: u32, out: *mut u32) -> i32 {
+	let g = super::game::get();
+	let map = super::data_map::builtin();
+	let found = with_ram(|ram| {
+		let (loaded, word) = program_now(ram);
+		if let Some(p) = loaded.filter(|&p| p != word) {
+			say_once(&format!("relocate prog {word} {p}"), &format!("relocate: the level word names level {word} while the program in RAM is {p} (a load or a trip is under way): answered for the program in RAM"));
+		}
+		let exe_addr = |a: u32| super::game_ext::program().map_or(a, |p| (p.exe_addr)(ram, a));
+		(relocate_for(map, g.exe_data_end, g.levels, usa, from, loaded, &exe_addr, addr), loaded)
+	});
+	let (found, level) = found.unwrap_or((Err(Miss::NoProgram), None));
+	relocate_answer(found, level, addr, out)
 }
 
 pub(super) fn level_word(c: &Cpu) -> i32 {
@@ -189,7 +306,8 @@ fn do_call(user: *mut c_void, number: u32, args: &[Value], want_float: bool) -> 
 		return Err("native mods are switched off (a second game load)".into());
 	}
 	depth_check()?;
-	let ntsc = state(user).disc == "ntsc";
+	// [b84 I] Any NTSC name ("ntsc2" = R&C2 USA, whose funcs table is empty) numbers by the NTSC column.
+	let ntsc = state(user).disc != "pal";
 	let (entry, spec) = super::funcs::resolve(c, number, ntsc, level_word(c))?;
 	let place = place_args(args).ok_or("more than 8 integer or 8 float arguments")?;
 	run_at(c, entry, |c| put_args(c, &place), |c| if want_float { Value::float(f32::from_bits(c.f[0]) as f64) } else { Value::int(c.g(2) as i32 as i64) })
@@ -282,39 +400,49 @@ unsafe extern "C" fn call_game_cb(user: *mut c_void, addr: u32, args: *const Val
 			1
 		}
 		Err(why) => {
-			say_once(&format!("call_game {addr:x} {why}"), &format!("call_game(0x{addr:x}): {why}"));
+			say_once_by("call_game", text_key(u64::from(addr), &why), || format!("call_game(0x{addr:x}): {why}"));
 			0
 		}
 	}
 }
 
 unsafe extern "C" fn relocate_cb(user: *mut c_void, addr: u32, out: *mut u32) -> i32 {
-	relocate_answer(state(user).ntsc, loaded_level_of(level_word_now()), addr, out)
+	relocate_cb_for(state(user).ntsc, None, addr, out)
 }
 
-unsafe extern "C" fn relocate_level_cb(user: *mut c_void, level: i32, addr: u32, out: *mut u32) -> i32 {
-	relocate_answer(state(user).ntsc, level, addr, out)
+unsafe extern "C" fn relocate_level_cb(user: *mut c_void, from: i32, addr: u32, out: *mut u32) -> i32 {
+	relocate_cb_for(state(user).ntsc, Some(from), addr, out)
 }
 
-/// Writes the answer to `out` and counts it (`counts`): 1, or 0 with one log line per address and level when it is unmapped.
-fn relocate_answer(usa: bool, level: i32, addr: u32, out: *mut u32) -> i32 {
-	match relocate_in(usa, level, addr) {
-		Some(a) => {
+/// Writes the answer to `out` and counts it (`counts`): 1, or 0 with one log line per address and program when there is none.
+fn relocate_answer(found: Result<u32, Miss>, level: Option<i32>, addr: u32, out: *mut u32) -> i32 {
+	match found {
+		Ok(a) => {
 			counts::bump(Counter::Relocate);
 			// SAFETY: `out` is one u32 the loader gave.
 			unsafe { *out = a };
 			1
 		}
-		None => {
+		Err(why) => {
 			counts::bump(Counter::RelocateUnmapped);
-			say_once(&format!("relocate {addr:x} {level}"), &format!("relocate(0x{addr:x}) in level {level}: not in the overlay data map, the mod gets 0 (its feature that reads it does not work)"));
+			match (why, level) {
+				(Miss::Unmapped, Some(level)) => say_once_by("relocate", u64::from(addr) << 32 | u64::from(level as u32), || format!("relocate(0x{addr:x}) in level {level}: not in the overlay data map, the mod gets 0 (its feature that reads it does not work)")),
+				_ => say_once_by("relocate none", u64::from(addr), || format!("relocate(0x{addr:x}): no program is identified in RAM (a load is writing the code), the mod gets 0")),
+			};
 			0
 		}
 	}
 }
 
+/// OpenRAC: "the level whose program is loaded" (-1 none). [b86 O] With a pack program reader (R&C2) that is the program in RAM, not the
+/// level word (which names the next level for the whole trip): the executable's program and a load in progress are -1. R&C1: the level word.
 unsafe extern "C" fn loaded_level_cb(_user: *mut c_void) -> i32 {
-	cpu().map_or(LEVEL_UNSUPPORTED, |c| loaded_level_of(level_word(c)))
+	cpu().map_or(LEVEL_UNSUPPORTED, |c| loaded_level_now(&c.mem.ram))
+}
+
+/// [b86 O] `loaded_level`'s answer for a RAM image.
+pub fn loaded_level_now(ram: &[u8]) -> i32 {
+	program_now(ram).0.unwrap_or(-1)
 }
 
 unsafe extern "C" fn stack_push_cb(_user: *mut c_void, size: u32, saved: *mut u32) -> u32 {
@@ -355,7 +483,9 @@ pub fn sp_check(c: &mut Cpu, before: u64, what: &str) {
 /// Fills the ABI 1.1 entries of the host.
 pub fn fill(h: &mut Host) {
 	h.ram_ptr = Some(ram_ptr_cb);
-	h.call_game = Some(call_game_cb);
+	if super::game_ext::bound("call_game") {
+		h.call_game = Some(call_game_cb); // [b57 A] a pack may declare it unbound (the capability query then says false)
+	}
 	h.relocate = Some(relocate_cb);
 	h.relocate_level = Some(relocate_level_cb);
 	h.loaded_level = Some(loaded_level_cb);

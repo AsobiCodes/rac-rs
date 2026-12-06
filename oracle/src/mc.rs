@@ -65,7 +65,7 @@ const RC1_MC: McAddrs = McAddrs {
 
 /// libmc's addresses for the running disc (R&C2: rc2/mod.rs).
 pub fn mc_addrs() -> &'static McAddrs {
-    if crate::ver::rc2() { &crate::rc2::MC } else { &RC1_MC }
+    if crate::ver::rc2() { crate::rc2::mc() } else { &RC1_MC }
 }
 const MAX_FDS: usize = 3;
 const M_EXISTS: u16 = 0x8000;
@@ -409,14 +409,152 @@ fn persist_path() -> Option<String> {
     PERSIST.lock().ok().and_then(|p| p.clone())
 }
 
-fn read_persist(path: &str) -> Option<Card> {
-    let b = std::fs::read(path).ok()?;
-    if b.len() < 8 || &b[..8] != PERSIST_MAGIC {
-        return None;
+/// A bounds-checked reader for the save file (the savestate reader `snapfile::Rd` panics on a short read and trusts counts):
+/// every read and every count is checked against the bytes left, so a damaged file is an error, never a panic or a huge
+/// allocation. Same layout as `Ent::save`.
+struct Chk<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+/// Directory depth the save file may hold (a PS2 card has the root and one level of save directories).
+const PERSIST_DEPTH: u32 = 8;
+/// Smallest serialised entry: name length 8 + mode 4 + len 4 + the two times 16 + attr 4 + data length 8 + kid count 8.
+const ENT_MIN: u64 = 52;
+
+impl<'a> Chk<'a> {
+    fn take(&mut self, n: u64) -> Result<&'a [u8], String> {
+        let left = (self.b.len() - self.p) as u64;
+        if n > left {
+            return Err(format!("{n} bytes wanted at offset {}, {left} left", self.p + 8));
+        }
+        let s = &self.b[self.p..self.p + n as usize];
+        self.p += n as usize;
+        Ok(s)
     }
-    let mut r = crate::snapfile::Rd::new(&b[8..]);
-    let (free, cluster, formatted) = (r.u32(), r.u32(), r.bool());
-    Some(Card { free, cluster, formatted, root: Ent::load(&mut r) })
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| "short u32")?))
+    }
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| "short u64")?))
+    }
+    fn bytes(&mut self) -> Result<&'a [u8], String> {
+        let n = self.u64()?;
+        self.take(n)
+    }
+    fn ent(&mut self, depth: u32) -> Result<Ent, String> {
+        if depth > PERSIST_DEPTH {
+            return Err(format!("directories nested deeper than {PERSIST_DEPTH}"));
+        }
+        let name = String::from_utf8(self.bytes()?.to_vec()).map_err(|_| "a name is not UTF-8".to_string())?;
+        let mode = self.u32()? as u16;
+        let len = self.u32()?;
+        let created: [u8; 8] = self.take(8)?.try_into().map_err(|_| "short time")?;
+        let modified: [u8; 8] = self.take(8)?.try_into().map_err(|_| "short time")?;
+        let attr = self.u32()?;
+        let data = self.bytes()?.to_vec();
+        let n = self.u64()?;
+        let left = (self.b.len() - self.p) as u64;
+        if n.saturating_mul(ENT_MIN) > left {
+            return Err(format!("{n} entries in '{name}' but only {left} bytes left"));
+        }
+        let mut kids = Vec::new();
+        for _ in 0..n {
+            kids.push(self.ent(depth + 1)?);
+        }
+        Ok(Ent { name, mode, len, created, modified, attr, data, kids })
+    }
+}
+
+/// Parses a save file's bytes (the card as `write_persist` wrote it). Bytes after the card are ignored (as before).
+fn parse_persist(b: &[u8]) -> Result<Card, String> {
+    if b.len() < 8 || &b[..8] != PERSIST_MAGIC {
+        return Err(if b.is_empty() { "empty file".into() } else { "no RAC2MC01 header".into() });
+    }
+    let mut r = Chk { b: &b[8..], p: 0 };
+    let (free, cluster) = (r.u32()?, r.u32()?);
+    let formatted = r.take(1)?[0] != 0;
+    let root = r.ent(0)?;
+    Ok(Card { free, cluster, formatted, root })
+}
+
+fn bak_path(path: &str) -> String {
+    format!("{path}.bak")
+}
+
+/// Moves a damaged save file aside as `<path>.broken-<n>` (the first free n; an older one is never overwritten).
+fn move_broken(path: &str) {
+    for n in 1..10_000u32 {
+        let to = format!("{path}.broken-{n}");
+        if std::path::Path::new(&to).exists() {
+            continue;
+        }
+        match std::fs::rename(path, &to) {
+            Ok(()) => eprintln!("memory card: moved the damaged {path} aside as {to}"),
+            Err(e) => eprintln!("memory card: could not move the damaged {path} aside as {to}: {e}"),
+        }
+        return;
+    }
+    eprintln!("memory card: could not move the damaged {path} aside: no free .broken-<n> name");
+}
+
+/// Tries of a save-file read that fails with an error other than NotFound (an antivirus or cloud sync holding the
+/// file for a moment), `PERSIST_READ_WAIT_MS` apart.
+const PERSIST_READ_TRIES: u32 = 5;
+const PERSIST_READ_WAIT_MS: u64 = 50;
+
+/// The card in the save file. A missing file = None, the blank card (a new player, or one who deleted the file to start
+/// over; `write_persist` never leaves the file missing, so the `.bak` is not used here). A damaged file (short,
+/// zero-filled, bad counts) never panics: it is moved aside (`move_broken`) and the previous good save `<path>.bak` is
+/// used; when that is missing or damaged too, None. A read that still fails after `PERSIST_READ_TRIES` tries (the file
+/// may be fine, just locked) leaves the file in place and uses the `.bak` if it parses, else None. One log line each.
+fn read_persist(path: &str) -> Option<Card> {
+    let mut tries = 0;
+    let b = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                tries += 1;
+                if tries < PERSIST_READ_TRIES {
+                    std::thread::sleep(std::time::Duration::from_millis(PERSIST_READ_WAIT_MS));
+                    continue;
+                }
+                eprintln!("memory card: could not read {path} ({tries} tries): {e}; left in place, trying the backup");
+                return read_bak(path);
+            }
+        }
+    };
+    match parse_persist(&b) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("memory card: {path} is damaged ({e})");
+            move_broken(path);
+            read_bak(path)
+        }
+    }
+}
+
+/// The previous good save `<path>.bak`, when the main file is damaged or unreadable; None (the blank card) when the
+/// backup is missing or damaged too.
+fn read_bak(path: &str) -> Option<Card> {
+    let bak = bak_path(path);
+    match std::fs::read(&bak) {
+        Ok(b) => match parse_persist(&b) {
+            Ok(c) => {
+                eprintln!("memory card: using the previous save {bak}");
+                Some(c)
+            }
+            Err(e) => {
+                eprintln!("memory card: the backup {bak} is damaged too ({e}); starting with a blank card");
+                None
+            }
+        },
+        Err(e) => {
+            eprintln!("memory card: no usable backup {bak} ({e}); starting with a blank card");
+            None
+        }
+    }
 }
 
 /// After a Close, Delete or Flush RPC (`fno` 3, 0xa, 0xf; a save ends with a Close): port 0's card to the save file, if one is set.
@@ -428,18 +566,165 @@ pub(crate) fn persist_after(c: &crate::cpu::Cpu, fno: u32) {
     }
 }
 
-fn write_persist(path: &str, c: &Card) {
+/// Same bytes as before (v0.2.0 reads them): magic, free, cluster, formatted, the root entry.
+fn persist_bytes(c: &Card) -> Vec<u8> {
     let mut w = crate::snapfile::Wr::new();
     w.0.extend_from_slice(PERSIST_MAGIC);
     w.u32(c.free);
     w.u32(c.cluster);
     w.bool(c.formatted);
     c.root.save(&mut w);
-    // Written beside and renamed, so a crash mid-write keeps the old save.
-    let tmp = format!("{path}.tmp");
-    if std::fs::write(&tmp, &w.0).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    w.0
+}
+
+/// Set after the first failing flush of a save file (logged once per session).
+static SYNC_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Creates and writes the file, then flushes it to the disk with `sync`. A failing create / write fails the save; a
+/// failing flush ([I] some network / FUSE file systems) is logged once and the save goes on: the bytes are written,
+/// only the power-cut guarantee is weaker.
+fn write_tmp(tmp: &str, b: &[u8], sync: fn(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(b)?;
+    if let Err(e) = sync(&f) {
+        if !SYNC_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("memory card: could not flush {tmp} to the disk ({e}); saving anyway (logged once)");
+        }
     }
+    Ok(())
+}
+
+/// Written beside and flushed to the disk (`sync_all`), the previous save COPIED to `<path>.bak`, then the new file
+/// renamed over `<path>` (one atomic replace): `<path>` exists at every moment and is always a whole save. A failed write
+/// is kept (`note_write`) and retried by `retry_pending` (every field, rate-limited) and `flush_pending` (at exit).
+fn write_persist(path: &str, c: &Card) {
+    let ok = write_persist_at(path, c, std::fs::File::sync_all, &mut |_| {});
+    note_write(path, &persist_bytes(c), ok, std::time::Instant::now());
+}
+
+/// `write_persist` with the flush call and a hook after each step ("tmp", "bak", "done") for the tests. true = on disk.
+fn write_persist_at(path: &str, c: &Card, sync: fn(&std::fs::File) -> std::io::Result<()>, step: &mut dyn FnMut(&str)) -> bool {
+    write_bytes_at(path, &persist_bytes(c), sync, step)
+}
+
+fn write_bytes_at(path: &str, bytes: &[u8], sync: fn(&std::fs::File) -> std::io::Result<()>, step: &mut dyn FnMut(&str)) -> bool {
+    let tmp = format!("{path}.{}.tmp", std::process::id());
+    if let Err(e) = write_tmp(&tmp, bytes, sync) {
+        eprintln!("memory card: could not write {tmp}: {e}; this save is NOT on disk");
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    step("tmp");
+    if std::path::Path::new(path).exists() {
+        if let Err(e) = std::fs::copy(path, bak_path(path)) {
+            eprintln!("memory card: could not keep the previous save as {}: {e}", bak_path(path));
+        }
+    }
+    step("bak");
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        eprintln!("memory card: could not replace {path}: {e}; this save is NOT on disk");
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    step("done");
+    true
+}
+
+/// A save that did not reach the disk: where, what, and when it may be tried again.
+struct Pending {
+    path: String,
+    bytes: Vec<u8>,
+    next: std::time::Instant,
+    /// The wait now in force (seconds): doubles after each failed retry up to `RETRY_MAX_SECS`.
+    wait: u64,
+}
+
+/// Seconds before the first retry of a failed save (then 4, 8, 16, 30 ...: a file that stays locked must not cost a hitch every 2 s).
+const RETRY_SECS: u64 = 2;
+/// The longest wait between retries.
+const RETRY_MAX_SECS: u64 = 30;
+
+static PENDING: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+
+/// The bytes of a save still waiting for `path` (a newer save than the file on disk), if any.
+pub fn pending_bytes(path: &str) -> Option<Vec<u8>> {
+    let p = PENDING.lock().ok()?;
+    p.as_ref().filter(|pe| pe.path == path).map(|pe| pe.bytes.clone())
+}
+
+/// After a write: a failure keeps the bytes for a retry (logged once when it starts failing), a success clears them
+/// (logged once when it works again after a failure).
+fn note_write(path: &str, bytes: &[u8], ok: bool, now: std::time::Instant) {
+    let Ok(mut p) = PENDING.lock() else { return };
+    if ok {
+        if p.take().is_some() {
+            eprintln!("memory card: the save is on disk again ({path})");
+        }
+    } else {
+        let first = p.is_none();
+        *p = Some(Pending { path: path.to_string(), bytes: bytes.to_vec(), next: now + std::time::Duration::from_secs(RETRY_SECS), wait: RETRY_SECS });
+        if first {
+            eprintln!("memory card: will keep trying to write {path} (every {RETRY_SECS}..{RETRY_MAX_SECS} s, backing off, and when the game closes)");
+        }
+    }
+}
+
+/// What `retry` does with the pending save at `now`: `force` (exit) ignores the wait.
+fn retry(p: &mut Option<Pending>, now: std::time::Instant, force: bool, write: &mut dyn FnMut(&str, &[u8]) -> bool) -> bool {
+    let Some(pe) = p.as_mut() else { return false };
+    if !force && now < pe.next {
+        return false;
+    }
+    if write(&pe.path, &pe.bytes) {
+        eprintln!("memory card: the save is on disk again ({})", pe.path);
+        *p = None;
+        return true;
+    }
+    pe.wait = (pe.wait * 2).min(RETRY_MAX_SECS);
+    pe.next = now + std::time::Duration::from_secs(pe.wait);
+    false
+}
+
+fn retry_real(force: bool) -> bool {
+    // Cheap exit when nothing is pending: this runs every field.
+    let Ok(mut p) = PENDING.lock() else { return false };
+    if p.is_none() {
+        return false;
+    }
+    retry(&mut p, std::time::Instant::now(), force, &mut |path, b| quiet_write(path, b))
+}
+
+/// A retry's write: the failure lines were logged when it started failing, so a still-failing retry stays silent.
+fn quiet_write(path: &str, b: &[u8]) -> bool {
+    write_bytes_quiet(path, b)
+}
+
+fn write_bytes_quiet(path: &str, bytes: &[u8]) -> bool {
+    let tmp = format!("{path}.{}.tmp", std::process::id());
+    if write_tmp(&tmp, bytes, std::fs::File::sync_all).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::path::Path::new(path).exists() {
+        let _ = std::fs::copy(path, bak_path(path));
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+/// Every field (vblank): tries a failed save again once its wait is over. Host file I/O only, the game RAM is not touched.
+pub fn retry_pending() {
+    retry_real(false);
+}
+
+/// At exit: one last try of a save that is still not on disk (true = nothing is pending any more).
+pub fn flush_pending() -> bool {
+    retry_real(true);
+    PENDING.lock().map(|p| p.is_none()).unwrap_or(true)
 }
 
 /// libmc's send buffer for a call of `ssize` bytes: every libmc RPC (boot 0x1233f0..0x124400, client 0x159a00)
@@ -495,6 +780,12 @@ fn matches(p: &[u8], s: &[u8]) -> bool {
 }
 
 impl Mc {
+    /// A card file is open (a save is between its Open and its Close): the card on disk (card.mcd, written at Close) is behind the
+    /// machine, so a savestate taken now would restore against a stale card (`refresh_from_disk`).
+    pub fn busy(&self) -> bool {
+        self.fds.iter().any(|f| f.is_some())
+    }
+
     /// Marks a change of the contents (see `gen`).
     pub fn bump(&mut self) {
         self.gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -516,6 +807,24 @@ impl Mc {
             }
         }
         Ok(cards)
+    }
+
+    /// After a quick save was loaded (statedyn.rs): the save file is the truth for port 0's card, not the card as it was when the state was
+    /// saved (a save made later must survive a quick load, and the next write must not bring the older card back). Open files and the
+    /// directory listing in progress stay as saved. Without a save file (`set_persist`: tools, tests) the saved cards stay.
+    pub fn refresh_from_disk(&mut self) {
+        if persist_path().is_none() {
+            return;
+        }
+        if let Ok(mut cards) = self.base_cards() {
+            // A newer save that failed to write is still pending: it is the truth, not the older file (else the retry would write
+            // those bytes under a game holding the older card, and the next save would drop the pending one).
+            if let Some(c) = persist_path().and_then(|f| pending_bytes(&f)).and_then(|b| parse_persist(&b).ok()) {
+                cards[0] = Some(c);
+            }
+            self.cards = cards;
+            self.bump();
+        }
     }
 
     /// Reads the images (once).
@@ -606,6 +915,14 @@ impl Cpu {
         String::from_utf8_lossy(&v).into_owned()
     }
 
+    /// ORACLE_MCLOG=1: one line per card RPC.
+    fn mc_log(&mut self, fno: u32, res: i32, send: u32) {
+        static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *LOG.get_or_init(|| std::env::var_os("ORACLE_MCLOG").is_some()) {
+            eprintln!("mc rpc fno {fno:#x} -> {res} (send {send:#x} w0 {:#x} w1 {:#x}, icount {})", self.mem.rd32(send), self.mem.rd32(send + 4), self.icount);
+        }
+    }
+
     /// mcserv's reply to libmc's RPC `fno` (see the module comment); `end` / `end_param` are sceSifCallRpc's end
     /// callback and its argument, run here as the EE would run it when the reply arrives.
     pub(crate) fn mc_rpc(&mut self, fno: u32, send: u32, recv: u32, end: u32, end_param: u32) {
@@ -614,9 +931,7 @@ impl Cpu {
             return;
         }
         // Every function but GetInfo and Flush changes mcman's state (files, open fds and their positions, listing).
-        if fno != 1 && fno != 0xa {
-            self.mc.bump();
-        }
+        if fno != 1 && fno != 0xa { self.mc.bump(); }
         let w = |c: &mut Cpu, o: u32| c.mem.rd32(send + o);
         let res: i32 = match fno {
             1 => {
@@ -747,6 +1062,7 @@ impl Cpu {
             }
         };
         self.mem.wr32(recv, res as u32);
+        self.mc_log(fno, res, send);
         // The end callback (libmc's own code, run when the reply has arrived).
         match end {
             0 => {}
@@ -958,6 +1274,10 @@ impl Cpu {
     }
 }
 
+/// The tests that touch the process-wide PENDING / PERSIST (also through `base_cards`, which reads `persist_path()`) take this one.
+#[cfg(test)]
+pub(crate) static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod blank_tests {
     use super::*;
@@ -990,6 +1310,7 @@ mod blank_tests {
         if std::env::var("ORACLE_MCD").is_ok() {
             return;
         }
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let mc = Mc { blank_default: true, ..Default::default() };
         let c = mc.base_cards().unwrap();
         assert!(c[1].is_none());
@@ -1004,6 +1325,24 @@ mod blank_tests {
         if let Ok(p) = std::env::var("MC_BLANK_DUMP") {
             std::fs::write(p, Card::blank_image()).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+
+    /// A quick save waits while a card file is open (rac2 `SaveGate`).
+    #[test]
+    fn busy_while_a_file_is_open() {
+        let mut m = Mc::default();
+        assert!(!m.busy());
+        m.fds = (0..MAX_FDS).map(|_| None).collect();
+        assert!(!m.busy());
+        m.fds[2] = Some(Fd { port: 0, path: Vec::new(), pos: 0 });
+        assert!(m.busy());
+        m.fds[2] = None;
+        assert!(!m.busy());
     }
 }
 
@@ -1066,3 +1405,7 @@ mod clock_stamp_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "mc_persist_tests.rs"]
+mod persist_tests;

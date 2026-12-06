@@ -1,26 +1,27 @@
 //! Level-pass steps for liquids and effect quads: the oceans (also recorded for the water pass), the textured world quads
 //! (sea, pond, river, fogged water) and the FIX-blend strips, the props metal faces and the queue-C water pools.
+//! [b106 RVX3-F2] Their vertex / index bytes go through `framebuf::kept_upload`: a frame that sends the same bytes as the last one
+//! (camera and effects standing still, a paused world, the frames between two game fields without frame smoothing) writes nothing.
 
 use super::*;
 
 impl Gpu {
 	pub(super) fn pass_oceans(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, water_on: bool, wrec: &mut Vec<super::waterfx::WaterDraw>) {
 		crate::viewer::passtime::lap(pass, "world rest"); // [probe] RAC_GPU_PASSES lap (passtime.rs)
+			// [PC] #81 #92 #97 #105: this frame's surface counts for the run log's per-level `surfaces:` line (waterfx/surflog.rs).
+			let ice = self.pool_draws.iter().filter(|s| super::waterfx::cold_pool(self.level, crate::prims::plain_tex(s.tex), s.add, s.fix) || super::waterfx::frozen_pool(self.level, crate::prims::plain_tex(s.tex), s.add, s.fix).is_some()).count() as u32;
+			let tris = |f: fn(&OceanBatch) -> usize| self.ocean_ram.iter().map(|b| (f(b) / 3) as u32).sum::<u32>();
+			let counts = crate::viewer::waterfx::surflog::Frame { batches: self.ocean_ram.len() as u32, ocean_tris: tris(|b| b.idx.len()), lava_tris: tris(|b| b.pidx.len()), pools: self.pool_draws.len() as u32, ice_pools: ice };
+			crate::viewer::waterfx::surflog::frame(self.level, counts, || crate::viewer::waterfx::surflog::Setup { size: (self.config.width, self.config.height), culling: crate::gfx::graphics().culling, draw: crate::gfx::graphics().draw, water: crate::gfx::graphics().water_q });
 			pass.set_bind_group(0, &self.ubind, &[]);
 			// ARI-49b (BRIDGE-63): the Aridia ocean, opaque and Z-writing after the world and mobies, before the
 			// translucent passes; every patch strip as triangles (i, i+1, i+2), one draw.
 			if let (false, Some((_, bind))) = (warp || self.ocean_draws.is_empty() || dskip("ocean"), &self.ocean_tex) {
-				let mut verts = Vec::new();
-				let mut idx: Vec<u32> = Vec::new();
 				let ocean_light = self.ocean_fog.map_or([0.0; 4], |f| [f[0] as f32 / 255.0, f[1] as f32 / 255.0, f[2] as f32 / 255.0, 0.0]);
-				for s in self.ocean_draws.iter().filter(|s| s.pos.len() >= 3) {
-					let base = verts.len() as u32;
-					verts.extend((0..s.pos.len()).map(|j| Vertex { pos: s.pos[j], uv: s.uv[j], normal: [0.0; 3], colour: s.colour[j], light: ocean_light }));
-					idx.extend((0..s.pos.len() as u32 - 2).flat_map(|t| [base + t, base + t + 1, base + t + 2]));
-				}
-				if !idx.is_empty() {
-					let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean vertices", bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
-					let ib = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean indices", bytemuck::cast_slice(&idx), wgpu::BufferUsages::INDEX);
+				// [b107 E3] the mesh is kept while the strips and the light are the same bit for bit (water_memo.rs)
+				super::water_memo::level_ocean(&self.ocean_draws, ocean_light, |verts, idx| if !idx.is_empty() {
+					let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean vertices", 0), bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
+					let ib = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean indices", 0), bytemuck::cast_slice(&idx), wgpu::BufferUsages::INDEX);
 					// KER-30: every strip carries the ocean's FIX; below 0x80 the blended pair with constant FIX / 128.
 					let fix = self.ocean_draws[0].fix;
 					let blended = fix < 0x80;
@@ -35,9 +36,9 @@ impl Gpu {
 					pass.draw_indexed(0..idx.len() as u32, 0, 0..1);
 					// [PC] Kerwan's "ocean" is the chasm FOG sheet (`fog_sheet_ocean`), never water.
 					if water_on && !super::waterfx::fog_sheet_ocean(self.level) {
-						wrec.push(super::waterfx::WaterDraw::new(vb, ib, idx.len() as u32, verts.iter().map(|v| v.pos)).kind("level ocean").liquid(self.level));
+						wrec.push(super::water_memo::water_draw(("level ocean", 0), vb, ib, idx.len() as u32, verts).kind("level ocean").liquid(self.level));
 					}
-				}
+				});
 			}
 			// [PC] Water Enhanced: a liquid drawn as level terrain (`waterfx::terrain_liquid`: Orxon's sludge) goes to the water pass
 			// too: this frame's drawn terrain faces of its texture.
@@ -52,7 +53,8 @@ impl Gpu {
 			}
 			// Retail mode: the Rilgar, Umbris and Gaspar oceans, one draw per batch (own texture, FIX blend without Z when FIX < 0x80).
 			if !warp && !dskip("oceang") {
-				for b in self.ocean_ram.iter().filter(|b| !b.idx.is_empty() || !b.pidx.is_empty()) {
+				for (k, b) in self.ocean_ram.iter().enumerate().filter(|(_, b)| !b.idx.is_empty() || !b.pidx.is_empty()) {
+					let k = k as u32; // [b106 RVX3-F2] the kept-buffer site of this batch
 					let blended = b.fix < 0x80;
 					if blended {
 						let k = crate::prims::blend_constant(b.fix);
@@ -60,25 +62,25 @@ impl Gpu {
 					}
 					pass.set_bind_group(1, &b.bind, &[]);
 					if !b.idx.is_empty() {
-						let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean ram vertices", bytemuck::cast_slice(&b.verts), wgpu::BufferUsages::VERTEX);
-						let ib = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean ram indices", bytemuck::cast_slice(&b.idx), wgpu::BufferUsages::INDEX);
+						let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean ram vertices", k), bytemuck::cast_slice(&b.verts), wgpu::BufferUsages::VERTEX);
+						let ib = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean ram indices", k), bytemuck::cast_slice(&b.idx), wgpu::BufferUsages::INDEX);
 						pass.set_pipeline(&self.ocean_g_pipeline[blended as usize]);
 						pass.set_vertex_buffer(0, vb.slice(..));
 						pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
 						pass.draw_indexed(0..b.idx.len() as u32, 0, 0..1);
 						if water_on {
-							wrec.push(super::waterfx::WaterDraw::new(vb, ib, b.idx.len() as u32, b.verts.iter().map(|v| v.pos)).kind("RAM ocean").liquid(self.level));
+							wrec.push(super::water_memo::water_draw(("RAM ocean", k), vb, ib, b.idx.len() as u32, &b.verts).kind("RAM ocean").liquid(self.level));
 						}
 					}
 					if !b.pidx.is_empty() {
-						let pvb = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean ram patch vertices", bytemuck::cast_slice(&b.pverts), wgpu::BufferUsages::VERTEX);
-						let pib = crate::viewer::framebuf::upload(&self.device, &self.queue, "ocean ram patch indices", bytemuck::cast_slice(&b.pidx), wgpu::BufferUsages::INDEX);
+						let pvb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean ram patch vertices", k), bytemuck::cast_slice(&b.pverts), wgpu::BufferUsages::VERTEX);
+						let pib = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("ocean ram patch indices", k), bytemuck::cast_slice(&b.pidx), wgpu::BufferUsages::INDEX);
 						pass.set_pipeline(&self.ocean_g_pipeline[2 + blended as usize]);
 						pass.set_vertex_buffer(0, pvb.slice(..));
 						pass.set_index_buffer(pib.slice(..), wgpu::IndexFormat::Uint32);
 						pass.draw_indexed(0..b.pidx.len() as u32, 0, 0..1);
 						if water_on {
-							wrec.push(super::waterfx::WaterDraw::new(pvb, pib, b.pidx.len() as u32, b.pverts.iter().map(|v| v.pos)).kind("RAM ocean").liquid(self.level));
+							wrec.push(super::water_memo::water_draw(("RAM ocean patch", k), pvb, pib, b.pidx.len() as u32, &b.pverts).kind("RAM ocean").liquid(self.level));
 						}
 					}
 				}
@@ -130,7 +132,7 @@ impl Gpu {
 				}
 				if !verts.is_empty() {
 					let nq = verts.len() as u32 / 4; // [PC] lane rcpu: the shared quad index list (framebuf.rs)
-					let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "fx quad vertices", bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
+					let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("fx quad vertices", fogged as u32), bytemuck::cast_slice(&verts), wgpu::BufferUsages::VERTEX);
 					let ib = crate::viewer::framebuf::quad_indices(&self.device, &self.queue, "fx quad indices", nq);
 					pass.set_vertex_buffer(0, vb.slice(..));
 					pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -140,30 +142,37 @@ impl Gpu {
 						pass.draw_indexed(start..start + count, 0, 0..1);
 					}
 					// The fogged run is the water quads (Novalis class 751, Drek fleet water).
-					if fogged && water_on {
+					if fogged && water_on && (crate::looks::get().split_water_quads)(self.level) {
+						let pos: Vec<[f32; 3]> = verts.iter().map(|v| v.pos).collect();
+						for r in super::waterfx::height_runs(&pos) {
+							let mut d = super::waterfx::WaterDraw::new(vb.clone(), ib.clone(), (r.len() * 6) as u32, pos[r.start * 4..r.end * 4].iter().copied()).kind("fogged quads");
+							d.first = (r.start * 6) as u32;
+							wrec.push(d);
+						}
+					} else if fogged && water_on {
 						wrec.push(super::waterfx::WaterDraw::new(vb, ib, nq * 6, verts.iter().map(|v| v.pos)).kind("fogged quads"));
 					}
 				}
 				if !sea.is_empty() {
 					sea_shading_mesh(&mut sea, &sea_t, sea_tex[0], cam.pos);
 					let nq = sea.len() as u32 / 4;
-					let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "sea quad vertices", bytemuck::cast_slice(&sea), wgpu::BufferUsages::VERTEX);
+					let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("sea quad vertices", 0), bytemuck::cast_slice(&sea), wgpu::BufferUsages::VERTEX);
 					let ib = crate::viewer::framebuf::quad_indices(&self.device, &self.queue, "sea quad indices", nq);
 					wrec.push(super::waterfx::WaterDraw::new(vb, ib, nq * 6, sea.iter().map(|v| v.pos)).kind("sea fx quads"));
 				}
 				if !pond.is_empty() {
 					let nq = pond.len() as u32 / 4;
-					let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "pond quad vertices", bytemuck::cast_slice(&pond), wgpu::BufferUsages::VERTEX);
+					let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("pond quad vertices", 0), bytemuck::cast_slice(&pond), wgpu::BufferUsages::VERTEX);
 					let ib = crate::viewer::framebuf::quad_indices(&self.device, &self.queue, "pond quad indices", nq);
 					let d = super::waterfx::WaterDraw::new(vb, ib, nq * 6, pond.iter().map(|v| v.pos)).kind("pond fx quads");
 					wrec.push(d.opaque());
 				}
-				for (slot, group) in river_groups.iter().filter(|_| !fogged && !warp) {
+				for (gi, (slot, group)) in river_groups.iter().enumerate().filter(|_| !fogged && !warp) {
 					{
 						let q = |i: usize| &self.fx_quads[river[i]];
 						let v: Vec<Vertex> = group.iter().flat_map(|&i| (0..4).map(move |k| (i, k))).map(|(i, k)| Vertex { pos: q(i).pos[k], uv: q(i).uv[k], normal: [0.0; 3], colour: q(i).colour[k], light: [0.0; 4] }).collect();
 						let nq = v.len() as u32 / 4;
-						let vb = crate::viewer::framebuf::upload(&self.device, &self.queue, "river quad vertices", bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX);
+						let vb = crate::viewer::framebuf::kept_upload(&self.device, &self.queue, ("river quad vertices", gi as u32), bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX);
 						let ib = crate::viewer::framebuf::quad_indices(&self.device, &self.queue, "river quad indices", nq);
 						wrec.push(super::waterfx::WaterDraw::new(vb, ib, nq * 6, v.iter().map(|v| v.pos)).kind("river fx quads").flowing(*slot));
 					}

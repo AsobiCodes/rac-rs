@@ -44,7 +44,7 @@ fn entry(c: &Cpu, level_word: i32) -> Option<u32> {
 			return e;
 		}
 	}
-	let e = funcs::find_in(&funcs::code_words(c), funcs::CODE_LO, reloc());
+	let e = funcs::with_code_words(c, |w| funcs::find_in(w, funcs::CODE_LO, reloc()));
 	*g = Some((level_word, e));
 	e
 }
@@ -81,8 +81,34 @@ pub fn f3(ram: &[u8], a: usize) -> [f32; 3] {
 	[f(0), f(4), f(8)]
 }
 
+/// [b104 FO RV4b-B1] Longest segment a mod may test, in metres; a level is well under 1 km across.
+const MAX_SEGMENT: f32 = 1000.0;
+
+/// A segment the retail line test may get: every coordinate finite and at most `MAX_SEGMENT` long. Anything else (NaN, inf, 1e30 m from a
+/// mod) never reaches retail code, which only ever ran on in-level points (its cell walk has no budget on the game thread): "no hit".
+pub fn segment_ok(from: [f32; 3], to: [f32; 3]) -> bool {
+	if !from.iter().chain(&to).all(|v| v.is_finite()) {
+		return false;
+	}
+	let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+	let len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+	len2.is_finite() && len2 <= MAX_SEGMENT * MAX_SEGMENT
+}
+
 /// The line test on the machine: Some(None) no hit, Some(Some(six floats)) a hit, None cannot test.
 pub fn cast(c: &mut Cpu, usa: bool, from: [f32; 3], to: [f32; 3]) -> Option<Option<[f32; 6]>> {
+	if let Some(f) = super::game_ext::cast_fn() {
+		if !segment_ok(from, to) {
+			return Some(None);
+		}
+		return f(c, from, to); // [b59 O] the pack's own line test
+	}
+	if !super::game_ext::has_seg_collide(super::game::get()) {
+		return None; // [b56 Q5] no line test on this game: "cannot test"
+	}
+	if !segment_ok(from, to) {
+		return Some(None);
+	}
 	let level = events::live_level(c)?;
 	let entry = entry(c, native_host::level_word(c))?;
 	let g = super::game::get();
@@ -97,7 +123,8 @@ pub fn cast(c: &mut Cpu, usa: bool, from: [f32; 3], to: [f32; 3]) -> Option<Opti
 	c.mem.ram[end as usize..end as usize + 16].copy_from_slice(&vec_bytes(to));
 	// The hero moby (the hero cell's pointer): the moby the ray does not hit.
 	let cell = g.hero_cell as usize;
-	let hero = u32::from_le_bytes(c.mem.ram[cell..cell + 4].try_into().ok()?) as u64;
+	// [b58 O] (review O1) no hero cell = no hero to skip: 0, not RAM word 0.
+	let hero = if cell == 0 { 0 } else { u32::from_le_bytes(c.mem.ram[cell..cell + 4].try_into().ok()?) as u64 };
 	let hit = native_host::run_at(
 		c,
 		entry,
@@ -152,6 +179,25 @@ unsafe extern "C" fn raycast_cb(user: *mut c_void, from3: *const f32, to3: *cons
 
 /// Fills the `raycast` entry of the host.
 pub fn fill(h: &mut super::cabi::Host) {
-	h.raycast = Some(raycast_cb);
+	if super::game_ext::bound("raycast") {
+		h.raycast = Some(raycast_cb); // [b57 A] see game_ext::set_unbound
+	}
 }
 
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// [b104 FO RV4b-B1] In-level segments pass; NaN / inf points and segments over 1 km never reach the retail line test.
+	#[test]
+	fn only_finite_in_level_segments_reach_the_line_test() {
+		assert!(segment_ok([1.0, 2.0, 3.0], [101.0, -50.0, 3.0]));
+		assert!(segment_ok([0.0; 3], [1000.0, 0.0, 0.0]));
+		assert!(!segment_ok([0.0; 3], [1000.5, 0.0, 0.0]));
+		assert!(!segment_ok([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]));
+		assert!(!segment_ok([0.0; 3], [0.0, f32::INFINITY, 0.0]));
+		assert!(!segment_ok([-1e30, 0.0, 0.0], [1e30, 0.0, 0.0]));
+		assert!(!segment_ok([3e38, 0.0, 0.0], [-3e38, 0.0, 0.0]));
+	}
+}

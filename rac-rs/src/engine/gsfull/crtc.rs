@@ -140,26 +140,31 @@ pub fn present(g: &mut Gs, c: &Crtc) -> Picture {
 }
 
 /// R&C2's HUD overlay of an overlay field (overlay::raster): the HUD's buffer (`Gs::overlay_target`) as premultiplied rgb
-/// with alpha = 255 - the see-through byte the overlay keeps in each pixel's top byte, and per pixel the view depth (metres)
+/// with alpha = 255 - the see-through byte the overlay keeps per pixel (its own plane, `Gs::overlay_cover`), and per pixel the view depth (metres)
 /// of the nearest effect drawn there (0 = always in front; Gs::overlay_depth). Both circuits on (not seen in a level):
 /// fully see-through.
 pub fn present_overlay(g: &mut Gs, c: &Crtc) -> (Picture, Vec<f32>) {
-    let k = match (c.enabled(0), c.enabled(1)) {
-        (true, false) => 0,
-        (false, true) => 1,
-        _ => return (Picture { w: 512, h: 448, rgba: vec![0; 512 * 448 * 4] }, Vec::new()),
+    // [b46 U4c] R&C2's planet-to-planet flight runs with no single circuit on (`Crtc::shown` None in every flight field [C: bank 0013,
+    // RAC2_CRTCLOG printed no shown buffer; RAC2_HUDLOG: the overlay all see-through although RAC_GSPIX 276,20 shows the cosmos drawn
+    // into the plane]): the plane was thrown away here. The HUD buffer and its drawn area are the overlay's own (`overlay_target`,
+    // `overlay_clip`), so they are read whatever the circuits say; only without a drawn area does the old see-through answer stay.
+    let one = match (c.enabled(0), c.enabled(1)) {
+        (true, false) => Some(c.circuit(0)),
+        (false, true) => Some(c.circuit(1)),
+        _ => None,
     };
-    let ci = c.circuit(k);
-    let Some((fbp, fbw)) = g.overlay_target() else {
-        return (Picture { w: ci.w, h: ci.h, rgba: vec![0; (ci.w * ci.h * 4) as usize] }, Vec::new());
+    let (cw, ch) = g.overlay_clip();
+    let (sw, sh) = one.as_ref().map_or((cw, ch), |ci| (ci.w, ci.h));
+    let Some((fbp, fbw)) = g.overlay_target().filter(|_| sw > 0 && sh > 0) else {
+        let (w, h) = if sw > 0 && sh > 0 { (sw, sh) } else { (512, 448) };
+        return (Picture { w, h, rgba: vec![0; (w * h * 4) as usize] }, Vec::new());
     };
     // The HUD buffer is the game's drawing area (Gs::overlay_clip, its SCISSOR: 512 x 448), which the game copies stretched
     // to the 512-line shown buffer [C: Aranos, RAC2_OVLLOG]: read that area, not the shown size (64 rows of CLUTs and
     // other data below it, the HUD squashed by 448 / 512 and the cutscene bars too high).
-    let (cw, ch) = g.overlay_clip();
-    let (w, h) = if cw > 0 && ch > 0 { (cw.min(ci.w), ch.min(ci.h)) } else { (ci.w, ci.h) };
+    let (w, h) = if cw > 0 && ch > 0 { (cw.min(sw), ch.min(sh)) } else { (sw, sh) };
     let mut rgba = g.read_rect(fbp, fbw, 0, 0, 0, w, h);
-    rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255 - p[3]);
+    g.overlay_cover(&mut rgba, w);
     let depth = g.overlay_depth(w, h);
     (Picture { w, h, rgba }, depth)
 }

@@ -6,6 +6,10 @@ use super::page::*;
 use crate::ui::prim::{Align, FontRole, Prim, Rect, Rgba};
 use crate::ui::theme::*;
 
+/// The left scrim's strips: count and width in design units (960 units in all).
+pub const SCRIM_STRIPS: usize = 160;
+pub const SCRIM_STRIP_W: f32 = 6.0;
+
 /// The scrim alpha at design x: 0.88 at 0, 0.55 at 576, 0 at 960 (linear between).
 pub fn scrim_alpha(x: f32) -> f32 {
 	let [a0, a1, a2] = SCRIM_ALPHA;
@@ -96,14 +100,20 @@ fn dialog(out: &mut Vec<Prim>, s: &PageScreen, d: &DialogBox) {
 	}
 }
 
+/// The page's prims in the skin its layout was made in (`PageLayout::skin`, [b101 m2]: no second skin read).
 pub fn prims(s: &PageScreen, l: &PageLayout) -> Vec<Prim> {
+	if l.skin == crate::ui::skin::Skin::V2 {
+		return super::page2_draw::prims(s, l);
+	}
 	let mut out = Vec::new();
 	if let Some(sb) = &l.shell {
 		super::shell::draw(&mut out, s, l, sb);
 	} else {
 		if !s.menu.is_empty() {
-			for i in 0..32 {
-				let (x, w) = (i as f32 * 30.0, 30.0);
+			// 160 strips of 6 units (was 32 of 30: the steps showed as bands over a painting, rac-rs2#22); instances.rs snaps a full-height
+			// strip's edges to whole pixels, so they tile without seams.
+			for i in 0..SCRIM_STRIPS {
+				let (x, w) = (i as f32 * SCRIM_STRIP_W, SCRIM_STRIP_W);
 				let a = scrim_alpha(x + w * 0.5);
 				let (x, w) = if i == 0 { (-5000.0, w + 5000.0) } else { (x, w) };
 				out.push(Prim::RRect { rect: Rect::new(x, -5000.0, w, 10000.0), radius: 0.0, fill: SCRIM_COLOUR.tint(a), border: None });
@@ -129,9 +139,12 @@ pub fn prims(s: &PageScreen, l: &PageLayout) -> Vec<Prim> {
 	out
 }
 
-/// Layout and draw list of a page in one call.
+/// Layout and draw list of a page in one call. [b107 RVX3-F1] Memoized per thread for a measure with a `memo_key` (`page_memo.rs`):
+/// an unchanged page under the same skin and keycaps is not laid out again; the same output either way.
 pub fn frame(s: &PageScreen, m: &dyn super::TextMeasure) -> (PageLayout, Vec<Prim>) {
-	let l = layout(s, m);
-	let p = prims(s, &l);
-	(l, p)
+	super::page_memo::get_or_build(s, super::page_memo::Key::now(m.memo_key()), || {
+		let l = layout(s, m);
+		let p = prims(s, &l);
+		(l, p)
+	})
 }

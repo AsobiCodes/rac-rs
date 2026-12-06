@@ -141,6 +141,35 @@ pub struct Request {
 	pub lang: u32,
 	/// What ends it early (read from the game's words when it was requested).
 	pub skip: Skip,
+	/// The game's Sound Effects option word (0x15edf0, 0..=0x400) when the movie was requested: the movie's sound follows it.
+	pub sfx: u32,
+}
+
+/// The movie sound's gain for a Sound Effects option word: 0x400 (the bar full) = 1.0, so a movie at the full bar sounds as before.
+/// [I] retail drives the movie's sound through the sound driver's cid 9 (0xa6d8, the movie ADMA input volume); the port plays it on its
+/// own stream, so it takes the same option the game's effects take.
+pub fn movie_gain(sfx: u32) -> f32 {
+	sfx.min(0x400) as f32 / 0x400 as f32
+}
+
+impl Request {
+	pub fn gain(&self) -> f32 {
+		movie_gain(self.sfx)
+	}
+}
+
+/// Starts the window's player for a movie with its sound scaled by `gain` (the stream takes the mixer's master volume when it opens).
+pub fn start_player(iso: &str, m: &crate::scene::Movie, lang: u8, audio: Option<&mut crate::audio::Audio>, gain: f32) -> rac_engine::fmv::player::Player {
+	let mut audio = audio;
+	let keep = audio.as_ref().map(|a| a.master);
+	if let Some(a) = audio.as_deref_mut() {
+		a.master *= gain;
+	}
+	let p = rac_engine::fmv::player::Player::start(iso, m, lang, audio.as_deref_mut());
+	if let (Some(a), Some(k)) = (audio, keep) {
+		a.master = k;
+	}
+	p
 }
 
 #[derive(Default)]
@@ -282,7 +311,7 @@ fn wait_finish() {
 /// acceptance) the movie is skipped at once and no field is added, so recorded runs stay exact.
 pub fn movie_call(c: &mut Cpu) -> bool {
 	let skip = Skip::from_words(c.mem.rd32(0x15eed8) as i32, c.mem.rd32(0x15eea0), c.mem.rd32(0x15ee20), c.mem.rd32(0x15ed84) as i32);
-	let r = Request { lba: c.g(4) as u32, bytes: c.g(5) as u32, lang: c.g(8) as u32, skip };
+	let r = Request { lba: c.g(4) as u32, bytes: c.g(5) as u32, lang: c.g(8) as u32, skip, sfx: c.mem.rd32(0x15edf0) };
 	if queue(r) {
 		if let Some(mut f) = c.vblank_cb.take() {
 			f(c);
@@ -300,6 +329,15 @@ pub fn movie_call(c: &mut Cpu) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The movie sound follows the Sound Effects option: the full bar is the old level, the lowest bar is silent, never above 1.0.
+	#[test]
+	fn movie_sound_follows_the_sound_effects_option() {
+		assert_eq!(movie_gain(0x400), 1.0);
+		assert_eq!(movie_gain(0x200), 0.5);
+		assert_eq!(movie_gain(0), 0.0);
+		assert_eq!(movie_gain(0x9999), 1.0, "a garbage word never boosts");
+	}
 
 	/// The movie skip rule of retail's player: the attract movie takes any new press, the New Game intro movies only a new
 	/// Start press (Cross / Space does nothing), a story movie past Veldin the L1 + L2 + R1 + R2 + Start combo, the boot

@@ -7,7 +7,8 @@
 //! (f32, transformed by the matrix at VU 932..935 (L_0080) or 937..940 (L_0498, clipped) and overwritten in place with the
 //! screen XYZF). [I] world space: the matrix is the camera's (checked with RAC2_WATERLOG).
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 /// One vertex: ST (s, t, q), RGBA bytes, position.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,8 +30,31 @@ pub struct WaterBatch {
     pub verts: Vec<WVert>,
 }
 
-/// The batches of the last field the pipe processed (replaced every field, so water the game stops sending goes away).
-pub static WATER: Mutex<Vec<WaterBatch>> = Mutex::new(Vec::new());
+/// The batches of the last overlay fields the pipe processed, oldest first, by EE field number (`publish`; the newest replaces
+/// the water drawn, so water the game stops sending goes away). Kept: `KEPT` fields, for the pack's frame smoothing (the swamp
+/// water's grid and its camera-fixed layer follow the camera of their own field: rac2/water.rs blends two fields).
+pub static WATER: Mutex<VecDeque<(u64, Arc<Vec<WaterBatch>>)>> = Mutex::new(VecDeque::new());
+
+/// Fields of water batches kept.
+pub const KEPT: usize = 4;
+
+/// The overlay field `field` sent these batches (an older or equal field number starts the history again: a savestate load).
+pub fn publish(field: u64, batches: Vec<WaterBatch>) {
+    if let Ok(mut w) = WATER.lock() {
+        if w.back().is_some_and(|b| b.0 >= field) {
+            w.clear();
+        }
+        w.push_back((field, Arc::new(batches)));
+        while w.len() > KEPT {
+            w.pop_front();
+        }
+    }
+}
+
+/// The kept fields' batches, oldest first.
+pub fn fields() -> Vec<(u64, Arc<Vec<WaterBatch>>)> {
+    WATER.lock().map(|w| w.iter().cloned().collect()).unwrap_or_default()
+}
 
 /// The VU1 program id of the water surface.
 pub const WATER_PROG: u8 = 10;
@@ -45,22 +69,31 @@ pub struct GifRegs {
     k: u32,
     flg: u32,
     pub r: [u64; 0x64],
+    /// Index of the next qword fed (the caller sets it to the field's qword count at each job start: overlay.rs `process_rc2`) and
+    /// (BITBLTBUF DBP, PSM, index of its GIF tag) of every IMAGE packet fed this field (grab.rs `hud_from`).
+    pub n: u32,
+    pub img: Vec<(u32, u32, u32)>,
 }
 
 impl Default for GifRegs {
     fn default() -> Self {
-        GifRegs { left: 0, nregs: 0, regs: 0, k: 0, flg: 0, r: [0; 0x64] }
+        GifRegs { left: 0, nregs: 0, regs: 0, k: 0, flg: 0, r: [0; 0x64], n: 0, img: Vec::new() }
     }
 }
 
 impl GifRegs {
     pub fn feed(&mut self, q: u128) {
+        let at = self.n;
+        self.n = at.wrapping_add(1);
         if self.left == 0 {
             let nloop = (q & 0x7fff) as u32;
             if (q >> 46) & 1 != 0 {
                 self.r[0] = ((q >> 47) & 0x7ff) as u64;
             }
             self.flg = ((q >> 58) & 3) as u32;
+            if self.flg == 2 && nloop > 0 {
+                self.img.push((((self.r[0x50] >> 32) & 0x3fff) as u32, ((self.r[0x50] >> 56) & 0x3f) as u32, at));
+            }
             self.nregs = match ((q >> 60) & 0xf) as u32 {
                 0 => 16,
                 n => n,

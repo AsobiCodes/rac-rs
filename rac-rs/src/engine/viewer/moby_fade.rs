@@ -83,10 +83,10 @@ pub(crate) fn metal_byte(class_id: u32) -> u8 {
 pub(crate) const METAL_LIGHT: f32 = -4.0;
 
 /// Column-major placement of a moby instance: rotation Z * Y * X (radians), then translation.
-/// A tinted prop's vertex `j` from the tint's first vertex on: constant unlit colour (baked code, draw alpha below -2.0), else unchanged.
+/// A tinted prop's vertex `j` from the tint's first vertex up to `end` (exclusive; `usize::MAX` = the mesh end): constant unlit colour (baked code, draw alpha below -2.0), else unchanged.
 #[cfg(any(test, feature = "test-api"))]
-pub(crate) fn tint_override(colour: [f32; 4], j: usize, tint: Option<([f32; 3], usize)>, alpha: u8) -> [f32; 4] {
-	match tint.filter(|&(_, s)| j >= s) {
+pub(crate) fn tint_override(colour: [f32; 4], j: usize, tint: Option<([f32; 3], usize)>, end: usize, alpha: u8) -> [f32; 4] {
+	match tint.filter(|&(_, s)| j >= s && j < end) {
 		Some((c, _)) => [c[0], c[1], c[2], moby_baked_encoding(alpha)],
 		None => colour,
 	}
@@ -99,11 +99,14 @@ mod tint_tests {
 	#[test]
 	fn tint_override_starts_at_colour_start() {
 		let t = Some(([0.5, 0.5, 0.5], 23));
-		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 22, t, 0x80), [1.0, 1.0, 1.0, 0.25]);
-		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 23, t, 0x80), [0.5, 0.5, 0.5, -2.0]);
-		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 99, None, 0x80), [1.0, 1.0, 1.0, 0.25]);
+		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 22, t, usize::MAX, 0x80), [1.0, 1.0, 1.0, 0.25]);
+		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 23, t, usize::MAX, 0x80), [0.5, 0.5, 0.5, -2.0]);
+		assert_eq!(tint_override([1.0, 1.0, 1.0, 0.25], 99, None, usize::MAX, 0x80), [1.0, 1.0, 1.0, 0.25]);
 		// CLASS-tint-alpha test 3: a faded prop (alpha 64) carries its alpha in the tail code.
-		assert_eq!(tint_override([1.0; 4], 23, t, 64)[3], -2.125);
+		assert_eq!(tint_override([1.0; 4], 23, t, usize::MAX, 64)[3], -2.125);
+		// R&C2: a tint with an end leaves the vertices from the end on alone.
+		assert_eq!(tint_override([1.0; 4], 25, t, 26, 0x80)[3], -2.0);
+		assert_eq!(tint_override([1.0; 4], 26, t, 26, 0x80), [1.0; 4]);
 	}
 
 	// MOBY-FADE tests 1-6.

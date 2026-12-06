@@ -1122,3 +1122,52 @@ fn the_longer_text_list_changes_no_classic_answer() {
 	assert_eq!(crate::retail::mouse_answers::zones(&long), crate::retail::mouse_answers::zones(&old));
 	assert!(crate::retail::mouse_answers::zones(&long).is_empty());
 }
+
+/// GitHub #103: the PAL title's Video page item (id 0x31, toggle row table with `FRONT_VIDEO_ROW`) is one Value row with its own cursor,
+/// so Enter / the mouse have a target; another id or another first text stays out of this case.
+#[test]
+fn the_title_video_toggle_is_one_value_row() {
+	let (it, tab) = (0x40_0000u32, 0x50_0000u32);
+	let mut m = std::collections::HashMap::new();
+	m.insert(it + 0x34, tab);
+	m.insert(tab, super::super::pcext::FRONT_VIDEO_ROW);
+	let rd = |a: u32| m.get(&(a & !3)).copied().unwrap_or(0);
+	let rd16 = |a: u32| (rd(a & !3) >> (8 * (a & 2))) & 0xffff;
+	assert!(matches!(classify(&rd, &rd16, 0x31, 3, it, 62), Kind::Value { n: 1, cursor: 0 }));
+	assert!(!matches!(classify(&rd, &rd16, 0x2f, 3, it, 62), Kind::Value { .. }));
+}
+
+/// GitHub #107 (not reproduced): the highlight follows a slow pointer the same way up and down. The pointer crawls half a pixel a
+/// field across the gap between two buttons; the selection changes within a few pixels of the button's own edge in both directions
+/// (no half-button lag in one of them), and not in the gap.
+#[test]
+fn a_slow_pointer_changes_the_selection_at_the_edge_in_both_directions() {
+	// Items 0x10 (y 44..79) and 0x20 (y 93..128) of `root()`; the selection starts on the lower one.
+	let sweep = |from: f32, to: f32, first: u32, start_cur: u32| -> Option<f32> {
+		let (mut m, mut st, mut crossed, mut prev) = (root(), State::default(), 0u32, 0u16);
+		m.cur = start_cur;
+		let dir = if to > from { 0.5 } else { -0.5 };
+		let mut y = from;
+		for _ in 0..400 {
+			st.cursor(250.0, y);
+			let b = st.step(Some(&m), 0);
+			if b & !prev != 0 {
+				play(&mut m, b & !prev, &mut crossed);
+			}
+			prev = b;
+			if m.cur == first {
+				return Some(y);
+			}
+			y += dir;
+			if (dir > 0.0 && y > to) || (dir < 0.0 && y < to) {
+				break;
+			}
+		}
+		None
+	};
+	let up = sweep(110.0, 50.0, 0x10, 0x20).expect("moving up reaches the upper button");
+	let down = sweep(60.0, 120.0, 0x20, 0x10).expect("moving down reaches the lower button");
+	let (up_in, down_in) = (79.0 - up, down - 93.0);
+	assert!((0.0..=8.0).contains(&up_in) && (0.0..=8.0).contains(&down_in), "depth into the button: up {up_in}, down {down_in}");
+	assert!((up_in - down_in).abs() <= 3.0, "up {up_in} px, down {down_in} px");
+}

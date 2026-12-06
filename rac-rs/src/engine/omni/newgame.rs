@@ -39,6 +39,9 @@ pub fn ng_plus_reloc() -> &'static Reloc {
 
 /// Registers the hand (before the recompiled table is built, i.e. from `omni::init`) when events can reach a loaded mod.
 pub fn install(o: &Omni) {
+	if !super::game_ext::has_ng_plus(super::game::get()) {
+		return; // [b56 Q5] no New Game+ spec on this game
+	}
 	if !super::events::should_send(o.mods, o.loader.has_events()) {
 		return;
 	}

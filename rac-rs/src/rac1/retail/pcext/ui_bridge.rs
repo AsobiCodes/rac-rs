@@ -214,8 +214,9 @@ fn other(mem: &mut Mem, s: &mut St, id: &str, v: i32) {
 		"fps" => d::set_from_ui(1, v),
 		"rscale" => d::set_from_ui(2, v),
 		"menustyle" => {
-			crate::modern_menu::style::set_from_ui(&mut s.opts, v != 0);
-			super::super::pcctl::set_ui_byte(mem, super::super::pcctl::UiByte::MenuStyle, v != 0);
+			// [b87 N] 0 Modern, 1 Original, 2 Classic; the classic row's byte knows Modern / Classic only (Original = 0).
+			crate::modern_menu::style::set_from_ui(&mut s.opts, v.clamp(0, 2) as u8);
+			super::super::pcctl::set_ui_byte(mem, super::super::pcctl::UiByte::MenuStyle, v == 2);
 			s.save();
 		}
 		_ => match more::set(mem, s, id, v) {
@@ -264,7 +265,7 @@ pub(super) fn publish(mem: &mut Mem) {
 		("fps", pos(&d::FPS_LIST, d::fps_setting())),
 		("rscale", pos(&d::RS_LIST.map(|r| r as u32), d::render_scale_pct())),
 		("lang", texts::lang_of(mem) as i32),
-		("menustyle", crate::modern_menu::style::file_classic() as i32),
+		("menustyle", crate::modern_menu::style::file_value() as i32),
 	]);
 	more::publish(mem, &mut v);
 	if let Ok(mut out) = VALUES.lock() {

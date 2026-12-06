@@ -4,10 +4,10 @@
 use super::active::*;
 use super::mods::parse_active;
 
-/// a, b = texture packs; s = a script mod; ghost is not installed.
+/// a, b, SPACED = texture packs; s = a script mod; ghost is not installed.
 fn kinds(id: &str) -> Option<Master> {
 	match id {
-		"a" | "b" => Some(Master::Textures),
+		"a" | "b" | SPACED => Some(Master::Textures),
 		"s" => Some(Master::Mods),
 		_ => None,
 	}
@@ -15,6 +15,43 @@ fn kinds(id: &str) -> Option<Master> {
 
 fn ids(v: &[&str]) -> Vec<String> {
 	v.iter().map(|s| s.to_string()).collect()
+}
+
+/// A pack folder named by hand with inner spaces (the user's PCSX2 pack, build 65 launcher review Lm-D).
+const SPACED: &str = "SCUS-97268 RC2 v.8";
+
+#[test]
+fn a_spaced_pack_id_keeps_its_switch_through_a_tick_round_trip() {
+	let on = format!("{HEADER}\n{SPACED}\na\n");
+	let mut p = parse(&on, &kinds);
+	p.masters.set(Master::Textures, false);
+	let off = render(&p.ids, p.masters, &p.kept, &kinds);
+	assert_eq!(off, format!("{HEADER}\n# Load texture packs: off\n# {SPACED}\n# a\n"));
+	let mut q = parse(&off, &kinds);
+	assert_eq!((q.ids.clone(), q.kept.len()), (ids(&[SPACED, "a"]), 0), "held, not a comment");
+	q.masters.set(Master::Textures, true);
+	assert_eq!(render(&q.ids, q.masters, &q.kept, &kinds), on, "ON restores the file exactly");
+}
+
+#[test]
+fn a_hand_commented_spaced_pack_stays_off_through_a_tick_round_trip() {
+	// tick on, the player comments the spaced pack out by hand: a comment, and the tick off escapes it as `##`
+	let p = parse(&format!("{HEADER}\nb\n# {SPACED}\n"), &kinds);
+	assert_eq!(p.ids, ids(&["b"]));
+	let mut m = p.masters;
+	m.set(Master::Textures, false);
+	let off = render(&p.ids, m, &p.kept, &kinds);
+	assert!(off.contains(&format!("\n## {SPACED}\n")), "{off}");
+	let mut q = parse(&off, &kinds);
+	assert_eq!(q.ids, ids(&["b"]), "still off: {off}");
+	q.masters.set(Master::Textures, true);
+	let back = render(&q.ids, q.masters, &q.kept, &kinds);
+	assert!(!back.lines().any(|l| l == SPACED), "{back}");
+	// a spaced comment that names no installed mod is an ordinary note, never escaped
+	let n = parse(&format!("{HEADER}\n# my favourite pack\na\n"), &kinds);
+	let mut m = n.masters;
+	m.set(Master::Textures, false);
+	assert!(render(&n.ids, m, &n.kept, &kinds).contains("\n# my favourite pack\n# a\n"));
 }
 
 #[test]

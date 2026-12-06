@@ -50,7 +50,9 @@ pub fn hit(l: &Layout, peek: bool, x: f32, y: f32) -> Hit {
 	if let Some(i) = l.head.tabs.iter().position(|t| t.rect.contains(x, y)) {
 		return Hit::Tab(i);
 	}
-	if let Some(h) = l.hints.iter().find(|h| h.kind.is_button() && h.rect.contains(x, y)) {
+	// [PC] fx1 (R&C2 build 44): the Back hint is clickable too (goes back like Esc / the right button, as the modern pause pages'
+	// Back hint), drawn as a plain hint as before.
+	if let Some(h) = l.hints.iter().find(|h| (h.kind.is_button() || h.kind == HintKind::Back) && h.rect.contains(x, y)) {
 		return Hit::Hint(h.kind);
 	}
 	if let Some(d) = &l.detail {

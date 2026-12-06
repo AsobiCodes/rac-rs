@@ -139,6 +139,11 @@ impl RamOcean {
 
 pub use crate::prims::RamPatch;
 
+/// The MIPS `jal target` instruction word (26-bit word index of the target inside its 256 MB region).
+fn jal_word(target: u32) -> u32 {
+	0x0c00_0000 | (target >> 2 & 0x03ff_ffff)
+}
+
 /// `lui` at `hi`, `addiu` at `lo` -> the 32-bit constant.
 fn lui_addiu(m: &Machine, hi: u32, lo: u32) -> u32 {
 	((m.rd32(hi) & 0xffff) << 16).wrapping_add(sext(m.rd32(lo)))
@@ -228,8 +233,12 @@ fn sphere_vis(m: &Machine, a: u32, far: f32) -> i32 {
 /// Empty on other levels or when the code is not the expected copy.
 fn lava_patches(m: &Machine, level: u32, desc: u32) -> (Vec<RamPatch>, [f32; 4]) {
 	let none = (Vec::new(), [0.0; 4]);
-	let gate = [(crate::retail::disc::va(0x2ef108), 0x0c0b_04a8), (crate::retail::disc::va(0x2ef0fc), 0x3c05_001f), (crate::retail::disc::va(0x2c12a0), 0x27bd_ff40), (crate::retail::disc::va(0x2c1630), 0x3c03_0075), (crate::retail::disc::va(0x2c16d4), 0x3c01_3f00), (crate::retail::disc::va(0x2c16a0), 0x3c01_4380)];
-	if level != 9 || desc != crate::retail::disc::va(0x1fc640) || gate.iter().any(|&(a, w)| m.rd32(a) != w) {
+	use crate::retail::disc;
+	// #81 #97 #105: the call and the elements' `lui` carry addresses, which move on the USA disc (jal 0x2c12a0 is jal 0x2c1978 there):
+	// the call is compared with a jal to the mapped callee, the `lui a1` by opcode and register only. A raw PAL word failed every
+	// USA field, so the second pass was never drawn there (large lava areas showed the clear colour).
+	let gate = [(disc::va(0x2ef108), jal_word(disc::va(0x2c12a0)), !0), (disc::va(0x2ef0fc), 0x3c05_0000, 0xffff_0000), (disc::va(0x2c12a0), 0x27bd_ff40, !0), (disc::va(0x2c1630), 0x3c03_0075, !0), (disc::va(0x2c16d4), 0x3c01_3f00, !0), (disc::va(0x2c16a0), 0x3c01_4380, !0)];
+	if level != 9 || desc != disc::va(0x1fc640) || gate.iter().any(|&(a, w, mask)| m.rd32(a) & mask != w) {
 		return none;
 	}
 	let elems = lui_addiu(m, crate::retail::disc::va(0x2ef0fc), crate::retail::disc::va(0x2ef104));
@@ -293,5 +302,15 @@ mod tests {
 			assert!(!super::super::queue_q1::OCEAN_FN.iter().any(|q| q.0 == o.0), "level {} has two RAM ocean sources", o.0);
 			assert!(o.0 != 2 && o.0 != 3, "level {} keeps its ocean.rs def", o.0);
 		}
+	}
+
+	/// #97 / #105: the lava gate's call word follows the callee: PAL `jal 0x2c12a0` is the word the PAL overlay holds (0x0c0b04a8), and
+	/// the USA callee 0x2c1978 (the Gaspar ocean code moved by 0x6d8, as `OCEANS_USA`) gives a different word, so a raw PAL word
+	/// can never match there.
+	#[test]
+	fn lava_gate_call_word_follows_the_callee() {
+		assert_eq!(super::jal_word(0x2c12a0), 0x0c0b_04a8);
+		assert_eq!(super::jal_word(0x2c1978), 0x0c0b_065e);
+		assert_eq!(super::OCEANS_USA[2].1 - super::OCEANS[2].1, 0x2c1978 - 0x2c12a0, "the USA lava callee moves with the ocean wrapper");
 	}
 }

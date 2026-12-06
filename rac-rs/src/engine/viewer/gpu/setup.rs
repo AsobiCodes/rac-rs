@@ -8,18 +8,18 @@ impl Gpu {
 		let (instance, surface, adapter) = super::renderer::open(&window);
 		super::tiegpu::note_adapter(&adapter);
 		// [PC] perf round 3 (bindless.rs): texture binding arrays for the tie / shrub draws when the adapter has them.
-		let bindless = super::bindless::wanted(&adapter);
-		let multi = bindless && super::bindless::multi_wanted(&adapter);
+		// (the device ladder below decides `bindless` / `multi`: device_plan.rs)
 		// BRIDGE-64a: the shadow volumes count in a stencil aspect of the main depth target (Depth32FloatStencil8 where the
 		// adapter has it, else the core Depth24PlusStencil8).
 		let stencil32 = adapter.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
-		let depth_format = if stencil32 { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
 		let stencil_feature = if stencil32 { wgpu::Features::DEPTH32FLOAT_STENCIL8 } else { wgpu::Features::empty() } | crate::texpack::gpu_features(&adapter) | (crate::pack::get().capture_features)(&adapter) | crate::viewer::volfog::gpu_features(&adapter) | super::passtime::features(&adapter) | super::flitquad::features(&adapter); // [PC] texture packs: BC formats when the adapter has them; GS capture (shares this device on Vulkan): pipeline cache
 		// [PC] perf (lane D5b, tiegpu.rs): the tie vertex buffer (64 B x ~3M vertices) is bound as one storage buffer, which needs more than
 		// the 128 MiB default binding size where the adapter offers it (else the path stays off).
-		let storage_bind = adapter.limits().max_storage_buffer_binding_size.min(512 << 20).max(wgpu::Limits::default().max_storage_buffer_binding_size);
-		let desc = device_desc(bindless, multi, stencil_feature, storage_bind);
-		let (device, queue) = super::dlss_vk::request_device(&adapter, &desc).expect("device"); // [PC] DLSS: NGX's Vulkan extensions where it runs (dlss_vk.rs)
+		// [PC] v0.5.2 (#98): the device ladder (device_plan.rs): bindless / the optional features / the storage binding degrade instead of ending the game.
+		let (device, queue, dplan) = super::device_plan::open(&adapter, stencil_feature);
+		let (bindless, multi) = (dplan.bindless, dplan.multi);
+		crate::texpack::repl::set_bc_native(device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)); // [PC] v0.5.2 review: a lower ladder rung has no BC, so the pack loaders must decode (texpack `gpu_features` only knew the adapter)
+		let depth_format = if device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
 		crate::viewer::scene_msaa::device_made(surface.get_capabilities(&adapter).usages, adapter.get_info().backend); // [PC] lane noaa: before the first target / pipeline (the scene sample count's latch)
 		crate::viewer::gpu_errors::install(&device); super::flitquad::device_created(&device); crate::viewer::pipewarm::init(&device, &adapter.get_info()); // [PC] flitquad first: its probe decides the fire modules, part of pipewarm's key // [PC] level pipelines disk cache, after the uncaptured wgpu errors handler (its pool may build at once). The handler: a log line for players (no crash), the panic in test runs; lost device
 		super::gpuhero::device_created(&adapter, &device);  super::passtime::init(&device, &queue); // [PC] RAC_GPU_PASSES (passtime.rs)
@@ -125,12 +125,7 @@ impl Gpu {
 			// Retail screen filter (`RETAIL_FILTER_TEX`): GS ALPHA 0x42 Cd - Cs*As (unorm target: clamped at 0).
 			make("vs_hud", "fs_hud_flat", Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::ReverseSubtract }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } }), false, wgpu::CompareFunction::Always),
 		];
-		let part_pipelines = [
-			make("vs", "fs_part", Some(wgpu::BlendState::ALPHA_BLENDING), false, crate::gs_state::ztest()),
-			make("vs", "fs_part", Some(additive), false, crate::gs_state::ztest()),
-			// Water (prog10 fogs per vertex like tfrag, lighting_fog.md): alpha blend with the scene fog.
-			make("vs", "fs_part_fog", Some(wgpu::BlendState::ALPHA_BLENDING), false, crate::gs_state::ztest()),
-		];
+		let part_pipelines = super::part_pipes::part_pipelines(&make, additive);
 		// BRIDGE-23: GS ALPHA A=Cs B=Cd C=FIX D=Cd, out = Cs * k + Cd * (1 - k) with k = the blend constant (FIX / 128).
 		let fix_blend = wgpu::BlendState {
 			color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add },
@@ -271,7 +266,7 @@ impl Gpu {
 		let veg = super::pipe_guard::build(&device, super::pipe_guard::Effect::Veg, || super::vegfx::VegFx::new(&device, &ulayout, &tex_layout, config.format, depth_format));
 		let presenter = super::presenter::Presenter::new(queue.clone(), ai.vendor);
 		let queue = presenter.gated();
-		let screen = crate::viewer::fgen::present::Screen::open(instance, window.clone(), surface, &adapter, &device, &queue.raw(), &super::rscale::window_config(&config, (win.0, win.1))); /* [PC] fgen/present.rs: wgpu's surface, or our own swapchain (RAC_FG=null, FSR frame generation) */ let mut gpu = Gpu { window, screen, device, queue, presenter, config, pipeline, pipeline_cull, moby_pipelines, moby_cull, shrub_pipelines, clamp_sampler, wrap_samplers, tfrag_pipeline, tfrag_pipeline_lt, tie_pipelines, sky_pipeline, sky_add_pipeline, hud_pipeline, clear_pipeline, pbuf, pbind, preview: None, preview_gold: false, preview_pair: None, preview_worn: None, preview2: None, shop_models: Vec::new(), shop_panel_models: Vec::new(), item_panel, popup_panel, portrait_panel, portrait_shown: false, popup_bolt: None, icon_bolt: None, icon_bolt_sphere: None, popup_bolt_sphere: None, panel_posed: None, metal: MetalDraw::default(), metalenv, props_gpu, bindless, hud_split: None, mods_hidden: false, hud_textures: Vec::new(), nearest, hud: Vec::new(), retail_ov: None, retail_hd: None, menu_art: None, menu_art_anim: Default::default(), ov_depth: None, ubuf, ubind, tex_layout, sampler, depth, msaa, scene: None, lighting: None, reserved_lights: None, fog_live: None, shrub_cap: shrubs::SHRUB_CAP, part_far: crate::prims::PART_FAR, under_flag: false, under_surf: None, under, points: [[0.0; 4]; 16], table: [None; 8], moby_dyn: Vec::new(), hero_placed: (gameplay::SPAWN_AMBIENT, 0), hero_env: gameplay::placed_env(gameplay::SPAWN_AMBIENT, 0), scene_actor_light: None, marker_v: None, prop_v: None, class_uv: HashMap::new(), marker_ghosts: [None; 5], marker_loose: [None; 3], hero_gens: (0, 0), marker_bomb: None, marker_light: None, part_pipelines, strip_pipeline, pool_pipeline, pool_add_pipeline, part_tex: None, part_verts: BTreeMap::new(), line_pipeline, line_verts: Vec::new(), part_defs: Vec::new(), fx_meshes: HashMap::new(), fx_tex: HashMap::new(), orig_gpu: Default::default(), fx_quads: Vec::new(), water_quads: Vec::new(), strip_draws: Vec::new(), pool_draws: Vec::new(), ocean_pipeline, ocean_tex: None, ocean_draws: Vec::new(), ocean_rgba: Vec::new(), ocean_frame: None, ocean_level_fog: false, ocean_fog: None, ocean_g_pipeline, ocean_ram: Vec::new(), warp_fx: None, movie, hero_tint_out: None, depth_format, shadow, volume_buf: None, volume_counts: (0, 0), marker_tilt: [0.0; 2], marker_fur_off: false, post, volfog, volsmoke, volclouds, waterfx, fur: Default::default(), ach_icons: Default::default(), mirror, bed, partfx, firefx: Default::default(), veg, level: usize::MAX, modern_ok: false, sun, ship_fight: false, hud_place: None, retail_ov_guard: Default::default(), reshade: Default::default(), rscale: Default::default(), upscale: Default::default(), ui_gpu: Default::default() }; gpu.upscale_probe(); /* [PC] upscale.rs: which upscalers run here, before any menu opens */ gpu.rscale_plan(win); gpu.ui_gpu.warm(&gpu.device, gpu.config.format); gpu.warm_menu_art_anim(); /* [PC] menu_art_anim.rs: the animated painting's pipeline, guarded; refused = plain painting */ /* [PC] modern menu pipelines (ui/gpu.rs): built and validated now, so a driver refusal is known before any menu opens */
+		let screen = crate::viewer::fgen::present::Screen::open(instance, window.clone(), surface, &adapter, &device, &queue.raw(), &super::rscale::window_config(&config, (win.0, win.1))); /* [PC] fgen/present.rs: wgpu's surface, or our own swapchain (RAC_FG=null, FSR frame generation) */ let mut gpu = Gpu { window, screen, device, queue, presenter, config, pipeline, pipeline_cull, moby_pipelines, moby_cull, shrub_pipelines, clamp_sampler, wrap_samplers, tfrag_pipeline, tfrag_pipeline_lt, tie_pipelines, sky_pipeline, sky_add_pipeline, hud_pipeline, clear_pipeline, pbuf, pbind, preview: None, preview_gold: false, preview_pair: None, preview_worn: None, preview2: None, shop_models: Vec::new(), shop_panel_models: Vec::new(), item_panel, popup_panel, portrait_panel, portrait_shown: false, popup_bolt: None, icon_bolt: None, icon_bolt_sphere: None, popup_bolt_sphere: None, panel_posed: None, metal: MetalDraw::default(), metalenv, props_gpu, bindless, hud_split: None, mods_hidden: false, hud_textures: Vec::new(), nearest, hud: Vec::new(), retail_ov: None, retail_hd: None, menu_art: None, menu_art_anim: Default::default(), ov_depth: None, ubuf, ubind, tex_layout, sampler, depth, msaa, scene: None, lighting: None, reserved_lights: None, fog_live: None, shrub_cap: shrubs::SHRUB_CAP, part_far: crate::prims::PART_FAR, under_flag: false, under_surf: None, under, points: [[0.0; 4]; 16], table: [None; 8], moby_dyn: Vec::new(), hero_placed: (gameplay::SPAWN_AMBIENT, 0), hero_env: gameplay::placed_env(gameplay::SPAWN_AMBIENT, 0), scene_actor_light: None, marker_v: None, prop_v: None, class_uv: HashMap::new(), marker_ghosts: [None; 5], marker_loose: [None; 3], hero_gens: (0, 0), marker_bomb: None, marker_light: None, part_pipelines, strip_pipeline, pool_pipeline, pool_add_pipeline, part_tex: None, part_verts: BTreeMap::new(), layer_fx: Default::default(), line_pipeline, line_verts: Vec::new(), part_defs: Vec::new(), fx_meshes: HashMap::new(), fx_tex: HashMap::new(), orig_gpu: Default::default(), fx_quads: Vec::new(), water_quads: Vec::new(), strip_draws: Vec::new(), pool_draws: Vec::new(), ocean_pipeline, ocean_tex: None, ocean_draws: Vec::new(), ocean_rgba: Vec::new(), ocean_frame: None, ocean_level_fog: false, ocean_fog: None, ocean_g_pipeline, ocean_ram: Vec::new(), warp_fx: None, movie, hero_tint_out: None, depth_format, shadow, volume_buf: None, volume_counts: (0, 0), marker_tilt: [0.0; 2], marker_fur_off: false, post, volfog, volsmoke, volclouds, waterfx, fur: Default::default(), ach_icons: Default::default(), mirror, bed, partfx, firefx: Default::default(), groundfx: Default::default(), veg, level: usize::MAX, modern_ok: false, sun, ship_fight: false, hud_place: None, retail_ov_guard: Default::default(), reshade: Default::default(), rscale: Default::default(), upscale: Default::default(), ui_gpu: Default::default() }; gpu.upscale_probe(); /* [PC] upscale.rs: which upscalers run here, before any menu opens */ gpu.rscale_plan(win); gpu.ui_gpu.warm(&gpu.device, gpu.config.format); gpu.warm_menu_art_anim(); /* [PC] menu_art_anim.rs: the animated painting's pipeline, guarded; refused = plain painting */ /* [PC] modern menu pipelines (ui/gpu.rs): built and validated now, so a driver refusal is known before any menu opens */
 		let font = gpu.upload(Some(&overlay::font_texture()), &gpu.nearest);
 		gpu.hud_textures.push(font);
 		// prog2 maps each sprite's full texture (decomp/notes/particles.md "Draw size"); this soft disc is only
@@ -319,19 +314,6 @@ pub(crate) fn configure_surface(surface: &wgpu::Surface, device: &wgpu::Device, 
 		surface.configure(device, &wgpu::SurfaceConfiguration { present_mode: wgpu::PresentMode::Fifo, ..config.clone() });
 	}
 	surface.configure(device, config);
-}
-
-/// The window device's descriptor: bindless texture arrays (+ indirect first instance for `multi`) when wanted, the stencil
-/// and capture features, the storage binding size.
-fn device_desc(bindless: bool, multi: bool, features: wgpu::Features, storage_bind: u64) -> wgpu::DeviceDescriptor<'static> {
-	match bindless {
-		true => wgpu::DeviceDescriptor {
-			required_features: super::bindless::features() | features | if multi { wgpu::Features::INDIRECT_FIRST_INSTANCE } else { wgpu::Features::empty() },
-			required_limits: wgpu::Limits { max_binding_array_elements_per_shader_stage: super::bindless::TEX_CAP, max_storage_buffer_binding_size: storage_bind, ..Default::default() },
-			..Default::default()
-		},
-		false => wgpu::DeviceDescriptor { required_features: features, required_limits: wgpu::Limits { max_storage_buffer_binding_size: storage_bind, ..Default::default() }, ..Default::default() },
-	}
 }
 
 pub(super) fn present_mode(supported: &[wgpu::PresentMode], vsync: bool, named: Option<&str>) -> wgpu::PresentMode {

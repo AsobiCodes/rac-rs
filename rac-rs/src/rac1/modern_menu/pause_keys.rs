@@ -316,6 +316,13 @@ const CELL1_X: f32 = 324.0;
 const CELL2_X: f32 = 564.0;
 pub const HINT_Y: f32 = 688.0;
 
+// The Modern 2.0 skin of the table (build 100): a child so it sees the private geometry.
+#[path = "pause_keys2.rs"]
+mod keys2;
+#[cfg(test)]
+#[path = "pause_keys2_tests.rs"]
+mod keys2_tests;
+
 /// The cell rectangle of `slot` in the window's row `k`.
 pub fn cell_rect(k: usize, slot: usize) -> Rect {
 	Rect::new(if slot == 0 { CELL1_X } else { CELL2_X }, LIST_Y + k as f32 * RH + 3.0, CELL_W, RH - 6.0)
@@ -335,7 +342,7 @@ pub fn hit(rows: &[Row], top: usize, x: f32, y: f32) -> Option<(usize, usize)> {
 }
 
 fn text(out: &mut Vec<Prim>, x: f32, y: f32, role: FontRole, px: f32, colour: Rgba, align: Align, max_w: f32, track: f32, s: &str) {
-	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: s.to_string() }));
+	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: if rac_engine::ui::skin::v2() { rac_engine::ui::inline::modern2(s) } else { s.to_string() } }));
 }
 
 fn rrect(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba, border: Option<(f32, Rgba)>) {
@@ -386,6 +393,9 @@ fn waiting(row: &Row, cap: kbm::Cap) -> Option<usize> {
 
 /// The draw list of the table over the page (the pause shell's list position), for the focus `ui` and the capture state `cap`.
 pub fn draw(k: &KeysBuilt, ui: &Ui, cap: kbm::Cap, now: u64, mut out: Vec<Prim>) -> Vec<Prim> {
+	if rac_engine::ui::skin::v2() {
+		return keys2::draw(k, ui, cap, now, out);
+	}
 	let m = &FontMeasure;
 	let l = k.lang;
 	rrect(&mut out, Rect::new(PX, PY, PW, PH), 16.0, PANEL, Some((1.0, HAIRLINE)));

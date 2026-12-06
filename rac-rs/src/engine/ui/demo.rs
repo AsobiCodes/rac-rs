@@ -92,6 +92,7 @@ pub static MENU: UiMenu = UiMenu {
 	preset_reset: 2,
 	preset_also: &[],
 	needs: &NEEDS,
+	dead: &[],
 	notices: &NOTICES,
 	chrome: UiChrome {
 		title: ["Paused - Options", "Pause - Options", "Pause - Optionen", "Pausa - Opciones", "Pausa - Opzioni"],

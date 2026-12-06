@@ -32,8 +32,13 @@ pub fn collision(level: &Level) -> R<Vec<Face>> {
 	if start == 0 {
 		return Ok(Vec::new());
 	}
-	let block = level.block(start)?;
-	let tree = &block[u32_at(block, 0)? as usize..];
+	collision_block(level.block(start)?)
+}
+
+/// The same from the wrapper block itself ({u32 tree offset, u32 hero-groups offset, ..}, tree block-relative): R&C2's streamed
+/// terrain chunks carry their own (`rc2::level::chunk_collisions`).
+pub fn collision_block(block: &[u8]) -> R<Vec<Face>> {
+	let tree = block.get(u32_at(block, 0)? as usize..).ok_or("collision: tree offset past the block")?;
 	let (z0, zn) = (i16_at(tree, 0)? as i32, u16_at(tree, 2)? as usize);
 	let mut out = Vec::new();
 	for zi in 0..zn {

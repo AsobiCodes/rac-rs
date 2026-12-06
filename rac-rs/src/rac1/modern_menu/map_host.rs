@@ -189,6 +189,15 @@ pub fn begin(pad: Option<PadSample>) {
 		super::look::note_pad();
 	}
 	st.pad_prev = mask;
+	// L1 / R1 switch the pause tabs (map_tabs.rs, #104): the worker's filter noted the press, the tab step needs this frame's page.
+	let step = super::map_tabs::take_step();
+	if step != 0 {
+		let cur = st.built.as_ref().map(|b| b.map_tab);
+		let n = st.layout.as_ref().map_or(0, |l| l.menu.len());
+		if let Some(t) = cur.and_then(|c| super::map_tabs::target(c, n, step)) {
+			tab(st, t);
+		}
+	}
 }
 
 /// Display frame, last step: keeps this frame's page, its tab layout and the menu; returns the draw list (the shell, its scrim with the

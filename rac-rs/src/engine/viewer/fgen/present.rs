@@ -35,6 +35,9 @@ pub(crate) struct Own {
 	swap: OwnSwap,
 	/// Our window-size backbuffer (the window's format, the window image's usages).
 	back: Option<wgpu::Texture>,
+	/// [b104 FF] RV1b-B1: the last configure found no area (minimised): no swapchain, no backbuffer, frames skipped until the
+	/// window has an area again (the restore's Resized -> `configure`, or the surface's extent seen in `acquire`).
+	no_area: bool,
 }
 
 #[cfg(windows)]
@@ -94,6 +97,13 @@ pub(crate) enum Acquired {
 	Skip,
 	/// Configure again (`Screen::configure`), then skip the frame.
 	Outdated,
+}
+
+/// [b104 FF] RV1b-B1 (pure): our own swapchain's answer while its last configure found no area (minimised): skip the frame while
+/// the surface still has none, configure again once it has one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn no_area_answer(area_now: bool) -> Acquired {
+	if area_now { Acquired::Outdated } else { Acquired::Skip }
 }
 
 /// [S6] The presented frame's generation inputs (pure): what the render thread left for this id (fgen/frame.rs records the prepare
@@ -243,7 +253,11 @@ impl Screen {
 					OwnSwap::Dx(d) => d.configure(device, config.format, want, config.desired_maximum_frame_latency, config.present_mode),
 				};
 				match r {
-					Ok(_) => o.back = Some(backbuffer(device, config)),
+					// [b104 FF] RV1b-B1: Ok(false) = no area (minimised): no full-window backbuffer for a swapchain that is not there.
+					Ok(area) => {
+						o.no_area = !area;
+						o.back = area.then(|| backbuffer(device, config));
+					}
 					Err(e) => self.fall_back(device, config, &format!("own swapchain configure failed ({e})")),
 				}
 			}
@@ -292,7 +306,7 @@ impl Screen {
 			self.kind = Present::Gone;
 			match make_own(&self.window, adapter, device, queue, config.format, self.fg.clone(), self.sl) {
 				Ok(swap) => {
-					self.kind = Present::Own(Own { swap, back: None });
+					self.kind = Present::Own(Own { swap, back: None, no_area: false });
 					self.configure(device, config); // a refused swapchain or context: `fall_back` (wgpu's surface again)
 					if self.own() {
 						// Lane fglive: the maker whose values now apply at once from the menu (follow.rs).
@@ -379,6 +393,14 @@ fn backbuffer(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
 #[cfg(windows)]
 impl Own {
 	fn acquire(&mut self) -> Acquired {
+		if self.no_area {
+			// [b104 FF] RV1b-B1: minimised: skip (no reconfigure + backbuffer per redraw) until the surface has an area again.
+			let area = match &self.swap {
+				OwnSwap::Vk(v) => v.has_area(),
+				OwnSwap::Dx(_) => false, // DXGI: Ok(false) only for a 0 x 0 request; the restore's Resized configures again
+			};
+			return no_area_answer(area);
+		}
 		let stale = match &self.swap {
 			OwnSwap::Vk(v) => v.needs_configure(),
 			OwnSwap::Dx(d) => d.needs_configure(),

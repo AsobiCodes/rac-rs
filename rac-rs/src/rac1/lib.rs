@@ -9,6 +9,8 @@
 extern crate self as ee_game;
 
 pub mod ambience;
+#[path = "ground_src_rc1.rs"] // [b88 coord] own file name: the disc guard scan names files without the crate folder (engine\ground_src.rs)
+pub mod ground_src; // [b88 D3b]
 pub mod trophies;
 pub mod trophy_icons;
 pub mod camera;
@@ -35,8 +37,14 @@ mod weapon_lights;
 mod metal_materials;
 mod metal_equipment;
 mod smoke_table;
+mod ground_table;
+#[cfg(test)]
+mod ground_dirt; // [b103] R56 dirt census (the rows are in ground_table.rs; its test checks them)
 pub mod ocean;
 pub mod omni_bind;
+pub mod omni_pc;
+pub mod omni_spawn; // [b105 AMR1] omni.spawn_like (ABI 1.8)
+pub mod omni_upgrade;
 pub mod pack_bind;
 pub mod kbm_actions;
 pub mod particles;

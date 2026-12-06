@@ -56,6 +56,82 @@ pub(super) fn mossy(level: usize, t: &Texture) -> bool {
 	is_swamp(level) && t.w >= GROUND_MIN && t.h >= GROUND_MIN
 }
 
+/// How a texture's detail is spread (`leaf_detail`): the mean luminance step between neighbouring texels (bytes), and the share of its
+/// 8 x 8 texel blocks that are flat (luminance range under `FLAT_RANGE`). Grass and leaves are noisy everywhere; painted metal,
+/// sand and stone are smooth with a few hard edges.
+pub(super) fn detail(t: &Texture) -> (f32, f32, f32) {
+	let (w, h) = (t.w, t.h);
+	if w < 8 || h < 8 {
+		return (0.0, 0.0, 0.0);
+	}
+	let l = |x: usize, y: usize| {
+		let p = t.rgba[(y % h) * w + x % w];
+		0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+	};
+	let mut step = 0.0;
+	// The edge profile of the tile's interior only: the step across the wrap-around border is a seam, not a panel edge. A grass tile
+	// with dirt patches ends in a mismatched border (a "line" of 6 - 13 on Barlow's 18 / 23 / 24 / 28), a metal panel's rim at the
+	// border is the same thing, so the border cannot tell them apart; the panel's own ribs and borders inside the tile can.
+	let (mut rows, mut cols) = (vec![0.0f32; h - 1], vec![0.0f32; w - 1]);
+	for y in 0..h {
+		for x in 0..w {
+			let (dx, dy) = ((l(x, y) - l(x + 1, y)).abs(), (l(x, y) - l(x, y + 1)).abs());
+			step += dx + dy;
+			if y + 1 < h {
+				rows[y] += dy / (w - 1) as f32;
+			}
+			if x + 1 < w {
+				cols[x] += dx / (h - 1) as f32;
+			}
+		}
+	}
+	// Hard straight edges (panel borders, ribs, rivets in a row): one row or column carries far more edge than the average.
+	let peak = |v: &[f32]| v.iter().cloned().fold(0.0, f32::max) / (v.iter().sum::<f32>() / v.len() as f32).max(0.05);
+	let line = peak(&rows).max(peak(&cols));
+	let (mut flat, mut blocks) = (0usize, 0usize);
+	for by in 0..h / 8 {
+		for bx in 0..w / 8 {
+			let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+			for y in 0..8 {
+				for x in 0..8 {
+					let v = l(bx * 8 + x, by * 8 + y);
+					lo = lo.min(v);
+					hi = hi.max(v);
+				}
+			}
+			blocks += 1;
+			flat += (hi - lo < FLAT_RANGE) as usize;
+		}
+	}
+	(step / (2 * w * h) as f32, flat as f32 / blocks.max(1) as f32, line)
+}
+
+/// A block of 8 x 8 texels counts as flat under this luminance range (bytes).
+const FLAT_RANGE: f32 = 14.0;
+
+/// The ground textures of a level without terrain mip chains (R&C2's plain meshes) the planner may plant on: with the earthy blue share
+/// of grass and soil (blue at most `BLUE_MAX` of green: grey-green metal and stone sit at 0.8-0.9), not hard-edged (`detail().2`, the
+/// interior edge line, under `LINE_MAX`: panel borders, ribs and rivets make painted metal, whose olive tints pass the green test) and
+/// not featureless (`FEATURELESS_STEP` / `FEATURELESS_FLAT`: grass is noisy, a smudge of flat dark olive is a floor or a shadow).
+/// Measured over the 27 levels of R&C2 (RAC2_VEG_CENSUS, handoff_N3.md / handoff_Q6.md; test `grass_rule_on_measured_textures`):
+/// interior line of every grass texture (Barlow's dirt-patched 18 / 23 / 24 / 28 included) is at most 3.7 (16:2), of every painted-metal
+/// texture that passes the blue test at least 5.1.
+pub(super) fn grass_like(t: &Texture, mean: [f32; 3]) -> bool {
+	let (step, flat, line) = detail(t);
+	grass_measures(mean, step, flat, line)
+}
+
+/// `grass_like` on the measures (`detail`'s step, flat share and line peak) and the texture's mean colour (bytes).
+pub(super) fn grass_measures(mean: [f32; 3], step: f32, flat: f32, line: f32) -> bool {
+	mean[2] <= BLUE_MAX * mean[1].max(1.0) && line < LINE_MAX && !(step < FEATURELESS_STEP && flat > FEATURELESS_FLAT)
+}
+
+const LINE_MAX: f32 = 4.0;
+const BLUE_MAX: f32 = 0.78;
+/// A texture with a mean neighbour step under this and more than this share of flat 8 x 8 blocks has no grain at all.
+const FEATURELESS_STEP: f32 = 0.85;
+const FEATURELESS_FLAT: f32 = 0.85;
+
 /// Earthy ground (bytes): olive, khaki and sandy browns, where green is not far under red and clearly over blue. Not the bluish
 /// metal and rock, not the orange of lava and glow, not the red-brown of dirt.
 fn soil(c: [f32; 4]) -> bool {
@@ -312,4 +388,172 @@ mod tests {
 		assert_eq!(tuft_cover(1.0), 1.0);
 		assert!((tuft_cover(TUFT_FROM + TUFT_RISE * 0.5) - 0.5).abs() < 1e-5);
 	}
+
+	/// A 32 x 32 grass-like tile: a deterministic grain of `amp` bytes around `base`; `seam`: a smooth ramp down the tile, so the last row differs strongly
+	/// from the first (a dirt-patched tile that does not wrap); `rib`: a hard bright row in the middle (a panel border).
+	fn tile(base: [u8; 3], amp: i32, seam: bool, rib: bool) -> Texture {
+		let (w, h) = (32usize, 32usize);
+		let rgba = (0..w * h)
+			.map(|n| {
+				let (x, y) = (n % w, n / w);
+				let g = ((x * 7 + y * 13 + x * y) % 9) as i32 * amp / 8 - amp / 2;
+				let k = if seam { (y * 60 / (h - 1)) as i32 } else if rib && y == 16 { 90 } else { 0 };
+				let c = |v: u8| (v as i32 + g + k).clamp(0, 255) as u8;
+				[c(base[0]), c(base[1]), c(base[2]), 255]
+			})
+			.collect();
+		Texture { w, h, rgba }
+	}
+
+	#[test]
+	fn the_border_seam_is_no_panel_line_but_a_rib_is() {
+		let grass = tile([90, 95, 69], 12, false, false);
+		let seamed = tile([90, 95, 69], 12, true, false);
+		let panel = tile([90, 95, 69], 12, false, true);
+		let (l0, l1, l2) = (detail(&grass).2, detail(&seamed).2, detail(&panel).2);
+		assert!(l1 < LINE_MAX && (l1 - l0).abs() < 0.5, "a mismatched border is no panel edge: {l0} {l1}");
+		assert!(l2 > LINE_MAX * 1.5, "a rib in the middle is: {l2}");
+		let mean = [90.0, 95.0, 69.0];
+		assert!(grass_like(&seamed, mean) && !grass_like(&panel, mean));
+		assert!(!grass_like(&tile([49, 53, 37], 0, false, false), [49.0, 53.0, 37.0]), "a featureless dark olive smudge");
+	}
+
+	/// The measured textures of R&C2 (census RAC2_VEG_CENSUS, probe RAC2_VEG_PROBE: handoff_Q6.md): (level:tex, mean colour, `detail`
+	/// step, flat share, interior line peak, planted?).
+	#[test]
+	fn grass_rule_on_measured_textures() {
+		#[rustfmt::skip]
+		let table: &[(&str, [f32; 3], f32, f32, f32, bool)] = &[
+			// Real grass, Barlow's dirt-patched ones (the seam made them "metal" in build 55) and the plain olive meadow.
+			("4:18", [85.0, 88.0, 67.0], 2.4, 0.46, 1.8, true), ("4:23", [85.0, 89.0, 68.0], 1.9, 0.64, 1.7, true),
+			("4:24", [88.0, 92.0, 71.0], 2.3, 0.43, 1.7, true), ("4:28", [87.0, 90.0, 67.0], 1.8, 0.66, 1.9, true),
+			("4:27", [93.0, 100.0, 68.0], 1.0, 1.00, 1.4, true), ("4:29", [90.0, 95.0, 69.0], 2.2, 0.53, 1.8, true),
+			("6:16", [99.0, 107.0, 57.0], 6.2, 0.00, 1.3, true), ("9:11", [77.0, 92.0, 56.0], 3.7, 0.09, 1.5, true),
+			("12:69", [93.0, 99.0, 57.0], 3.4, 0.06, 1.5, true), ("18:29", [80.0, 87.0, 34.0], 4.7, 0.00, 1.3, true),
+			("16:0", [48.0, 56.0, 22.0], 2.8, 0.18, 1.4, true), ("16:2", [69.0, 75.0, 53.0], 2.3, 0.29, 3.7, true),
+			// Painted metal (olive / grey-green with panel ribs), sand and flat dark floor: no blades.
+			("9:44", [84.0, 94.0, 68.0], 2.9, 0.31, 6.4, false), ("9:45", [76.0, 88.0, 67.0], 3.1, 0.29, 5.5, false),
+			("9:46", [92.0, 102.0, 70.0], 2.7, 0.39, 6.1, false), ("18:1", [43.0, 49.0, 37.0], 0.9, 0.93, 13.4, false),
+			("18:2", [43.0, 58.0, 44.0], 1.6, 0.59, 11.0, false), ("18:20", [90.0, 88.0, 62.0], 0.8, 0.91, 7.6, false),
+			("14:65", [113.0, 120.0, 107.0], 1.0, 0.70, 15.8, false), ("0:29", [113.0, 120.0, 106.0], 1.1, 0.70, 14.2, false),
+			("8:18", [160.0, 151.0, 131.0], 2.9, 0.06, 2.9, false), ("21:36", [112.0, 114.0, 98.0], 2.6, 0.43, 5.7, false),
+			("21:35", [108.0, 111.0, 93.0], 1.8, 0.99, 1.3, false), ("21:34", [49.0, 53.0, 37.0], 0.7, 1.00, 1.3, false),
+			("16:43", [49.0, 53.0, 37.0], 0.7, 1.00, 1.8, false),
+		];
+		for &(name, mean, step, flat, line, want) in table {
+			assert_eq!(grass_measures(mean, step, flat, line), want, "texture {name}");
+		}
+	}
+
+	/// [b85 F] The measured leaf textures of R&C1 (census RAC1_VEG_CENSUS, b85/handoff_F2.md): (level:tex, mean colour, `detail` step,
+	/// flat share, line peak, `grain` ratio, direction ratio, leaf?).
+	#[test]
+	fn leaf_rule_on_measured_textures() {
+		#[rustfmt::skip]
+		let table: &[(&str, [f32; 3], f32, f32, f32, f32, f32, bool)] = &[
+			// Real crowns, bushes and jungle: Novalis, Kerwan (palm crowns 0x9278 / 0x9279), Eudora (autumn too), Batalia, Pokitaru.
+			("1:9291", [76.0, 122.0, 68.0], 4.6, 0.04, 2.5, 3.18, 1.04, true), ("1:92c2", [132.0, 158.0, 50.0], 5.2, 0.14, 2.2, 2.27, 1.16, true),
+			("3:7e72", [76.0, 95.0, 14.0], 6.5, 0.00, 1.7, 1.68, 1.16, true), ("3:9278", [106.0, 160.0, 48.0], 5.7, 0.00, 2.2, 2.75, 1.46, true),
+			("3:9279", [68.0, 120.0, 61.0], 4.0, 0.22, 4.0, 2.97, 1.71, true), ("4:822d", [107.0, 70.0, 13.0], 7.4, 0.00, 1.7, 1.86, 1.06, true),
+			("4:8226", [68.0, 91.0, 1.0], 8.9, 0.00, 1.4, 1.83, 1.10, true), ("8:825f", [33.0, 44.0, 28.0], 1.8, 0.49, 2.1, 2.57, 1.42, true),
+			("8:825c", [34.0, 46.0, 27.0], 1.0, 0.79, 3.3, 2.86, 1.02, true), ("8:9200", [109.0, 142.0, 28.0], 4.5, 0.00, 1.6, 3.05, 2.11, true),
+			("11:926f", [61.0, 103.0, 38.0], 4.2, 0.08, 1.4, 1.81, 1.03, true), ("11:9212", [78.0, 126.0, 21.0], 8.3, 0.00, 2.9, 2.66, 1.95, true),
+			// rac-rs#123: Orxon's glow globe and bubbles, Umbris' pipes, beams and plate, Rilgar's panels and yellow tubes, Novalis'
+			// planks and flat brown, Kerwan's grate, Gemlik's teal glass, Kalebo's yellow, Fleet's trims.
+			("10:9231", [108.0, 138.0, 5.0], 3.5, 0.02, 1.7, 3.76, 1.03, false), ("10:921c", [137.0, 193.0, 42.0], 4.2, 0.00, 8.8, 2.71, 1.17, false),
+			("7:720a", [98.0, 134.0, 94.0], 1.9, 0.17, 1.7, 3.65, 8.77, false), ("7:920e", [122.0, 75.0, 0.0], 0.0, 1.00, 0.0, 0.0, 0.0, false),
+			("7:920f", [104.0, 64.0, 0.0], 0.4, 1.00, 4.4, 3.53, 5.55, false), ("7:9211", [92.0, 57.0, 0.0], 0.8, 1.00, 34.1, 3.02, 4.22, false),
+			("7:7207", [58.0, 65.0, 50.0], 2.4, 0.71, 7.3, 2.25, 1.14, false), ("5:9269", [26.0, 47.0, 33.0], 1.9, 0.23, 1.5, 3.09, 1.07, false),
+			("5:926d", [29.0, 51.0, 36.0], 2.2, 0.09, 2.0, 3.04, 1.49, false), ("5:9282", [197.0, 203.0, 53.0], 7.6, 0.00, 2.5, 2.12, 1.35, false),
+			("1:9253", [83.0, 45.0, 16.0], 2.3, 0.29, 9.1, 2.83, 5.90, false), ("1:9223", [82.0, 44.0, 15.0], 0.5, 1.00, 1.8, 2.13, 1.07, false),
+			("3:726a", [93.0, 88.0, 42.0], 9.9, 0.00, 5.7, 2.37, 1.28, false), ("13:9243", [20.0, 142.0, 121.0], 4.1, 0.16, 5.3, 3.49, 1.33, false),
+			("15:9210", [83.0, 56.0, 10.0], 1.9, 0.12, 4.7, 3.30, 2.17, false), ("16:9235", [182.0, 172.0, 6.0], 0.7, 1.00, 1.5, 2.58, 1.04, false),
+			("17:9204", [148.0, 100.0, 2.0], 2.0, 0.75, 17.8, 2.69, 7.53, false),
+		];
+		for &(name, mean, step, flat, line, smooth, dir, want) in table {
+			assert_eq!(leaf_measures(mean, step, flat, line, smooth, dir), want, "texture {name}");
+		}
+	}
+
+	/// [b85 F] The grain measure: noise has a ratio near 1, a smooth ramp about 4 and runs one way.
+	#[test]
+	fn grain_of_noise_and_ramp() {
+		let noise = tile([90, 95, 69], 40, false, false);
+		let (g, d) = grain(&noise);
+		assert!(g < 2.0 && d < 2.0, "noise: {g} {d}");
+		let (w, h) = (32usize, 32usize);
+		let ramp = Texture { w, h, rgba: (0..w * h).map(|n| { let v = (40 + (n / w) * 4) as u8; [v, v, v, 255] }).collect() };
+		let (g, d) = grain(&ramp);
+		assert!(g > 3.0 && d > DIR_MAX, "a one-way ramp: {g} {d}");
+	}
+}
+
+/// [b85 F] How fine a texture's grain is and which way it runs: (the mean luminance step 4 texels apart against the step between
+/// neighbours, the larger against the smaller of the neighbour steps across and down). Noise (grass, leaves) changes as much from
+/// one texel to the next as over four (ratio near 1); a smooth picture (a glow, a pipe's shading, a blurred panel) changes about
+/// four times as much over four texels (ratio 3-4). A pipe's or beam's shading runs one way only (a large direction ratio).
+pub(super) fn grain(t: &Texture) -> (f32, f32) {
+	let (w, h) = (t.w, t.h);
+	if w < 8 || h < 8 {
+		return (1.0, 1.0);
+	}
+	let l = |x: usize, y: usize| {
+		let p = t.rgba[(y % h) * w + x % w];
+		0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+	};
+	let (mut x1, mut y1, mut d4) = (0.0f32, 0.0f32, 0.0f32);
+	for y in 0..h {
+		for x in 0..w {
+			let v = l(x, y);
+			x1 += (v - l(x + 1, y)).abs();
+			y1 += (v - l(x, y + 1)).abs();
+			d4 += (v - l(x + 4, y)).abs() + (v - l(x, y + 4)).abs();
+		}
+	}
+	let d1 = x1 + y1;
+	(d4 / d1.max(1e-3), x1.max(y1) / x1.min(y1).max(1e-3 * (w * h) as f32))
+}
+
+/// [b85 F] A leaf texture as opposed to a surface that only shares its colour (rac-rs#123: R&C1's glowing green pipes, orange
+/// bridge beams and plates, wood planks, metal grates, green glass), for the levels with terrain fragments (R&C1). Leaves are
+/// grainy everywhere and the same every way; the look-alikes have hard edges (`detail().2`, as `grass_like`), no grain at all,
+/// smooth shading (`grain().0` high with a small neighbour step), shading that runs one way (`grain().1`) or glow-bright colour.
+/// Measured over the 19 levels of R&C1 (census `rac1/engine_tests/veg_census.rs`, b85/handoff_F2.md; test
+/// `leaf_rule_on_measured_textures`).
+pub(super) fn leaf_like(t: &Texture) -> bool {
+	let (step, flat, line) = detail(t);
+	let (smooth, dir) = grain(t);
+	let mean = tex_stats(t).2;
+	leaf_measures(mean, step, flat, line, smooth, dir)
+}
+
+/// `leaf_like` on the measures: the mean opaque colour (bytes), `detail` and `grain`.
+pub(super) fn leaf_measures(mean: [f32; 3], step: f32, flat: f32, line: f32, smooth: f32, dir: f32) -> bool {
+	line < LEAF_LINE_MAX
+		&& !(step < FEATURELESS_STEP && flat > FEATURELESS_FLAT)
+		&& !(smooth >= SMOOTH_GRAIN && step < SMOOTH_STEP)
+		&& dir < DIR_MAX
+		&& mean.iter().cloned().fold(0.0, f32::max) < GLOW_MEAN
+}
+
+/// Hard edges for a leaf texture: R&C1 leaves at most 4.0 (Kerwan's palm crown 0x9279, on the same ties as 0x9278 / 0x927a), the
+/// look-alikes from 4.4 (Umbris' beam 0x920f) up; those under 5 are also caught by the other tests.
+const LEAF_LINE_MAX: f32 = 5.0;
+/// Smooth shading: the step 4 texels apart at least this many times the neighbour step, with a neighbour step under `SMOOTH_STEP`
+/// (R&C1 leaves: at most 3.18 (Novalis 0x9291, step 4.6); Rilgar's dark green panels 3.04 / 3.09 at step 1.9 / 2.2, Orxon's glow
+/// globe 3.76 at 3.5, Umbris' pipes 3.65 at 1.9).
+const SMOOTH_GRAIN: f32 = 3.0;
+const SMOOTH_STEP: f32 = 4.0;
+/// Shading that runs one way: R&C1 leaves at most 2.11, pipes, beams and planks 4.2 and more.
+const DIR_MAX: f32 = 3.0;
+/// Glow-bright: a mean channel at least this (R&C1 leaves at most 160; Rilgar's yellow tubes 203, Kalebo's 182).
+const GLOW_MEAN: f32 = 180.0;
+
+/// [b85 F] A ground texture of a swamp level with terrain fragments (R&C1 Umbris) that may carry the swamp plants: no hard edges, some
+/// grain and no shading that runs one way (rac-rs#123: blades on Umbris' metal ledges and plates). The colour is the shade's business
+/// (`Cover::grows`), so no colour test here.
+pub(super) fn swamp_ground_like(t: &Texture) -> bool {
+	let (step, flat, line) = detail(t);
+	let (_, dir) = grain(t);
+	line < LINE_MAX && !(step < FEATURELESS_STEP && flat > FEATURELESS_FLAT) && dir < DIR_MAX
 }

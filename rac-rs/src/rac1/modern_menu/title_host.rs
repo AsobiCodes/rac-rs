@@ -131,6 +131,7 @@ fn gives_up_at(stale: bool, now: u64) -> bool {
 /// except Left/Right (and the left stick's x) on the Sound page and everything during a card message box.
 pub fn filter(b: &mut u16, s: &mut [u8; 4], front: bool) {
 	if !front {
+		super::map_tabs::filter(b); // the modern planet map: L1 / R1 = tabs, L2 / R2 = planets (map_tabs.rs)
 		return super::pause_host::filter(b, s); // in a level: the modern pause page's pad (pause_host.rs)
 	}
 	if !up() || BOX.load(Ordering::Relaxed) {

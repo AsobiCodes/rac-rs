@@ -144,6 +144,21 @@ pub struct ShotZone {
 	pub reach: f32,
 }
 
+/// [PC] Fire: the blast sprite types whose simulated BURST does not wait for a player's shot (R&C2 build 86: enemy deaths and crates are
+/// type 97 / 8 blasts too, user 2026-11-30 "the game still uses the old fire"). Only the burst: the ground fire stays gated by
+/// `PoolFx::blast_gate` (R&C1's rule, user 2026-11-05). Empty (the default, and every game that never sets it) = as before.
+static BURST_ANY: std::sync::RwLock<Vec<u8>> = std::sync::RwLock::new(Vec::new());
+
+/// The pack sets the list once (an empty slice clears it).
+pub fn set_burst_any(types: &[u8]) {
+	*BURST_ANY.write().unwrap_or_else(|e| e.into_inner()) = types.to_vec();
+}
+
+/// Is a blast sprite of effect type `ty` one whose burst needs no shot?
+pub fn burst_any(ty: u8) -> bool {
+	BURST_ANY.read().unwrap_or_else(|e| e.into_inner()).contains(&ty)
+}
+
 /// One field's effect pool as the particle pass reads it (viewer/gpu/particle_fx.rs `set_particles`; R&C1 builds it from its
 /// `RetailFx`, retail/fx_queue.rs `pool_fx`): the pool slot of each pool sprite (the sprites are in the frame's sprite list),
 /// the mode-3 ribbons and mode-2 lines with their slots, and for the Water Enhanced contact rings the level frame counter, the

@@ -7,17 +7,29 @@
 //! the HUD and the effect programs over the pack's world picture), textures read back from VRAM (`texreq`), water batches (`water`).
 //! Notes: <dev>/scratch_gsfull/GSFULL.md, <dev>/scratch_play/handoff/GS_integrate.md.
 pub mod crtc;
+pub mod fx_native;
+pub mod grab;
 pub mod gs;
 pub mod gs_mem;
 pub mod gs_queue;
 pub mod gs_raster;
+pub mod layer_repl;
+pub mod layer_tris;
 pub mod overlay;
 pub mod ovl_pipe;
+pub mod ovl_snap;
+pub mod ovl_vote;
 pub mod pipe;
+mod primlog;
+pub mod texcheck;
 pub mod texreq;
+pub mod texreq_screen;
+pub mod texreq_mips;
+pub mod texreq_resident; // [b46 U5]
 pub mod vif;
 pub mod vu1;
 pub mod vif_rc2;
 pub mod vu1aot;
 pub mod water;
 pub mod wide;
+pub mod zlayer;

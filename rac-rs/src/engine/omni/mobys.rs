@@ -28,6 +28,9 @@ const MAX_CLASSES: usize = 16;
 pub enum NoPool {
 	NoLevel,
 	Unusable,
+	/// [b58 O] The query asks for something this game's binding cannot answer (the enemy test / the target registry of a game without them): the
+	/// answer is -1 ("cannot say"), never an empty list that reads as "none".
+	Unsupported,
 }
 
 /// The pool of the level loaded now.
@@ -156,6 +159,9 @@ fn candidates(def: &MobysDef, ram: &[u8], pool: &Pool, tr: Translate, registry: 
 
 /// The live mobies matching `q`: nearest first when `Q_NEAR`, else in walk order; at most `q.max` (0 = 32, cap 256).
 pub fn query(def: &MobysDef, ram: &[u8], tr: Translate, q: &OmniMobyQuery) -> Result<Vec<u32>, NoPool> {
+	if !def.enemies && q.flags & (Q_ENEMY | Q_REGISTRY) != 0 {
+		return Err(NoPool::Unsupported);
+	}
 	let pool = pool(def, ram, tr)?;
 	let max = match q.max as usize {
 		0 => DEFAULT_MAX,
@@ -191,7 +197,7 @@ pub fn run_query(def: &MobysDef, ram: &[u8], tr: Translate, q: &OmniMobyQuery, o
 			out[..n].copy_from_slice(&v[..n]);
 			n as i32
 		}
-		Err(NoPool::NoLevel) => -1,
+		Err(NoPool::NoLevel | NoPool::Unsupported) => -1,
 		Err(NoPool::Unusable) => 0,
 	}
 }
@@ -201,10 +207,10 @@ pub fn run_valid(def: &MobysDef, ram: &[u8], tr: Translate, addr: u32) -> i32 {
 	i32::from(pool(def, ram, tr).is_ok_and(|p| p.is_live(def, ram, addr)))
 }
 
-fn translator(user: *mut c_void, ram: &[u8]) -> impl Fn(u32, u32) -> Option<u32> {
+fn translator<'a>(user: *mut c_void, ram: &'a [u8]) -> impl Fn(u32, u32) -> Option<u32> + 'a {
 	let level_word = super::native_host::level_word_in(ram);
 	let usa = state(user).ntsc;
-	move |addr, len| super::window::translate(usa, level_word, addr, len)
+	move |addr, len| super::window::translate_ram(usa, level_word, ram, addr, len) // [b58 O]
 }
 
 /// A lookup `addr -> class id` for the live mobys of the pool now (None for anything else, or without a pool): for stores that must notice a slot
@@ -212,7 +218,7 @@ fn translator(user: *mut c_void, ram: &[u8]) -> impl Fn(u32, u32) -> Option<u32>
 pub(super) fn class_lookup<'a>(st: &'a super::host::HostState, ram: &'a [u8]) -> impl Fn(u32) -> Option<u16> + 'a {
 	let level_word = super::native_host::level_word_in(ram);
 	let def = st.binding.mobys.as_ref();
-	let pool = def.and_then(|d| pool(d, ram, &|a, l| super::window::translate(st.ntsc, level_word, a, l)).ok());
+	let pool = def.and_then(|d| pool(d, ram, &|a, l| super::window::translate_ram(st.ntsc, level_word, ram, a, l)).ok()); // [b58 O]
 	move |a| {
 		let (d, p) = (def?, pool.as_ref()?);
 		if p.is_live(d, ram, a) {

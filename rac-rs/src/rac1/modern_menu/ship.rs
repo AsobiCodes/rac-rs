@@ -63,6 +63,13 @@ const STAR: Rgba = Rgba::rgb(0xCFE3FF);
 const LOCKED: Rgba = Rgba::rgb(0x5E6A7E);
 const CLEAR: Rgba = Rgba::rgba(0, 0, 0, 0.0);
 
+// The Modern 2.0 skin of this page (build 100): own files, children of this module so they see its private items.
+#[path = "ship2.rs"]
+mod ship2;
+#[cfg(test)]
+#[path = "ship2_tests.rs"]
+mod ship2_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
 	/// Page 0xf: the planet list.
@@ -454,6 +461,9 @@ fn hints(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 
 /// The page of `f`; None while the game lists no planet.
 pub fn build(f: &Facts, m: &dyn TextMeasure) -> Option<Built> {
+	if rac_engine::ui::skin::v2() {
+		return ship2::build(f, m);
+	}
 	let n = f.list.rows.len();
 	if n == 0 {
 		return None;

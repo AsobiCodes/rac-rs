@@ -186,7 +186,15 @@ impl ApplicationHandler for App {
 impl App {
 	/// A window event whose cursor positions are box pixels (`box_event`): the modern menus, the mods, the retail page menus, play.
 	fn box_px_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
-		if self.ui_event(&event) { return; } // [PC] the modern Options page takes its keys / mouse (handler/ui_events.rs)
+		self.late_mod_images(); // [b84 D2] mods that finished loading after the HUD art was built (host/hudart.rs)
+		crate::omni_pc::escape_chord(&event); // [b84 D2 m2] Ctrl+Shift+Backspace frees a mod's mouse capture, before any page takes the event
+		if self.ui_event(&event) {
+			// [b84 D2 n1] the pages take the mouse, but a mod's grid opened by a click needs the cursor from the first move
+			if matches!(event, WindowEvent::CursorMoved { .. }) {
+				crate::omni::input::note_window_event(&event, self.gpu.as_ref().map_or((1, 1), |g| g.win_size()));
+			}
+			return;
+		} // [PC] the modern Options page takes its keys / mouse (handler/ui_events.rs)
 		// OmniLoader mods (omni/input.rs): keys, buttons, wheel, cursor and focus; the game does not see the mouse presses of a mod that owns the mouse.
 		crate::omni::input::note_window_event(&event, self.gpu.as_ref().map_or((1, 1), |g| g.win_size()));
 		if self.retail.is_some() && crate::omni::input::swallows(&event) {
@@ -268,44 +276,7 @@ impl App {
 				self.play_mouse((b == MouseButton::Middle) as usize, state == ElementState::Pressed, true);
 				self.kbm_pc_edge(rac_engine::input::kbm::Input::Mouse(if b == MouseButton::Middle { rac_engine::input::kbm::Mouse::Middle } else { rac_engine::input::kbm::Mouse::Left }), state == ElementState::Pressed);
 			}
-			WindowEvent::KeyboardInput { event, .. } => {
-				let PhysicalKey::Code(k) = event.physical_key else { return };
-				// [PC] DEV ONLY (RAC_DEV_TOOLS=1, retail/devtools.rs): F1 planet list (its keys go nowhere else while it is open),
-				// F2 free camera and its own keys. Off: nothing is taken.
-				if self.retail.is_some() && crate::retail::devtools::ui_key(k, event.state == ElementState::Pressed, event.repeat) {
-					return;
-				}
-				// [PC] Debug mode showcase (retail/splitview.rs): F10 split view, F11 hide HUD, F12 labels, [ ] Home \ divider.
-				if self.retail.is_some() && crate::retail::splitview::key(k, event.state == ElementState::Pressed, event.repeat) {
-					return;
-				}
-				// [PC] Achievements list (engine/achievements/screen.rs): F6 in the pause menu, its scroll keys while open.
-				if crate::achievements::ui_key(k, event.state == ElementState::Pressed, event.repeat, self.retail.as_ref().is_some_and(|r| r.paused())) {
-					return;
-				}
-				// Held keys are tracked everywhere (the Sound page steps volume while Left/Right is held).
-				rac_engine::diag::key(k, event.state == ElementState::Pressed, event.repeat); self.key_change(k, event.state == ElementState::Pressed, event.repeat); // [PC] RAC_DIAG: F9 marks the moment (engine/diag.rs)
-				// Retail + modern camera: F7 toggles it (retail/modcam.rs).
-				if k == KeyCode::F7 && event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::modcam::enabled() {
-					crate::retail::modcam::ui_toggle();
-				}
-				// [PC] PREVIEW (viewer/vegfx.rs): F4 hides / shows the extra plants while RAC_VEG is on.
-				if k == KeyCode::F4 && event.state == ElementState::Pressed && !event.repeat && super::vegfx::cfg().env.is_some_and(|v| v > 0) {
-					super::vegfx::toggle();
-				}
-				// [PC] Frame smoothing test key (RAC_SMOOTH_KEY=1, test launchers only): F9 flips it for this session (interp.rs).
-				if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() {
-					super::interp::key(k, crate::retail::pcext::graphics().smoothing);
-				}
-				// Dev debug keys (RAC_DEBUG_KEYS=1, retail/debugkeys.rs): F5 immortality, F6 infinite ammo, F8 +10000 bolts.
-				if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::debugkeys::enabled() {
-					// [PC] F3: draw distance Low / the Graphics row's level (viewer/fardraw.rs), for before / after.
-					if k == KeyCode::F3 {
-						super::fardraw::toggle();
-					}
-					crate::retail::debugkeys::ui_key(k);
-				}
-			}
+			WindowEvent::KeyboardInput { event, .. } => self.keyboard_event(&event), // [b85] own fn: box_px_event stays under the 150-line limit
 			WindowEvent::RedrawRequested => {
 				if let Some(g) = &mut self.gpu {
 					g.rscale_sync(); // [PC] a changed render scale (menu / env) applies before anything reads the frame size
@@ -334,5 +305,69 @@ impl App {
 			}
 			_ => {}
 		}
+	}
+
+	/// A key of the play window (moved out of `box_px_event` in build 85, unchanged): dev / showcase / achievements keys take it
+	/// first; else it is tracked as held and the F-key toggles run.
+	fn keyboard_event(&mut self, event: &winit::event::KeyEvent) {
+		let PhysicalKey::Code(k) = event.physical_key else { return };
+		let pressed = event.state == ElementState::Pressed;
+		// [PC] DEV ONLY (RAC_DEV_TOOLS=1, retail/devtools.rs): F1 planet list (its keys go nowhere else while it is open),
+		// F2 free camera and its own keys. Off: nothing is taken.
+		// [PC] Debug mode showcase (retail/splitview.rs): F10 split view, F11 hide HUD, F12 labels, [ ] Home \ divider.
+		// [PC] Achievements list (engine/achievements/screen.rs): F6 in the pause menu, its scroll keys while open.
+		let taken = (self.retail.is_some() && crate::retail::devtools::ui_key(k, pressed, event.repeat))
+			|| (self.retail.is_some() && crate::retail::splitview::key(k, pressed, event.repeat))
+			|| crate::achievements::ui_key(k, pressed, event.repeat, self.retail.as_ref().is_some_and(|r| r.paused()));
+		if taken {
+			// [b85] rac-rs#115 fix attempt: a release always reaches the held-key set, so a key pressed before an overlay took the keys
+			// never stays held (a held Start / Select / R3 blocks every queued Enter / Esc on a modern page: menu_model\cmd.rs step_key).
+			if stuck_release(pressed, &self.keys, k) {
+				self.key_change(k, false, false);
+			}
+			return;
+		}
+		// Held keys are tracked everywhere (the Sound page steps volume while Left/Right is held).
+		rac_engine::diag::key(k, event.state == ElementState::Pressed, event.repeat); self.key_change(k, event.state == ElementState::Pressed, event.repeat); // [PC] RAC_DIAG: F9 marks the moment (engine/diag.rs)
+		// Retail + modern camera: F7 toggles it (retail/modcam.rs).
+		if k == KeyCode::F7 && event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::modcam::enabled() {
+			crate::retail::modcam::ui_toggle();
+		}
+		// [PC] PREVIEW (viewer/vegfx.rs): F4 hides / shows the extra plants while RAC_VEG is on.
+		if k == KeyCode::F4 && event.state == ElementState::Pressed && !event.repeat && super::vegfx::cfg().env.is_some_and(|v| v > 0) {
+			super::vegfx::toggle();
+		}
+		// [PC] Frame smoothing test key (RAC_SMOOTH_KEY=1, test launchers only): F9 flips it for this session (interp.rs).
+		if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() {
+			super::interp::key(k, crate::retail::pcext::graphics().smoothing);
+		}
+		// Dev debug keys (RAC_DEBUG_KEYS=1, retail/debugkeys.rs): F5 immortality, F6 infinite ammo, F8 +10000 bolts.
+		if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::debugkeys::enabled() {
+			// [PC] F3: draw distance Low / the Graphics row's level (viewer/fardraw.rs), for before / after.
+			if k == KeyCode::F3 {
+				super::fardraw::toggle();
+			}
+			crate::retail::debugkeys::ui_key(k);
+		}
+	}
+}
+
+/// [b86 K] A key release an overlay took: forwarded to `key_change` only for a key in the held set (the stuck-key case of
+/// rac-rs#115); a release of a key that was never held would run its PC edge (Aim) for nothing.
+fn stuck_release(pressed: bool, held: &std::collections::HashSet<KeyCode>, k: KeyCode) -> bool {
+	!pressed && held.contains(&k)
+}
+
+#[cfg(test)]
+mod stuck_release_tests {
+	use super::*;
+
+	#[test]
+	fn only_a_held_key_release_is_forwarded() {
+		let mut held = std::collections::HashSet::new();
+		held.insert(KeyCode::KeyE);
+		assert!(stuck_release(false, &held, KeyCode::KeyE));
+		assert!(!stuck_release(false, &held, KeyCode::KeyQ));
+		assert!(!stuck_release(true, &held, KeyCode::KeyE));
 	}
 }

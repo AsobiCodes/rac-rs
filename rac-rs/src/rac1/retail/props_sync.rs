@@ -126,7 +126,8 @@ impl Retail {
 		// The held moby drives the viewer's held rigs (game/pyro.rs `mirror_held`); a moby a rig took is not a prop. The Bomb
 		// Glove (192) has a viewer rig of its own (viewer.rs GLOVE_CLASS) and a prop pool for the purchase scene: its held moby
 		// stays out of the props too.
-		let held_addr = mirror_held_moby(g, self.snap.held, self.snap.held_off, self.snap.scene && !self.snap.scene_seqs.is_empty());
+		// #97: with retail's own fade source of the held moby (the Walloper re-snapshots every idle tick, `PropAnim::mirror_from`).
+		let held_addr = mirror_held_moby(g, self.snap.held, &self.snap.held_from, self.snap.held_off, self.snap.scene && !self.snap.scene_seqs.is_empty());
 		let mut seen = HashSet::new();
 		self.prop_fx.clear();
 		// Live mobys per class that found no free prop: (live count, pool) for `grow`.
@@ -162,9 +163,9 @@ impl Retail {
 				p.set_retail_draw(mb.alpha, mb.ovr, mb.draw);
 				p.set_retail_additive(mb.additive);
 				if dbg_class() == Some(mb.class as u32) {
-					eprintln!("DBGCLASS f{} {} {:#x} slot {i} rgb {:?} light {:#x} alpha {:#x} draw {} ovr {:?} shown {} scale {}", self.fields, mb.class, mb.addr, mb.rgb, mb.light, mb.alpha, mb.draw, mb.ovr, mb.shown, mb.scale);
+					eprintln!("DBGCLASS f{} {} {:#x} slot {i} rgb {:?} light {:#x} alpha {:#x} draw {} ovr {:?} shown {} scale {} pos {:?} rot {:?} clock {:?} from {}", self.fields, mb.class, mb.addr, mb.rgb, mb.light, mb.alpha, mb.draw, mb.ovr, mb.shown, mb.scale, mb.pos, mb.rot, mb.clock, mb.from.len());
 				}
-				mb.clock.apply(&mut p.anim);
+				mb.clock.apply_from(&mut p.anim, &mb.from);
 				if !mb.fx.is_empty() {
 					self.prop_fx.insert(i, mb.fx.clone());
 				}
@@ -202,7 +203,7 @@ impl Retail {
 /// and the moby draw skips a moby with +0x34 & 0x81 (novalis_enemies.md:1116; `snapshot` `held_off`); the gold
 /// bolt pickup (FUN_003075d0, Novalis) writes 0x1413ff = 1 with hero state 0x72, so the weapon, wrench and glove are not in
 /// his hand in that pose (PCSX2 screenshots: lane ngh1 ISSUES.md #69). A scene with actors keeps its own choice (`sync`).
-pub(super) fn mirror_held_moby(g: &mut Game, held: Option<(u32, u32, Clock)>, off: bool, scene: bool) -> Option<u32> {
+pub(super) fn mirror_held_moby(g: &mut Game, held: Option<(u32, u32, Clock)>, from: &[u8], off: bool, scene: bool) -> Option<u32> {
 	if !scene {
 		g.held_hidden = off && held.is_some();
 	}
@@ -211,7 +212,7 @@ pub(super) fn mirror_held_moby(g: &mut Game, held: Option<(u32, u32, Clock)>, of
 			g.mirror_held(None, |_| ());
 			Some(a)
 		}
-		Some((a, c, clock)) => (g.mirror_held(Some(c), |p| clock.apply(p)) || c == 192).then_some(a),
+		Some((a, c, clock)) => (g.mirror_held(Some(c), |p| clock.apply_from(p, from)) || c == 192).then_some(a),
 		None => {
 			g.mirror_held(None, |_| ());
 			None
@@ -235,21 +236,21 @@ mod tests {
 		let mut g = Game::with_story(&[], &HashMap::new(), ([0.0; 3], 0.0), 0.0, Default::default(), 0);
 		let wrench = Some((0x1d0_4240, crate::mobies::WRENCH_CLASS, Clock::default()));
 		// The gold bolt pose: retail's hide bit is set on the held moby.
-		assert_eq!(mirror_held_moby(&mut g, wrench, true, false), Some(0x1d0_4240));
+		assert_eq!(mirror_held_moby(&mut g, wrench, &[], true, false), Some(0x1d0_4240));
 		assert!(g.held_hidden && g.held_pose().is_none());
 		// Back in play: shown again, the wrench (no viewer rig) handled as before.
-		assert_eq!(mirror_held_moby(&mut g, wrench, false, false), None);
+		assert_eq!(mirror_held_moby(&mut g, wrench, &[], false, false), None);
 		assert!(!g.held_hidden);
 		// The glove stays out of the props, shown or not.
 		let glove = Some((0x1d0_4240, 192, Clock::default()));
-		assert_eq!(mirror_held_moby(&mut g, glove, false, false), Some(0x1d0_4240));
-		assert_eq!(mirror_held_moby(&mut g, glove, true, false), Some(0x1d0_4240));
+		assert_eq!(mirror_held_moby(&mut g, glove, &[], false, false), Some(0x1d0_4240));
+		assert_eq!(mirror_held_moby(&mut g, glove, &[], true, false), Some(0x1d0_4240));
 		assert!(g.held_hidden);
 		// No held moby: nothing hidden; a scene with actors keeps its own choice.
-		mirror_held_moby(&mut g, None, true, false);
+		mirror_held_moby(&mut g, None, &[], true, false);
 		assert!(!g.held_hidden);
 		g.held_hidden = true;
-		assert_eq!(mirror_held_moby(&mut g, None, false, true), None);
+		assert_eq!(mirror_held_moby(&mut g, None, &[], false, true), None);
 		assert!(g.held_hidden);
 	}
 }

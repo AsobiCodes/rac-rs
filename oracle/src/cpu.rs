@@ -99,6 +99,9 @@ pub struct Cpu {
     pub vblank_pc: u32,
     /// R&C2: a 989snd CD channel read is done at the next field tick (rc2/hle.rs `snd_cd_finish`); never set on R&C1.
     pub snd_cd_pending: bool,
+    /// Set by the host (`Machine::frame`) when it gave up waiting for a vblank (RV7-B1): the game thread stops at its
+    /// next check (`Cpu::quit_asked`: the dispatch loop and the nested runs), logs where it spun and hands `cpu` back.
+    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Architectural state for the hand-written functions' checks (`Cpu::snapshot` / `restore`): registers, RAM,
@@ -236,6 +239,7 @@ impl Cpu {
             skinff: Default::default(),
             vblank_pc: crate::ver::addrs().vblank_wait,
             snd_cd_pending: false,
+            quit: Default::default(),
         }
     }
 
@@ -351,6 +355,7 @@ impl Cpu {
     pub fn vblank(&mut self) {
         self.vsync_armed = false;
         self.snd_cd_finish();
+        crate::mc::retry_pending(); // host file I/O only: a save that failed to write is tried again
         // ORACLE_ICOUNT_SKEW=N (default 0): the instruction count (COP0 Count, timers, DMA/interrupt clock) jumps
         // by N once per field (timing probe).
         static SKEW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -359,7 +364,7 @@ impl Cpu {
             self.icount += skew;
             self.mem.now = self.icount;
         }
-        if std::env::var("ORACLE_DBG").is_ok() { eprintln!("vblank {:?} pc {:08x} icount {}", self.vsync, self.pc, self.icount); }
+        if env_on!("ORACLE_DBG") { eprintln!("vblank {:?} pc {:08x} icount {}", self.vsync, self.pc, self.icount); }
         // One-shot, as the BIOS VBLANK_S handler (0x80001660..0x800016a0): it writes the flag and the CSR once and
         // clears the registration.
         if let Some((f, c)) = self.vsync.take() {

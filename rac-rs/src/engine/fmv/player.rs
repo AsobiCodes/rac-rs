@@ -4,7 +4,7 @@
 //! there is no audio device. Dropping the player stops the worker and closes the audio stream.
 //! The queue and clock rules are in `feed.rs`: the audio is the master clock and the video never stops it.
 
-use super::adpcm_stream::{parse_header, AdpcmDecoder};
+use super::adpcm_stream::{parse_header, probe_rate, stream_rate, AdpcmDecoder, DEFAULT_RATE, PROBE_BYTES};
 use super::feed::{self, Fill, HARD_FRAMES, PRIME};
 use super::mpeg2::{Decoder, Frame};
 use super::pss::{track_for_language, DiscReader, Packet, PssDemuxer};
@@ -238,6 +238,9 @@ fn run(iso: String, lba: u32, bytes: u64, track: u8, fps: f32, shared: Arc<Share
 				if adpcm.is_none() {
 					if let Some((h, n)) = parse_header(body) {
 						body = &body[n..];
+						if let Some(a) = audio.as_ref().filter(|a| a.rate != stream_rate(Some(h.rate))) {
+							eprintln!("fmv: track {track} header says {} Hz, the stream runs at {} Hz (the start-up probe missed it)", h.rate, a.rate);
+						}
 						adpcm = Some(AdpcmDecoder::new(h.channels as usize, h.interleave));
 						*shared.audio_pts0.lock().unwrap() = Some(pts.unwrap_or(0));
 					}
@@ -262,14 +265,30 @@ fn run(iso: String, lba: u32, bytes: u64, track: u8, fps: f32, shared: Arc<Share
 	}
 }
 
+/// The output stream rate for `track` of `movie`: its SShd header's rate (`adpcm_stream::stream_rate`), read from the first
+/// `PROBE_BYTES` of the movie; 48 kHz when the disc or the header cannot be read.
+fn header_rate(iso: &str, movie: &super::Movie, track: u8) -> u32 {
+	let found = crate::iso::Disc::open(std::path::Path::new(iso)).ok().and_then(|mut disc| {
+		let mut dm = PssDemuxer::new(DiscReader::new(&mut disc, movie.lba, movie.bytes.min(PROBE_BYTES)));
+		probe_rate(&mut dm, track)
+	});
+	let rate = stream_rate(found);
+	if rate != DEFAULT_RATE {
+		eprintln!("fmv: movie lba {} track {track} audio is {rate} Hz", movie.lba);
+	}
+	rate
+}
+
 impl Player {
 	/// Starts streaming `movie` in front-end language `lang` (settings.rs).
 	pub fn start(iso: &str, movie: &super::Movie, lang: u8, audio: Option<&mut Audio>) -> Player {
 		let shared = Arc::new(Shared::new(VecDeque::new(), None));
-		let stream = audio.map(|a| a.open_stream(48000));
+		let track = track_for_language(lang);
+		// [PC] GitHub #7: the stream runs at the track's own rate (44.1 kHz movies exist), read from its header before the stream opens.
+		let rate = if audio.is_some() { header_rate(iso, movie, track) } else { DEFAULT_RATE };
+		let stream = audio.map(|a| a.open_stream(rate));
 		let (s2, a2, iso) = (shared.clone(), stream.clone(), iso.to_string());
 		let (lba, bytes, fps) = (movie.lba, movie.bytes, movie.fps);
-		let track = track_for_language(lang);
 		let worker = std::thread::spawn(move || run(iso, lba, bytes, track, fps, s2, a2));
 		Player { shared, audio: stream, worker: Some(worker), started: false, wall: None, first_pts: None, current: None, finished: false, moved: None, starved: false, lat: None, log: SyncLog::open(&format!("lba {} bytes {} fps {}", movie.lba, movie.bytes, movie.fps)), knobs: Knobs::from_env(), t0: Instant::now() }
 	}

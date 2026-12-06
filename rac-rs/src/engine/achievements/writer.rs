@@ -59,6 +59,22 @@ pub(super) fn remove_stale_tmp(path: &Path, own_pid: u32) -> usize {
 
 /// Writes `text` to a tmp file, forces it to disk, and renames it over `path`. A failed step removes the tmp file again.
 pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+	// [b58 A] On Windows a create or rename is refused for a moment ("Access denied") while a scanner or a reader still has the file open:
+	// only that error is tried again (6 tries, 25 ms apart); every other error is returned at once.
+	let mut r = write_once(path, text);
+	for _ in 0..5 {
+		match &r {
+			Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+				std::thread::sleep(Duration::from_millis(25));
+				r = write_once(path, text);
+			}
+			_ => break,
+		}
+	}
+	r
+}
+
+fn write_once(path: &Path, text: &str) -> std::io::Result<()> {
 	let tmp = tmp_path(path);
 	let written = File::create(&tmp).and_then(|mut f| {
 		f.write_all(text.as_bytes())?;

@@ -143,6 +143,9 @@ struct Entry {
 	t: f64,
 	ok: bool,
 	birth: bool,
+	/// [PC] R&C2: the sprite was big and of a listed type (`fxpool::set_burst_any`) in some frame: its simulated burst then lasts as long as
+	/// the sprite does, so a flipbook that dips under the size floor does not make the burst flicker (review 86 A2 m1).
+	any: bool,
 }
 
 /// The player's explosive shots (`PoolFx::blast_gate`). `live` = the shots of the last field; a shot that VANISHES (its slot no longer
@@ -229,6 +232,9 @@ pub(in crate::viewer) struct BlastFire {
 	judged: bool,
 	/// The GPU half (firefx_blast_gpu.rs), made at the first draw.
 	pub(super) res: std::cell::OnceCell<super::firefx_blast_gpu::GroundRes>,
+	/// [b116 C] The sand craters the ground layer shows (`FireFx::ground_craters`; empty while no patch lives): a patch on one gets no
+	/// scorch decal (its plane test striped the bowl's walls: the video's Tabora crater), its flames sit on the bowl.
+	craters: Vec<crate::ground_crater::Crater>,
 }
 
 /// The `ty` of a pack blast (`fxpool::BlastPoint`, its `id` as the slot): no effect type of the pool, so its entries never meet a sprite's.
@@ -267,6 +273,7 @@ impl BlastFire {
 		self.burn_feed = false;
 		self.gate = Gate::default();
 		self.judged = false;
+		self.craters.clear();
 	}
 
 	/// Was the explosion sprite in pool slot `slot` born near one of the player's explosive shots (`Gate`, judged by `watch` this
@@ -276,6 +283,12 @@ impl BlastFire {
 	/// birth (`Entry::birth`): a sprite first judged retail stays retail for its whole life, no pop into a burst that starts mid-explosion.
 	pub(super) fn player_blast(&self, slot: u16) -> bool {
 		!self.judged || self.seen.iter().find(|e| e.ty != PACK_TY && e.slot == u32::from(slot)).map_or(true, |e| e.birth)
+	}
+
+	/// [PC] May the burst of the blast sprite in `slot` (size `size`) start though no player's shot is near? Only for the types the pack
+	/// listed (`fxpool::set_burst_any`) and sprites as big as a ground fire needs (`gfire_min_size`, judged in `note`, latched per sprite); it never starts a ground fire.
+	pub(super) fn burst_any_ok(&self, slot: u16) -> bool {
+		self.seen.iter().find(|e| e.ty != PACK_TY && e.slot == u32::from(slot)).is_some_and(|e| e.any)
 	}
 
 	/// Stage 3: this frame's burnt-area uniform for the vegetation shaders (count 0 with no area).
@@ -400,13 +413,15 @@ impl BlastFire {
 				}
 				None => {
 					let ok = born(c.pos);
-					Entry { slot: c.slot, ty: c.ty, pos: c.pos, triggered: !self.primed, t: now, ok, birth: ok }
+					Entry { slot: c.slot, ty: c.ty, pos: c.pos, triggered: !self.primed, t: now, ok, birth: ok, any: false }
 				}
 			};
+			e.any |= c.ty != PACK_TY && c.big && crate::fxpool::burst_any(c.ty);
 			if !e.triggered && e.ok && c.big {
 				if self.pending.len() < 8 {
 					self.pending.push(Blast { pos: c.pos, size: c.size });
 				}
+				crate::ground_src::on_size_blast(c.pos, c.size); // [PC] b88 D3b: a crater in sand, a pit in snow
 				(e.triggered, e.t) = (true, now);
 			}
 			self.seen.push(e);
@@ -489,6 +504,16 @@ impl BlastFire {
 		&self.patches
 	}
 
+	/// [b116 C] Is the patch on a shown sand crater (`craters`)? Then firefx_blast_gpu.rs draws no scorch decal for it: the crater is
+	/// the mark. (The decal keeps the pixels near the patch's flat plane, `fs_decal`: on the dug bowl that test flips facet by facet.)
+	pub(in crate::viewer) fn on_crater(&self, p: &GroundFirePatch) -> bool {
+		on_any_crater(p, &self.craters)
+	}
+
+	pub(in crate::viewer) fn has_craters(&self) -> bool {
+		!self.craters.is_empty()
+	}
+
 	pub(super) fn hero(&self) -> Option<[f32; 3]> {
 		self.hero
 	}
@@ -509,6 +534,9 @@ impl BlastFire {
 			}
 			let (t1, t2) = tangents(p.normal);
 			let key = (p.seed * 65536.0) as u32;
+			// [b116 R] (review RV116 m1) only a patch on a crater goes down into it (same height gate as the decal's `on_crater`):
+			// one on a ledge or walkway above a crater keeps its height.
+			let sink: Vec<crate::ground_crater::Crater> = self.craters.iter().filter(|c| on_one(p, c)).copied().collect();
 			for i in 0..if level >= 3 { 5u32 } else { 3 } {
 				if quad_room == 0 {
 					return;
@@ -518,7 +546,10 @@ impl BlastFire {
 				if h < 0.1 {
 					continue;
 				}
-				let base = std::array::from_fn(|k| p.pos[k] + t1[k] * ang.cos() * rr + t2[k] * ang.sin() * rr);
+				let mut base: [f32; 3] = std::array::from_fn(|k| p.pos[k] + t1[k] * ang.cos() * rr + t2[k] * ang.sin() * rr);
+				if !sink.is_empty() {
+					base[2] += crate::ground_crater::dz(&sink, base[0], base[1]); // [b116 C] on the dug bowl, not over it
+				}
 				let seed = (p.seed + i as f32 * 0.137).fract();
 				quads.extend(tongue(base, across, 0.7 * h, h, [1.0, 0.6, 0.2], f, seed, 1.0));
 				quad_room -= 1;
@@ -529,6 +560,17 @@ impl BlastFire {
 			}
 		}
 	}
+}
+
+/// [b116 C] A patch is on a crater when its centre lies inside the crater's rim (`RIM_OUT` R) plus half the patch's radius (its disc
+/// reaches the bowl), at most 1 m + the crater's depth above or below the crater's centre (the patch sits on the undug ground: the
+/// collision world it lands on is the level's own).
+fn on_any_crater(p: &GroundFirePatch, list: &[crate::ground_crater::Crater]) -> bool {
+	list.iter().any(|c| on_one(p, c))
+}
+
+fn on_one(p: &GroundFirePatch, c: &crate::ground_crater::Crater) -> bool {
+	(p.pos[0] - c.at[0]).hypot(p.pos[1] - c.at[1]) < c.r * crate::ground_crater::RIM_OUT + 0.5 * p.radius && (p.pos[2] - c.at[2]).abs() < 1.0 + c.d
 }
 
 /// Two unit axes in the plane with normal `n`.
@@ -562,6 +604,16 @@ impl FireFx {
 	/// the ocean test of `land`: no ground fire on a seabed under water. Kept only while Fire is on.
 	pub(in crate::viewer) fn set_water(&mut self, draws: &[super::waterfx::WaterDraw]) {
 		self.blast.set_water(draws.iter().filter_map(|d| d.bounds).filter(|b| b[5] - b[2] < 1.0).map(|b| [b[0], b[1], b[3], b[4], b[5]]));
+	}
+
+	/// [b116 C] Every frame after `ground_follow` (`Gpu::fire_ground`): the sand craters the ground layer shows (`list` is asked only
+	/// while a patch lives). See `BlastFire::on_crater`.
+	pub(in crate::viewer) fn ground_craters(&mut self, list: impl FnOnce() -> Vec<crate::ground_crater::Crater>) {
+		if self.blast.patches.is_empty() {
+			self.blast.craters.clear();
+			return;
+		}
+		self.blast.craters = list();
 	}
 
 	/// The live ground fire patches (stage 3 reads them; see the module doc).
@@ -967,6 +1019,28 @@ mod tests {
 		assert!(b.player_blast(2), "the dev knob fire_ground_blast 0 judges nothing: as before");
 	}
 
+	/// [PC] R&C2: the listed blast types burst without a shot (big ones only, latched per sprite) and never light the ground.
+	#[test]
+	fn listed_types_burst_without_a_shot_but_leave_no_ground_fire() {
+		let mut b = primed();
+		b.gate.update(Some(&[]), 0.0);
+		let big = cand(2, 30.0, 3.0);
+		let small = Cand { slot: 9, size: 0.1, big: false, ..cand(9, 40.0, 0.1) };
+		b.note(&[big, small], 0.1);
+		b.judged = true;
+		assert!(!b.burst_any_ok(2), "no list: as before");
+		crate::fxpool::set_burst_any(&[big.ty]);
+		b.note(&[big, small], 0.2);
+		assert!(b.burst_any_ok(2) && !b.burst_any_ok(9) && !b.burst_any_ok(77), "the big sprite of a listed type only, not the small one nor an unknown slot");
+		assert!(!b.player_blast(2) && b.pending.is_empty(), "far from every shot: still no ground fire");
+		// Latched: the flipbook dips under the size floor and the burst goes on (no flicker).
+		b.note(&[Cand { size: 0.2, big: false, ..big }, small], 0.3);
+		assert!(b.burst_any_ok(2) && b.pending.is_empty(), "latched at the first big frame");
+		crate::fxpool::set_burst_any(&[]);
+		b.note(&[big], 0.4);
+		assert!(b.burst_any_ok(2), "the latch is the sprite's, set while the list held");
+	}
+
 	#[test]
 	fn fire_low_judges_but_puts_no_fire_on_the_ground() {
 		let mut b = BlastFire::default();
@@ -1116,6 +1190,55 @@ mod tests {
 		assert!(v.iter().all(|x| (0.0..1.0).contains(x)));
 		let mean = v.iter().sum::<f32>() / 64.0;
 		assert!((0.35..0.65).contains(&mean), "{mean}");
+	}
+
+	/// [b116 C] The video's striped Tabora crater: a patch on a shown crater gets no scorch decal (`on_crater`, firefx_blast_gpu.rs `draw`)
+	/// and its tongues and embers sit on the bowl; a crater elsewhere changes nothing; with no patch the ground layer is not asked.
+	#[test]
+	fn a_patch_on_a_shown_crater_has_no_decal_and_its_flames_sit_on_the_bowl() {
+		use crate::ground_crater::{dz, Crater, RIM_OUT};
+		let mut f = FireFx::default();
+		let mut asked = false;
+		f.ground_craters(|| {
+			asked = true;
+			Vec::new()
+		});
+		assert!(!asked && !f.blast.has_craters(), "no patch: the ground layer is not asked");
+		f.blast = primed();
+		f.blast.note0(&[cand(1, 0.0, 3.0)]);
+		f.blast.land(&mut flat, 100.0);
+		let p = f.blast.patches()[0];
+		let far = Crater::sized([20.0, 0.0, 0.0], 1.2, 0.6).unwrap();
+		f.ground_craters(|| vec![far]);
+		assert!(f.blast.has_craters() && !f.blast.on_crater(&p));
+		let (mut q, mut e) = (Vec::new(), Vec::new());
+		f.blast.flames(101.0, 3, [1.0, 0.0, 0.0], &mut q, &mut e, 256, 128);
+		assert!(!e.is_empty() && e.iter().all(|m| m.base[2] == 0.0), "a crater elsewhere moves nothing");
+		let here = Crater::sized([0.0, 0.0, 0.0], 1.2, 0.6).unwrap();
+		f.ground_craters(|| vec![far, here]);
+		assert!(f.blast.on_crater(&p), "the crater the same blast dug");
+		let (mut q2, mut e2) = (Vec::new(), Vec::new());
+		f.blast.flames(101.0, 3, [1.0, 0.0, 0.0], &mut q2, &mut e2, 256, 128);
+		assert_eq!((q2.len(), e2.len()), (q.len(), e.len()), "the same tongues");
+		for m in &e2 {
+			assert!((m.base[2] - dz(&[here], m.base[0], m.base[1])).abs() < 1e-5, "on the bowl: {:?}", m.base);
+		}
+		assert!(e2.iter().any(|m| m.base[2] < -0.05), "the embers went down into the bowl");
+		// A patch beside the rim still reaches the bowl; one on a ledge more than 1 m + the depth above it does not.
+		let beside = GroundFirePatch { pos: [1.2 * RIM_OUT + 0.4 * p.radius, 0.0, 0.0], ..p };
+		let ledge = GroundFirePatch { pos: [0.0, 0.0, 1.7], ..p };
+		assert!(f.blast.on_crater(&beside) && !f.blast.on_crater(&ledge));
+		// [b116 R] (RV116 m1) the ledge patch's flames keep its height (the crater below it is not under them).
+		f.blast.patches = vec![ledge];
+		let (mut q3, mut e3) = (Vec::new(), Vec::new());
+		f.blast.flames(101.0, 3, [1.0, 0.0, 0.0], &mut q3, &mut e3, 256, 128);
+		assert!(!e3.is_empty() && e3.iter().all(|m| (m.base[2] - 1.7).abs() < 1e-5), "the ledge's flames stay up: {:?}", e3.iter().map(|m| m.base).collect::<Vec<_>>());
+		f.blast.patches.clear();
+		f.ground_craters(|| vec![here]);
+		assert!(!f.blast.has_craters(), "the list goes with the last patch");
+		f.blast.craters.push(here);
+		f.blast.reset();
+		assert!(!f.blast.has_craters(), "reset forgets it");
 	}
 
 	#[test]

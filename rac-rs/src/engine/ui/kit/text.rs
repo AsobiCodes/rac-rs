@@ -5,6 +5,11 @@ use crate::ui::prim::FontRole;
 pub trait TextMeasure {
 	/// Advance width of `text` at `px` design units in the face of `role` (no letter spacing).
 	fn width(&self, role: FontRole, px: f32, text: &str) -> f32;
+	/// [b107 RVX3-F1] Some(id) when this measure's answers never change during the run (the bundled font set): pages measured by it
+	/// may be memoized (`page_memo.rs`); a measure with answers of its own needs an id of its own. None (default) = never memoized.
+	fn memo_key(&self) -> Option<u32> {
+		None
+	}
 }
 
 /// Every character is `.0` em wide (tests).

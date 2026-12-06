@@ -3,6 +3,7 @@
 pub mod adopt;
 pub mod bank;
 pub mod coreinit;
+pub mod disc_rng;
 pub mod driver;
 pub mod handler;
 pub mod irx;
