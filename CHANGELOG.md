@@ -2,9 +2,14 @@
 
 ## v0.7.0
 
-- Adds support for Japanese discs, new upgrade animations and updated explosion and electrical effects.
-- Veldin has 16 new supporter drawings. Enable Supporter drawings in Graphics to see all 34. Gold purchases also play the new upgrade animation without a mod. With the optional unified mod, legacy progress is imported once per save slot. The 4× enemy setting excludes the sharks and nests tied to Skid’s mission. If a save already contains duplicates, reload a save from before that encounter.
-- Optional Arsenal Mastery now lets you switch between damage per level and node unlocks with shared XP. Enable only the unified version.
+Changes since v0.6.0
+
+- Weapon upgrades. In Modern menus, buying a Gold weapon now plays a 3D assembly animation with sound. The optional Arsenal Mastery mod also plays the animation on level-ups. The base game still has no weapon XP.
+- Arsenal Mastery. The two progression styles from v0.6.0 now share one mod. Switch between R&C3 damage bonuses and 2016 upgrade nodes without losing XP, shards or purchased nodes. The first import takes the higher XP value for each weapon from the old mods, once per save slot. Enable only Arsenal Mastery (Unified).
+- Graphics. Gaspar’s lava forms a moving crust. The Tesla Claw has new electrical arcs, and explosions leave temporary scorch marks. Choose Original or Enhanced separately for lava and weapon effects.
+- Veldin. The garage has 16 more supporter drawings. Enable Supporter drawings in Graphics to see all 34.
+- Aridia. The 4× enemy setting now skips the sandsharks and nests tied to Skid’s mission. If your save already contains duplicates, load a save from before the encounter.
+- Discs. Japanese disc SCPS-15037 v1.02 joins PAL and USA. Use Launcher v0.1.11 or later with your own disc image.
 
 ## v0.6.0
 
