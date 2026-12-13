@@ -159,17 +159,19 @@ pub(super) fn rows(env: &GroundEnv<'_>, clock: f32, n: usize, level: u8, colour:
 
 impl Gpu {
 	/// The level pass's call: prints and puffs on the listed ground, then the level's bind group 0 back if the effect changed it.
-	pub(in crate::viewer) fn pass_ground(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, cam: &Camera, u: &Uniforms, warp: bool) {
+	/// [b127 GX] `parts` = (the ground: prints, layer, crater mesh; the bursts): the level pass draws the blended moby texels between
+	/// the two on a frame whose layer or crater mesh draws (gpu/draw/pass_world/blend.rs); else both at once as before.
+	pub(in crate::viewer) fn pass_ground(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, cam: &Camera, u: &Uniforms, warp: bool, parts: (bool, bool)) {
 		let f = [cam.pitch.cos() * cam.yaw.cos(), cam.pitch.cos() * cam.yaw.sin(), cam.pitch.sin()];
 		let right = normalise(cross(f, cam.up));
 		let env = GroundEnv { device: &self.device, queue: &self.queue, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj, eye: cam.pos, right, up: cross(right, f), warp };
 		let mut fx = self.groundfx.borrow_mut();
-		let decal = fx.draw(pass, &scene.ground, &env);
+		let decal = parts.0 && fx.draw(pass, &scene.ground, &env);
 		// [PC] build 88: the knee-deep snow layer and the crater mesh after the prints (layer.rs).
 		let tex = super::layer::LayerTex { layout: &self.tex_layout, groups: &scene.bind_groups, slots: &scene.tex_slots };
-		let layer = fx.draw_layer(pass, &scene.ground, &env, u, &tex);
+		let layer = parts.0 && fx.draw_layer(pass, &scene.ground, &env, u, &tex);
 		// [PC] b89: the blast particles and the hero's puffs after the layer (burst_gpu.rs), so the layer never paints over them.
-		if fx.draw_bursts(pass, &scene.ground, &env) | layer | decal { pass.set_bind_group(0, &self.ubind, &[]); }
+		if (parts.1 && fx.draw_bursts(pass, &scene.ground, &env)) | layer | decal { pass.set_bind_group(0, &self.ubind, &[]); }
 	}
 }
 

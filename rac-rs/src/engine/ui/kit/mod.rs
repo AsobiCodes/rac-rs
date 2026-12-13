@@ -4,6 +4,7 @@
 //! `draw::prims` turns the layout into `Prim`s; `hit::hit` finds the widget under a point; `scale::Scale` maps design space to
 //! any window. Input actions, repeat and devices are in `ui/input.rs` (shared by all screens). Layer 2 is a screen on top, today
 //! the options screen (`ui/{rows,model,screen}.rs`); the pause menu, title menu, vendor and ship travel menu come later the same way.
+pub mod binding_guide;
 pub mod data;
 pub mod draw;
 mod draw_detail;
@@ -12,6 +13,9 @@ pub mod hit;
 pub mod layout;
 pub mod layout_detail;
 pub mod page;
+pub mod pause_tabs;
+pub mod roots;
+pub mod ach_page;
 pub mod page2;
 mod page2_draw;
 #[cfg(test)]

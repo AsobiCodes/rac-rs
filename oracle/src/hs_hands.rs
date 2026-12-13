@@ -15,6 +15,8 @@ pub mod f_2815c8;
 pub mod f_23bfc0;
 pub mod f_255768;
 pub mod f_1ea5c8;
+/// Build 130 H: a hand-written MEMO hand (not generated): path_spline_lengths records once per path and replays (see the file).
+pub mod path_memo;
 
 /// Built-in relocatable speed hands (S4): `rec::Table::build` installs them by itself (no call from rac-rs needed); `RAC_HS=0` leaves them out.
 pub fn reloc_all() -> Vec<&'static crate::hs_reloc::RelocHand> {
@@ -30,5 +32,6 @@ pub fn reloc_all() -> Vec<&'static crate::hs_reloc::RelocHand> {
         &f_23bfc0::RELOC_HAND,
         &f_255768::RELOC_HAND,
         &f_1ea5c8::RELOC_HAND,
+        &path_memo::RELOC_HAND,
     ]
 }

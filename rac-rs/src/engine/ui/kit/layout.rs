@@ -65,6 +65,11 @@ pub struct Lead {
 /// The lead(s) of a hint kind for a device: keycaps for the keyboard (named in the screen's language, the tab keys as the keyboard
 /// layout prints them: `keycaps.rs`), pad glyphs (and L1 / R1 keycaps) for a pad.
 pub fn leads(kind: HintKind, device: Device, glyphs: GlyphSet) -> Vec<LeadWhat> {
+	leads_on(kind, device, glyphs, crate::ui::input::circle_confirms())
+}
+
+/// `leads` for a disc that confirms with Circle or not (`input::PAD_ACTIONS_JP`: Circle change, Triangle back, Select view game).
+pub fn leads_on(kind: HintKind, device: Device, glyphs: GlyphSet, circle_confirms: bool) -> Vec<LeadWhat> {
 	let key = |s: &str| LeadWhat::Key(s.to_string());
 	let cap = |c: Cap| LeadWhat::Key(keycaps::name(c).to_string());
 	match (device, kind) {
@@ -76,9 +81,15 @@ pub fn leads(kind: HintKind, device: Device, glyphs: GlyphSet) -> Vec<LeadWhat> 
 			let (prev, next) = keycaps::tab_keys();
 			vec![LeadWhat::Key(prev), LeadWhat::Key(next)]
 		}
-		(Device::Pad, HintKind::Change) => vec![LeadWhat::Pad(Symbol::Cross)],
-		(Device::Pad, HintKind::Back) => vec![LeadWhat::Pad(Symbol::Circle)],
+		(Device::Keyboard, HintKind::Button(Symbol::Cross)) => vec![cap(Cap::Enter)],
+		(Device::Keyboard, HintKind::Button(Symbol::Triangle)) => vec![cap(Cap::Esc)],
+		(Device::Keyboard, HintKind::Button(Symbol::Square)) => vec![cap(Cap::Backspace)],
+		(Device::Keyboard, HintKind::Alt(_)) => vec![cap(Cap::Tab)],
+		(_, HintKind::Button(s) | HintKind::Alt(s)) => vec![LeadWhat::Pad(s)],
+		(Device::Pad, HintKind::Change) => vec![LeadWhat::Pad(if circle_confirms { Symbol::Circle } else { Symbol::Cross })],
+		(Device::Pad, HintKind::Back) => vec![LeadWhat::Pad(crate::ui::input::back_shown_for(circle_confirms))],
 		(Device::Pad, HintKind::Reset) => vec![LeadWhat::Pad(Symbol::Square)],
+		(Device::Pad, HintKind::Peek) if circle_confirms => vec![key(glyphs.select())],
 		(Device::Pad, HintKind::Peek) => vec![LeadWhat::Pad(Symbol::Triangle)],
 		(Device::Pad, HintKind::Tabs) => {
 			let (l, r) = glyphs.shoulders();
@@ -89,7 +100,7 @@ pub fn leads(kind: HintKind, device: Device, glyphs: GlyphSet) -> Vec<LeadWhat> 
 
 /// Width of a keycap: its text and 16 of padding and border, at least `min_w`.
 pub fn cap_w(m: &dyn TextMeasure, text: &str, min_w: f32) -> f32 {
-	(run_width(m, FontRole::SemiBold, KEY_PX, text, 0.0) + 16.0).max(min_w)
+	(run_width(m, FontRole::SemiBold, KEY_PX, &crate::ui::ja::keep_str(text), 0.0) + 16.0).max(min_w)
 }
 
 /// Places leads left to right from `x`, centred on `cy`; returns them and the x after the last.

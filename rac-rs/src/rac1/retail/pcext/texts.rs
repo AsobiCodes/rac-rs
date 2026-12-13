@@ -170,5 +170,5 @@ pub(super) fn text_for(k: usize, lang: usize) -> Vec<u8> {
 
 /// The game's language as an index into the text arrays (0 En .. 4 It).
 pub(super) fn lang_of(mem: &mut Mem) -> usize {
-	Lang::from_word(mem.rd32(LANG_WORD)).map_or(0, |l| l as usize)
+	Lang::from_word(mem.rd32(crate::retail::disc::va(LANG_WORD))).map_or(0, |l| l as usize)
 }

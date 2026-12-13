@@ -109,10 +109,15 @@ pub const DIALOG_CODE_USA: [u32; 19] = [
 	0x173040, 0x1734c0, 0x173640, 0x173140, 0x1731c0, 0x173440, 0x1737c0, 0x1730c0, 0x173840, 0x1731c0,
 	0x1734c0, 0x173a40, 0x1734c0, 0x173340, 0x173740, 0x173640, 0x173440, 0x173940, 0x173a40,
 ];
+/// Japan twin of `DIALOG_CODE` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+pub const DIALOG_CODE_JP: [u32; 19] = [
+	0x173140, 0x173540, 0x1736c0, 0x1731c0, 0x173240, 0x173540, 0x173840, 0x173140, 0x1738c0, 0x173240,
+	0x173540, 0x173ac0, 0x173540, 0x1733c0, 0x173840, 0x1736c0, 0x1734c0, 0x1739c0, 0x173ac0,
+];
 
 /// The dialog on screen in game mode `mode` of `level` (`rd` reads EE RAM), None outside mode 4.
 pub fn dialog_on(rd: &dyn Fn(u32) -> u32, level: u32, mode: u32) -> Option<Screen> {
-	(mode == 4).then(|| (*crate::retail::disc::pick(&DIALOG_CODE, &DIALOG_CODE_USA)).get(level as usize)).flatten().map(|&a| dialog(rd(a)))
+	(mode == 4).then(|| (*crate::retail::disc::pick3(&DIALOG_CODE, &DIALOG_CODE_USA, &DIALOG_CODE_JP)).get(level as usize)).flatten().map(|&a| dialog(rd(a)))
 }
 
 /// A hint line's role.
@@ -138,6 +143,15 @@ pub const HINTS: [(u16, u16, Role); 10] = [
 	(0x4eef, CIRCLE, Role::Alt),       // '\x11 Play Infobot'
 ];
 
+/// JP text id of "[CIRCLE] Select file" (the same number as PAL's "[CROSS] Select file").
+const JP_SELECT_FILE: u16 = 0x4f27;
+/// JP "[CIRCLE]/[CROSS] Select file" (disc id 0x4f28, run-time id 0x6028): the title and in-level Save / Load lists, either button selects.
+const JP_EITHER_SELECT: u16 = (super::text_ids_jp::JP_ONLY + 0x28) as u16;
+/// "Continue without saving" (PAL "[CIRCLE] ...", JP disc id 0x5288 = "[CROSS] ...", run-time id 0x5232 on both discs).
+const NO_SAVE: u16 = 0x5232;
+/// "Exit" ('\x12 Exit', Triangle), the last record of both lists' legend items.
+const EXIT: u16 = 0x4ee0;
+
 /// The key table of the menu `m` (in the title front end, whose page ids are its own, only the hints count). The hints are
 /// the hint items and any item that lists only hint texts: New Game's overwrite confirm in the front end (page 0x1d4db8,
 /// id 0x1a) shows '\x11 Yes' 0x524f / '\x12 No' 0x524b as the two records of one label item [C, front_mirror.rs P_OVERWRITE],
@@ -156,6 +170,24 @@ pub fn screen(m: &MenuSnap) -> Screen {
 				}
 			}
 		}
+	}
+	// [b24 K] Japan swaps the slot list's buttons [C, decomp/notes/jp_v102.md "Front-end confirm buttons"]: the New Game / save-type list
+	// (legend item [0x4f27 "[CIRCLE] Select file", 0x5232 "[CROSS] Continue without saving", 0x4ee0 Exit]; PAL 0x2233d4 Cross selects,
+	// JP 0x225868 Circle selects, JP 0x225884 Cross continues WITHOUT saving) and the Save / Load lists ([0x6028 "[CIRCLE]/[CROSS] Select
+	// file", 0x4ee0], either button selects). So on Japan Enter / Space / a click press Circle there, and Tab presses Cross where the
+	// legend offers "Continue without saving" (on PAL that row is Circle = G). Before: Enter on the JP New Game list started with no save.
+	if super::disc::jp() {
+		let slot_list = m.items.iter().find(|i| i.texts.first() == Some(&JP_SELECT_FILE) || i.texts == [JP_EITHER_SELECT, EXIT]);
+		if let Some(it) = slot_list {
+			s.confirm = CIRCLE;
+			if it.texts.contains(&NO_SAVE) {
+				s.alt = CROSS;
+			}
+		}
+	} else if m.items.iter().any(|i| i.texts.first() == Some(&JP_SELECT_FILE) && i.texts.contains(&NO_SAVE)) {
+		// [b25] PAL / USA: the same list's "Continue without saving" is Circle (0x2233f0), so Tab reaches it on every disc (the Modern
+		// title cards route Tab to `alt`; review B24 B m1).
+		s.alt = CIRCLE;
 	}
 	if !m.front {
 		if let Some(&(_, c, b, a, st)) = TABLE.iter().find(|r| r.0 == m.id) {
@@ -311,6 +343,14 @@ impl Layer {
 
 #[cfg(test)]
 mod tests {
+	/// [JP gaps] address audit (scratch_jp\rc1\handoff_ADDR.md, addr_proof_jp.py per level) [C]: every JP dialog-code word is the PAL one + 0x100.
+	#[test]
+	fn dialog_code_jp_is_pal_plus_0x100() {
+		for (lv, (p, j)) in DIALOG_CODE.iter().zip(DIALOG_CODE_JP.iter()).enumerate() {
+			assert_eq!(*j, p + 0x100, "level {lv}");
+		}
+	}
+
 	use super::super::mouse_menu::Item;
 	use super::super::mouse_menu::{DOWN, LEFT, RIGHT, UP};
 	use super::*;
@@ -355,6 +395,45 @@ mod tests {
 		let mut fo = front(page(OVERWRITE, &[]));
 		fo.items.push(Item { addr: 0x200, slot: 3, rect: [0, 0, 10, 10], kind: Kind::Label { rows: vec![(5.0, false), (10.0, false)], rowh: 5.0, cursor: 0 }, texts: vec![0x524f, 0x524b], planet_texts: Vec::new() });
 		assert_eq!((screen(&fo).confirm, screen(&fo).back), (CIRCLE, TRIANGLE));
+		// [b24 K] The real slot-list legend items [C: RAC_MENU_LOG runs b24\K\runs ng_enter / load_log, page 0x1f]: JP swaps the buttons.
+		let label = |id: u32, texts: &[u16]| {
+			let mut p = front(page(id, &[]));
+			p.items.push(Item { addr: 0x1d4f68, slot: 0, rect: [0, 0, 10, 10], kind: Kind::Label { rows: vec![(5.0, false)], rowh: 5.0, cursor: 0 }, texts: texts.to_vec(), planet_texts: Vec::new() });
+			p
+		};
+		// The New Game list and the save-type list show the same legend item (review B24 B m2: the real JP save-type page lists
+		// [0x4f27, 0x5232, 0x4ee0] too); `two_texts` is a synthetic slot legend without the continue row.
+		let new_game = label(0x1f, &[0x4f27, 0x5232, 0x4ee0]);
+		let two_texts = label(0x1f, &[0x4f27, 0x4ee0]);
+		let load = label(0x1f, &[0x6028, 0x4ee0]);
+		for p in [&two_texts, &load] {
+			assert_eq!((screen(p).confirm, screen(p).back, screen(p).alt), (CROSS, TRIANGLE, 0), "PAL keeps Cross: {:x?}", p.items[0].texts);
+		}
+		// [b25] PAL: Cross selects, Circle (= Tab) continues without saving.
+		assert_eq!((screen(&new_game).confirm, screen(&new_game).back, screen(&new_game).alt), (CROSS, TRIANGLE, CIRCLE));
+		assert_eq!(key_for(&screen(&new_game), CIRCLE, false), Some("Tab"));
+		assert_eq!(key_for(&screen(&new_game), CROSS, false), Some("Enter"));
+		// [b26 T, review B25 B n3] USA: the text bank of the USA disc (SCUS-97199, all_text.bin = TOC 0x1528: 308 sectors at LBA 18179) has
+		// "\x10 Select file" at entry 392 (id 0x4f27) and "\x11 Continue without saving" at entry 1150 (id 0x5232), the same entries
+		// and ids as PAL [C, read from both discs 2026-12-08], so the PAL rule applies unchanged.
+		super::super::disc::tests::as_usa(|| {
+			assert_eq!((screen(&new_game).confirm, screen(&new_game).back, screen(&new_game).alt), (CROSS, TRIANGLE, CIRCLE), "USA = PAL");
+			assert_eq!((screen(&two_texts).confirm, screen(&two_texts).alt), (CROSS, 0));
+			assert_eq!(key_for(&screen(&new_game), CIRCLE, false), Some("Tab"));
+		});
+		super::super::disc::tests::as_jp(|| {
+			assert_eq!((screen(&new_game).confirm, screen(&new_game).back, screen(&new_game).alt), (CIRCLE, TRIANGLE, CROSS), "JP New Game / save type: Enter selects (Circle), Tab continues without saving (Cross)");
+			assert_eq!((screen(&two_texts).confirm, screen(&two_texts).alt), (CIRCLE, 0));
+			assert_eq!((screen(&load).confirm, screen(&load).alt), (CIRCLE, 0), "JP Load list: either button, Enter = Circle");
+			assert_eq!(key_for(&screen(&new_game), CROSS, false), Some("Tab"));
+			assert_eq!(key_for(&screen(&new_game), CIRCLE, false), Some("Enter"));
+			// An in-level Load list (page id 0x1e, not front): the same legend item.
+			let mut lv = label(0x1e, &[0x6028, 0x4ee0]);
+			lv.front = false;
+			assert_eq!(screen(&lv).confirm, CIRCLE);
+			// The old synthetic one-text item is no slot list's legend item of the real pages, but still the same rule (first text 0x4f27).
+			assert_eq!(screen(&label(0x1f, &[0x4f27])).confirm, CIRCLE);
+		});
 		// A label that also lists other texts is no legend.
 		fo.items[0].texts.push(0x4f27);
 		assert_eq!(screen(&fo).confirm, CROSS);

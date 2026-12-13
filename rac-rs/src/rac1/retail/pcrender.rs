@@ -44,7 +44,7 @@ pub fn set_from_ui(mem: &mut ee_oracle::mem::Mem, opts: &mut PcOptions, dx12: bo
 }
 
 /// The suffix of a classic value that applies after a restart (also the Frame Generation row's, pcfgen.rs).
-pub(super) const RESTART: [&str; 5] = [" - restart", " - relancer", " - Neustart", " - reiniciar", " - riavvio"];
+pub(super) const RESTART: [&str; 5] = [" - restart", " - relancer", " - Neustart", " - reinicio", " - riavvio"];
 
 /// The value text of the row in language `l` (En Fr De Es It); a value that differs from the running API says restart.
 pub fn value_text(dx12: bool, l: usize) -> Vec<u8> {
@@ -67,7 +67,7 @@ mod tests {
 		assert_eq!(value_text(true, 2), b"DirectX 12 - Neustart");
 		note_running(true);
 		assert_eq!(value_text(true, 0), b"DirectX 12");
-		assert_eq!(value_text(false, 3), b"Vulkan - reiniciar");
+		assert_eq!(value_text(false, 3), b"Vulkan - reinicio");
 		note_running(false);
 	}
 }

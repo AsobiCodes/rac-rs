@@ -30,6 +30,8 @@ use std::sync::{Arc, OnceLock};
 pub const MODULE_BASE: u32 = 0x99fa0;
 /// First level-bank handle of a fresh machine (the EE keeps it in 0x15ed5c).
 pub const FIRST_LEVEL_HANDLE: u32 = 0x0019_ce00;
+/// [b127 R2] The next five address constants (and the stream count) are the PAL R&C1 numbers only (tests, gate); the runtime reads `rc1core::c()`, which
+/// follows the disc (JP = PAL + 0x100). Never use them in a path that can run on another disc.
 /// EE word holding the level bank's handle, and the EE byte holding the level number.
 pub const LEVEL_HANDLE_WORD: u32 = 0x15ed5c;
 pub const LEVEL_NUMBER_BYTE: u32 = 0x15ed84;
@@ -399,7 +401,7 @@ impl Inner {
         let rd = |a: u32| u32::from_le_bytes(ee[a as usize..a as usize + 4].try_into().unwrap());
         let (core, _calls) = CoreMix::boot_init();
         self.core = core;
-        let mono = (rd(OPTION_WORD) == 0) as i16;
+        let mono = (rd(crate::rc1core::c().snd_option) == 0) as i16;
         self.drv.voices.set_out_mode(mono);
         self.core.set_out_mode(mono);
         self.drv.voices.apply_boot_config();
@@ -409,7 +411,7 @@ impl Inner {
         self.cid81(2, 4);
         self.stream_init(STREAM_COUNT, STREAM_BUFFER);
         for g in 0..6 {
-            self.drv.voices.set_group_volume(g, rd(GROUP_VOLUMES + 4 * g as u32) as i32);
+            self.drv.voices.set_group_volume(g, rd(crate::rc1core::c().snd_group_volumes + 4 * g as u32) as i32);
         }
         self.drv.voices.take_events();
     }
@@ -464,7 +466,7 @@ impl Inner {
         me.vb = vb;
         me.drv.core.tick = tick_of(vb);
         me.drv.voices.tick = me.drv.core.tick;
-        if cold || ee.len() < 0x15ee00 {
+        if cold || ee.len() < crate::rc1core::c().snd_ee_min {
             return me;
         }
         me.boot(ee);
@@ -490,8 +492,8 @@ impl Inner {
         // the level bank's handle (EE word 0x15ed5c), and the boot path loaded that bank from the level's own disc section, so take
         // it from the disc by the EE level number (EE byte 0x15ed84, the isolvl index) under that handle.
         if !me.banks.entries().iter().any(|e| e.1 == BankKind::Level) {
-            let h = u32::from_le_bytes(ee[LEVEL_HANDLE_WORD as usize..LEVEL_HANDLE_WORD as usize + 4].try_into().unwrap());
-            let lvl = ee[LEVEL_NUMBER_BYTE as usize] as u32;
+            let h = u32::from_le_bytes(ee[crate::rc1core::c().snd_level_handle as usize..crate::rc1core::c().snd_level_handle as usize + 4].try_into().unwrap());
+            let lvl = ee[crate::rc1core::c().level as usize] as u32;
             if (0x0010_0000..0x0020_0000).contains(&h) && me.banks.get(h).is_none() {
                 if let Some(c) = cands.iter().find(|c| c.level == Some(lvl)) {
                     me.add_bank(BankKind::Level, c.bank.clone(), Some(h));
@@ -505,10 +507,10 @@ impl Inner {
         me.adopt_driver(iop, vb, sv.as_deref());
         // Streams (position 0, EE handle kept); the first sound lba is not in the struct, so the length is unknown.
         let now = me.tick();
-        for ch in STREAM_CHANNELS {
+        for ch in crate::rc1core::c().snd_streams {
             let h = u32::from_le_bytes(ee[ch as usize..ch as usize + 4].try_into().unwrap());
             if h != 0 && h != u32::MAX {
-                if ch == STREAM_CHANNELS[0] && me.adopt_music(ee, h, now) {
+                if ch == crate::rc1core::c().snd_streams[0] && me.adopt_music(ee, h, now) {
                     continue;
                 }
                 let Inner { streams, drv, .. } = &mut me;
@@ -525,9 +527,9 @@ impl Inner {
     /// savestate]. False when the file or the disc is not available (the stream then only holds its voice).
     fn adopt_music(&mut self, ee: &[u8], h: u32, now: u32) -> bool {
         let w16 = |o: u32| u16::from_le_bytes(ee[o as usize..o as usize + 2].try_into().unwrap());
-        let ch = STREAM_CHANNELS[0];
+        let ch = crate::rc1core::c().snd_streams[0];
         let (track, vol, flags, state) = (w16(ch + 4) as i16, w16(ch + 6) as i32, w16(ch + 8), w16(ch + 0xa));
-        let lba_of = |slot: usize| u32::from_le_bytes(ee[SLOT_LBAS as usize + 4 * slot..SLOT_LBAS as usize + 4 * slot + 4].try_into().unwrap());
+        let lba_of = |slot: usize| u32::from_le_bytes(ee[crate::rc1core::c().snd_slot_lbas as usize + 4 * slot..crate::rc1core::c().snd_slot_lbas as usize + 4 * slot + 4].try_into().unwrap());
         let slot = (track.max(0) as usize + 1).min(14);
         let lba = Some(lba_of(slot)).filter(|&l| l != 0).unwrap_or_else(|| lba_of(track.max(0) as usize));
         if lba == 0 {

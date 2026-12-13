@@ -53,6 +53,8 @@
 //! Known limits: copies drop no bolts (uid -1); a quick load (F9) made while copies live restores held slots the table no longer knows
 //! (they stay held until a death or level load); copies are not on the level's authored group lists.
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use ee_oracle::cpu::Cpu;
 use rac_engine::omni::host::HostState;
 use std::collections::{BTreeMap, HashMap};
@@ -160,7 +162,7 @@ pub struct SrcInfo {
 	pub row: Pair,
 	pub snapshot: Pair,
 	pub class: u16,
-	/// [b107 C5] The USA disc (rule A is PAL only).
+	/// [b107 C5] The USA disc (rule A is PAL only); also set on the JAPAN disc (`plan`).
 	pub usa: bool,
 }
 
@@ -184,7 +186,7 @@ pub fn mission_pairs(ram: &[u8], level: i32, usa: bool, s: u8) -> (Pair, Pair) {
 		(Some(a), Some(b)) => Pair::Bytes(a, b),
 		_ => Pair::Unknown,
 	};
-	let row = if (0..=LEVEL_MAX).contains(&level) { bytes(MISSION_ROWS + level as u32 * 16) } else { Pair::Unknown };
+	let row = if (0..=LEVEL_MAX).contains(&level) { bytes(va(MISSION_ROWS) + level as u32 * 16) } else { Pair::Unknown };
 	let snapshot = match (level == UMBRIS, usa) {
 		(false, _) => Pair::NotRead,
 		(true, false) => bytes(UMBRIS_SNAPSHOT_PAL),
@@ -502,13 +504,39 @@ struct Plan {
 	mission: u8,
 }
 
+// Skid's mission decrements exact-zero counters. The owner here is a placement index,
+// so the pointer scan in plan() cannot detect it. Only copy explicitly unowned wildlife.
+fn aridia_quest_member(ram: &[u8], level: i32, class: u16, pvar: u32, size: u32) -> bool {
+	let off = match (level, class) {
+		(2, 580) => 0x288,
+		(2, 668) => 0xe0,
+		_ => return false,
+	};
+	size < off + 4 || pvar.checked_add(off).and_then(|a| r32(ram, a)) != Some(u32::MAX)
+}
+
+#[test]
+fn mastery149_aridia_owner_index() {
+	let mut ram = [0u8; 0x300];
+	for (class, off) in [(580, 0x288usize), (668, 0xe0)] {
+		ram[off..off + 4].copy_from_slice(&665u32.to_le_bytes());
+		assert!(aridia_quest_member(&ram, 2, class, 0, 0x300));
+		assert!(!aridia_quest_member(&ram, 3, class, 0, 0x300));
+		ram[off..off + 4].fill(0xff);
+		assert!(!aridia_quest_member(&ram, 2, class, 0, 0x300));
+		assert!(aridia_quest_member(&ram, 2, class, 0, off as u32));
+	}
+	assert!(!aridia_quest_member(&ram, 2, 123, 0, 0));
+}
+
 fn plan(ram: &[u8], src: u32) -> Result<Plan, String> {
 	let p = pool(ram).ok_or("the moby pool is not readable")?;
 	if src <= p.first || src >= p.start || (src - p.first) % SLOT != 0 {
 		return Err("not a placed moby".into());
 	}
 	let level = level_word(ram);
-	let s = info(ram, src, level, usa()).ok_or("not readable")?;
+	// JAPAN takes the USA (not proven) side of the PAL-only rules: Umbris snapshot unknown, no Rilgar rowless list, no rule A.
+	let s = info(ram, src, level, usa() || crate::retail::disc::jp()).ok_or("not readable")?;
 	if let Some(why) = refuse_reason(&s) {
 		return Err(why);
 	}
@@ -519,6 +547,9 @@ fn plan(ram: &[u8], src: u32) -> Result<Plan, String> {
 	let live = live_mobys(ram, &p);
 	let layout = placed_sizes(ram, &p, level);
 	let size = pvar_size(&layout, pvar, s.class)?;
+	if aridia_quest_member(ram, level, s.class, pvar, size) {
+		return Err("Aridia sandshark mission member".into());
+	}
 	let k = slots_for(size);
 	if k > K_MAX {
 		return Err(format!("pvar 0x{size:x} bytes is over {K_MAX} slots"));

@@ -273,6 +273,20 @@ impl Vu1 {
         }
     }
 
+    /// [b126 F2] `RAC_PERF_VU=1`: the counters of VU1AOT=diff (same line as R&C1's efx_vu.rs), every 200th call (the GS pipe's field
+    /// loop, gsfull/pipe.rs) and its first 3. Off without the variable.
+    pub fn perf_print(&self) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if !*ON.get_or_init(|| std::env::var_os("RAC_PERF_VU").is_some()) {
+            return;
+        }
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n % 200 < 3 {
+            eprintln!("perf: vu1 runs {} pairs {} native {} bails {} interp(not covered) {} compared {} differed {} bail_at {:?} {:?}", self.st.runs, self.st.pairs, self.aot.native, self.aot.bails, self.aot.interp, self.aot.compared, self.aot.differed, self.aot.bail_at, self.diff_log);
+        }
+    }
+
     /// Micro memory (2048 pairs, lower word in the low half).
     pub fn micro(&self) -> &[u64] {
         &self.micro
@@ -677,11 +691,7 @@ impl Vu1 {
         };
         let flag = |c: &Vu1, k: usize| c.vi[k];
         match opc {
-            0x00 => {
-                let a = qaddr(self, is, imm11);
-                let v = self.data[a];
-                wvf(self, ready, it, v, dest);
-            }
+            0x00 => { let v = self.data[qaddr(self, is, imm11)]; wvf(self, ready, it, v, dest); } // LQ
             0x01 => {
                 let a = qaddr(self, it, imm11);
                 let s = self.vf[is];
@@ -745,9 +755,11 @@ impl Vu1 {
                 self.set_vi(it, ((pc + 16) / 8) as u32);
                 return Ok(Some(target()));
             }
-            0x24 => return Ok(Some(((bvi(self, is) as usize) * 8) & 0x3ff8)),
+            // JR / JALR read their register fresh, not the branch hazard's backup (PCSX2: only the conditional branches take
+            // the backup). Site: 0x22f0 IADDIU vi01, vi03, 5 + 0x22f8 JALR vi15, vi01 of the moby polygon clipper (prog 11).
+            0x24 => return Ok(Some(((vi(self, is) as usize) * 8) & 0x3ff8)),
             0x25 => {
-                let t = ((bvi(self, is) as usize) * 8) & 0x3ff8;
+                let t = ((vi(self, is) as usize) * 8) & 0x3ff8;
                 self.set_vi(it, ((pc + 16) / 8) as u32);
                 return Ok(Some(t));
             }
@@ -985,5 +997,56 @@ impl<S: Path1> Path1 for Tee<'_, S> {
         if let Some(s) = self.inner.as_mut() {
             s.xgkick(data, addr);
         }
+    }
+}
+
+#[cfg(test)]
+mod jr_tests {
+    use super::*;
+
+    struct NoSink;
+    impl Path1 for NoSink {
+        fn xgkick(&mut self, _: &[[u32; 4]], _: usize) {}
+    }
+
+    const UP_NOP: u64 = 0x0000_02ff;
+    const LO_NOP: u64 = 0x8000_033c;
+    fn pair(lo: u32, hi: u64) -> u64 {
+        (hi << 32) | lo as u64
+    }
+    fn iaddiu(it: u32, is: u32, imm: u32) -> u32 {
+        (0x08 << 25) | (it << 16) | (is << 11) | (imm & 0x7ff)
+    }
+
+    /// [b126 m2] A JR / JALR right after the IADDIU that writes its register jumps to the FRESH value (PCSX2: only the conditional
+    /// branches take the hazard's backup; site 0x22f0 / 0x22f8 of prog 11). The old rule would jump to the backup (pair 0x20).
+    fn run_jump(jump: u32) -> Vu1 {
+        let mut vu = Vu1::new(&[], &[]);
+        vu.br_hazard = true;
+        vu.vi[1] = 0x20; // the backup value: its target (pair 0x20) holds the failure marker
+        let mut prog = vec![(LO_NOP as u32, UP_NOP); 0x30];
+        prog[0] = (iaddiu(1, 0, 0x10), UP_NOP); // vi01 = 0x10 (pair 0x10)
+        prog[1] = (jump, UP_NOP);
+        prog[2] = (iaddiu(2, 0, 1), UP_NOP); // the delay slot runs
+        prog[0x10] = (iaddiu(3, 0, 7), UP_NOP | 0x4000_0000); // the fresh target: marker + E bit
+        prog[0x20] = (iaddiu(4, 0, 9), UP_NOP); // the stale target
+        let pairs: Vec<u64> = prog.iter().map(|&(lo, hi)| pair(lo, hi)).collect();
+        vu.mpg(0, &pairs);
+        let mut p = Pipe::fresh(0, 0);
+        vu.interp(&mut p, 0, 0, &mut NoSink).unwrap();
+        vu
+    }
+
+    #[test]
+    fn jr_reads_the_fresh_register_not_the_hazard_backup() {
+        let vu = run_jump(0x24 << 25 | (1 << 11));
+        assert_eq!((vu.vi[2], vu.vi[3], vu.vi[4]), (1, 7, 0), "delay slot ran, fresh target reached, stale target not");
+    }
+
+    #[test]
+    fn jalr_reads_the_fresh_register_and_links_the_return_pair() {
+        let vu = run_jump(0x25 << 25 | (15 << 16) | (1 << 11));
+        assert_eq!((vu.vi[2], vu.vi[3], vu.vi[4]), (1, 7, 0));
+        assert_eq!(vu.vi[15], (8 + 16) / 8, "link = the pair after the delay slot");
     }
 }

@@ -47,9 +47,19 @@ pub fn closing_hold(screen: Screen, closing: bool, field: u32) -> bool {
 	holds(at.load(Ordering::Relaxed), field)
 }
 
-/// Pure core of `closing_hold`: the closing field and the one after it.
+/// [b139 MF2, R78] Is `screen`'s retail menu inside its close window at `field` (the closing field and `CLOSE_TAIL` after it)? The F6
+/// badge is not drawn then: the game is still frozen for those fields, but the page is gone.
+pub fn in_close_window(screen: Screen, field: u32) -> bool {
+	holds(CLOSED_AT[screen as usize].load(Ordering::Relaxed), field)
+}
+
+/// [b139 MF, R78] Fields after the closing field that still hold the hide (the retail overlay's slide-out fragments showed at
+/// closing + 3 over the world in the build 138 frame capture, `b139\MF\p5_c.jpg`).
+const CLOSE_TAIL: u32 = 3;
+
+/// Pure core of `closing_hold` (engine `page_hold::closing_window`): the closing field and `CLOSE_TAIL` fields after it.
 fn holds(closed_at: u32, field: u32) -> bool {
-	closed_at != u32::MAX && field.checked_sub(closed_at).is_some_and(|d| d <= 1)
+	rac_engine::ui::page_hold::closing_window(closed_at, field, CLOSE_TAIL)
 }
 
 /// Pure core. `mask` = the screens switched on, `modern` = the menu style, `page_up` = the Options page is up (None = closed,
@@ -141,9 +151,9 @@ mod tests {
 	}
 
 	#[test]
-	fn hide_holds_the_closing_field_and_the_one_after() {
-		assert!(holds(112, 112) && holds(112, 113));
-		assert!(!holds(112, 114) && !holds(112, 111) && !holds(u32::MAX, 5), "later, earlier (a new level's count) or never");
+	fn hide_holds_the_closing_field_and_the_tail() {
+		assert!(holds(112, 112) && holds(112, 113) && holds(112, 115));
+		assert!(!holds(112, 116) && !holds(112, 111) && !holds(u32::MAX, 5), "later, earlier (a new level's count) or never");
 	}
 
 	#[test]

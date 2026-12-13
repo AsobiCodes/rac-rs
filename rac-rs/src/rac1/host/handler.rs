@@ -27,6 +27,7 @@
 use super::*;
 
 mod box_mouse;
+mod cine;
 mod cursor_vis;
 mod display;
 mod display_res;
@@ -116,8 +117,9 @@ impl ApplicationHandler for App {
 			}
 		}
 		let window = Arc::new(el.create_window(attrs).expect("window"));
+		rac_engine::input::test_run::no_activate(&window); // [b126 Q8] a test run's window can never become the foreground window
 		crate::runlog::set_window(&window);
-		crate::awake::focus(window.has_focus());
+		crate::awake::focus(rac_engine::input::test_run::focus(window.has_focus()));
 		crate::awake::minimise(window.inner_size().width == 0 || window.inner_size().height == 0);
 		crate::loadlog::say(|| "host: window created".into());
 		crate::retail::gpu_capture_expect_window(); // the GS capture waits for this window's device (it shares it)
@@ -137,6 +139,9 @@ impl ApplicationHandler for App {
 	}
 
 	fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+		if rac_engine::input::test_run::drop_device_event(&event) {
+			return; // [b126 Q8] a hidden test run never reads the real mouse (engine/input/test_run.rs)
+		}
 		if let DeviceEvent::MouseMotion { delta } = event {
 			crate::retail::prompts::note_mouse_motion(delta.0, delta.1);
 			cursor_vis::raw_motion(delta.0, delta.1);
@@ -169,10 +174,12 @@ impl ApplicationHandler for App {
 
 	fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, mut event: WindowEvent) {
 		if rac_engine::quit::take() { return quit_app(el); } // a menu asked to quit (engine/quit.rs): polled with every event
+		if rac_engine::input::test_run::drop_window_event(&event) { return; } // [b126 Q8] a hidden test run: no real keys, mouse or focus
 		// Button prompts follow the device: a key or mouse button press, the wheel or clear mouse movement make the keyboard the device (retail/prompts.rs).
 		crate::retail::prompts::note_window_event(&event);
 		cursor_vis::window_event(&event, self.grabbed); // The OS cursor shows only while the mouse is the device in use (cursor_vis.rs).
-		if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) { display_res::dirty(); display_res::scale_changed(&mut event); } // [PC] Resolution: maybe another monitor (a DPI change keeps a chosen size)
+		rac_engine::debug_assist::modifiers(&event);
+		rac_engine::display_res::window_event(&mut event);
 		// [PC] Aspect ratio (box_mouse.rs): a box that changed under a still cursor (the row, a resize) first moves the cursor to its
 		// place in the new box (hover, `App::cursor`, the retail aim follow); then the event with its cursor in box pixels.
 		if let Some(moved) = self.box_follow() {
@@ -316,9 +323,10 @@ impl App {
 		// F2 free camera and its own keys. Off: nothing is taken.
 		// [PC] Debug mode showcase (retail/splitview.rs): F10 split view, F11 hide HUD, F12 labels, [ ] Home \ divider.
 		// [PC] Achievements list (engine/achievements/screen.rs): F6 in the pause menu, its scroll keys while open.
-		let taken = (self.retail.is_some() && crate::retail::devtools::ui_key(k, pressed, event.repeat))
-			|| (self.retail.is_some() && crate::retail::splitview::key(k, pressed, event.repeat))
-			|| crate::achievements::ui_key(k, pressed, event.repeat, self.retail.as_ref().is_some_and(|r| r.paused()));
+		let taken = match self.retail.as_ref() {
+			Some(r) => crate::retail::input::pc_key_taken(k, pressed, event.repeat, r.paused()),
+			None => crate::achievements::ui_key(k, pressed, event.repeat, false),
+		};
 		if taken {
 			// [b85] rac-rs#115 fix attempt: a release always reaches the held-key set, so a key pressed before an overlay took the keys
 			// never stays held (a held Start / Select / R3 blocks every queued Enter / Esc on a modern page: menu_model\cmd.rs step_key).

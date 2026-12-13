@@ -35,6 +35,15 @@ fn soft_mark(i: VOut, a: f32) {
 	let q = u32(clamp(distance(i.w, u.eye.xyz) * 256.0, 0.0, 16777215.0));
 	atomicMax(&fog_soft[4u + p.y * w + p.x], ((16777215u - q) << 8u) | u32(clamp(a * 255.0 + 0.5, 1.0, 255.0)));
 }
+// [PC] b134 SN: a fogged liquid quad drawn as retail (a kept lava grid, a sea while the Enhanced water is off): viewer.rs `fs_part_fog`,
+// and the surface marked with alpha 1 (code 255; the faded texels above stay under 0.75): the fog ends at it (`soft_liquid`).
+@fragment fn fs_part_liquid(i: VOut) -> @location(0) vec4<f32> {
+	let c = textureSample(tex, samp, i.uv) * i.c;
+	let d = distance(i.w, u.eye.xyz);
+	let f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
+	let r = vec4<f32>(mix(u.fog_colour.rgb, c.rgb, f), c.a);
+	soft_mark(i, 1.0); return r;
+}
 "#;
 
 /// The volfog shader's side (bindings 11 and 12 of its group): the nearest no-Z texel at a pixel, the level's MSAA depth.
@@ -50,14 +59,40 @@ fn soft_surface(pos: vec2<f32>) -> vec2<f32> {
 	if (s == 0u) { return vec2<f32>(0.0); }
 	return vec2<f32>(f32(16777215u - (s >> 8u)) / 256.0, f32(s & 255u) / 255.0);
 }
+// [PC] b134 SN: the distance of a liquid surface drawn as retail at full-size pixel `pos` (`fs_part_liquid`: alpha code 255), 0 = none.
+// Such a quad writes no depth, so without it the fog marched under the surface to what lies below (Snivelak's lava: a pale patch
+// over the sunken rock, none where only sky lies behind).
+fn soft_liquid(pos: vec2<f32>) -> f32 {
+	let s = soft_surface(pos);
+	return select(0.0, s.x, s.y > 0.999);
+}
+// The view depth (ray parameter of `view_dir`) at which fog pixel `c`'s ray meets such a liquid, huge when none: `surface_t` of a
+// liquid the Enhanced water does not draw (scatter.rs `end_depth`).
+fn liquid_t(c: vec2<i32>) -> f32 {
+	let l = soft_liquid(vec2<f32>(c * i32(f.lin.z) * 2));
+	if (l <= 0.0) { return 1.0e30; }
+	return l / length(view_dir(vec2<f32>(c)));
+}
 "#;
 
-/// The no-Z fragment entry points that store their texel (`soft_mark`).
+/// The no-Z fragment entry points that store their faded texel (`soft_mark`).
 const STORERS: [&str; 4] = ["fs_tfrag_lt96", "fs_tie_lt64", "fs_shrub_lt12", "fs_shrub_lt96"];
+/// [b134 SN] The liquid quads' entry point (`fs_part_liquid`, gpu/part_pipes.rs `LIQUID_PIPE` / `FOG_ADD_PIPE`): stores alpha 1.
+pub(in crate::viewer) const LIQUID: &str = "fs_part_liquid";
 
 /// The device feature `level_source` uses where the adapter has it (Vulkan; DirectX 12 has none in wgpu).
 pub(in crate::viewer) fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
 	wgpu::Features::SHADER_EARLY_DEPTH_TEST & adapter.features()
+}
+
+/// Shrub TEST_1 is set once for the mesh pass. A failed texel still blends colour
+/// but must leave depth alone for the shadow casters drawn later. Billboards
+/// have their own TEST. The shader entry names retain their old suffixes.
+fn shrub_aref() -> u8 {
+	use crate::gs_state::{AFail, Cmp, GsRegs, GsState, TEST_SHRUB};
+	let state = GsState::decode(&GsRegs { test: Some(TEST_SHRUB), ..Default::default() });
+	debug_assert_eq!(state.alpha_test(), Some((Cmp::GEqual, state.test.aref, AFail::RgbOnly)));
+	state.test.aref
 }
 
 /// The level shader with the fog's no-Z texel store (gpu/setup.rs builds the plain and the bindless module from it). `early`
@@ -67,13 +102,14 @@ pub(in crate::viewer) fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
 /// (user 2026-10-25). These pipelines write no depth, so testing first only skips texels the test drops anyway; the one change is that a
 /// hidden texel no longer leaves its mark (772 of 2.2M pixels at that view, single pixels along far plant edges).
 pub(in crate::viewer) fn level_source(src: &str, early: bool) -> String {
-	let mut s = format!("{src}{WORLD}{}{}", crate::viewer::gpu::moby_add::WGSL, crate::viewer::gpu::moby_fire::wgsl());
+	let aref = crate::devtune::f32("shrub_aref", f32::from(shrub_aref()));
+	let mut s = format!("{src}\nconst SHRUB_AREF: f32 = {aref:.1};\n{WORLD}{}{}", crate::viewer::gpu::moby_add::WGSL, crate::viewer::gpu::moby_fire::wgsl());
 	if early && crate::devtune::f32("fog_early", 1.0) >= 0.5 {
-		for fs in STORERS {
+		for fs in STORERS.into_iter().chain([LIQUID]) {
 			s = s.replace(&format!("@fragment fn {fs}("), &format!("@fragment @early_depth_test(force) fn {fs}("));
 		}
 	}
-	s
+	crate::viewer::metalfx::diag::inject(s)
 }
 
 /// Whether `device` can force the early depth test (`level_source`).
@@ -91,6 +127,11 @@ pub(in crate::viewer) fn off_buffer(device: &wgpu::Device) -> wgpu::Buffer {
 /// buffer, so neither a soft mark nor the volumetric fog (`Plan` is not made): the picture keeps retail's own fog.
 pub(in crate::viewer) fn fits(size: (u32, u32), limit: u64) -> bool {
 	HEADER + size.0.max(1) as u64 * size.1.max(1) as u64 * 4 <= limit
+}
+
+/// `fits` with the diag run's extra bytes (`metalfx::diag::extra_bytes`; 0 with the diag off = `fits`).
+pub(in crate::viewer) fn fits_extra(size: (u32, u32), extra: u64, limit: u64) -> bool {
+	HEADER + size.0.max(1) as u64 * size.1.max(1) as u64 * 4 + extra <= limit
 }
 
 /// The largest soft buffer the device can make and bind: its storage binding limit, and also its `max_buffer_size` (the setup raises
@@ -129,7 +170,7 @@ impl Soft {
 	/// the header gets the size back on the off -> on edge.
 	pub(in crate::viewer) fn prepare(&mut self, device: &wgpu::Device, queue: &GatedQueue, enc: &mut wgpu::CommandEncoder, size: (u32, u32), fog: bool) -> bool {
 		let size = (size.0.max(1), size.1.max(1));
-		if !fits(size, buffer_limit(&device.limits())) {
+		if !fits_extra(size, crate::viewer::metalfx::diag::extra_bytes(size), buffer_limit(&device.limits())) {
 			return self.buf.take().is_some();
 		}
 		if let Some((b, s, live)) = &mut self.buf {
@@ -157,7 +198,7 @@ impl Soft {
 		} else if !fog {
 			return false; // no buffer yet and nothing reads one: the off buffer stays bound
 		}
-		let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("volfog soft"), size: HEADER + size.0 as u64 * size.1 as u64 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true });
+		let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("volfog soft"), size: HEADER + size.0 as u64 * size.1 as u64 * 4 + crate::viewer::metalfx::diag::extra_bytes(size), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | crate::viewer::metalfx::diag::usage(), mapped_at_creation: true });
 		if let Ok(mut head) = b.slice(..HEADER).get_mapped_range_mut() {
 			head.copy_from_slice(bytemuck::cast_slice(&[size.0, size.1, 0, 0]));
 		}
@@ -215,12 +256,28 @@ mod tests {
 		assert!(!super::fits((8192, 4608), limit), "5K at 200 %: 151 MB");
 		assert!(super::fits((8192, 4608), 1 << 30), "a larger adapter limit keeps it");
 		assert!(super::fits((0, 0), limit), "a zero size counts as 1x1");
+		// [b120 F m2] the diag run's extra bytes count; extra 0 = `fits`.
+		assert_eq!(super::fits_extra((7680, 4320), 0, limit), super::fits((7680, 4320), limit));
+		assert!(!super::fits_extra((7680, 4320), 7680 * 4320 * 4, limit), "8K with the diag plane is over 128 MiB");
 		// The 8192x8192 picture needs 268,435,472 bytes: over a 256 MiB `max_buffer_size` even when the binding limit is 512 MiB.
 		let l = wgpu::Limits { max_storage_buffer_binding_size: 512 << 20, max_buffer_size: 256 << 20, ..Default::default() };
 		assert_eq!(super::buffer_limit(&l), 256 << 20);
 		assert!(!super::fits((8192, 8192), super::buffer_limit(&l)) && super::fits((8192, 4608), super::buffer_limit(&l)));
 		let exact = 16 + 1000 * 1000 * 4;
 		assert!(super::fits((1000, 1000), exact) && !super::fits((1000, 1000), exact - 1));
+	}
+
+	#[test]
+	fn shrub_mesh_preserves_late_geometry_below_retail_aref() {
+		assert_eq!(super::shrub_aref(), 32);
+		let src = super::level_source(crate::viewer::SHADER, false);
+		for s in [src.clone(), crate::viewer::bindless::shader_source(&src)] {
+			assert_eq!(s.matches("const SHRUB_AREF: f32 = ").count(), 1);
+			for (entry, op) in [("fs_shrub_ge12", "<"), ("fs_shrub_lt12", ">=")] {
+				let body = s.split_once(&format!("fn {entry}(")).unwrap().1.split_once("\n}").unwrap().0;
+				assert!(body.contains(&format!("if (ra * 128.0 {op} SHRUB_AREF) {{ discard; }}")));
+			}
+		}
 	}
 
 	/// The level shader with the store parses and validates, plain and bindless, and every no-Z entry point stores its texel.
@@ -237,7 +294,30 @@ mod tests {
 			assert!(body[..body.find("\n}").unwrap()].contains("soft_mark(i, r.a);"), "{fs} stores its texel");
 			assert!(early.contains(&format!("@fragment @early_depth_test(force) fn {fs}(")), "{fs} tests depth first");
 		}
-		// Every entry point that stores is in STORERS (a new one would run its whole shader for hidden texels again).
-		assert_eq!(src.matches("soft_mark(i, ").count(), super::STORERS.len());
+		// Every entry point that stores is in STORERS or is LIQUID (a new one would run its whole shader for hidden texels again).
+		assert_eq!(src.matches("soft_mark(i, ").count(), super::STORERS.len() + 1);
+		assert!(early.contains(&format!("@fragment @early_depth_test(force) fn {}(", super::LIQUID)), "the liquid tests depth first");
+	}
+
+	/// [b134 SN] The liquid entry point is `fs_part_fog` plus the mark with alpha 1, and no faded storer can reach that code (255): each
+	/// discards at `ra * 128.0 >= N` with N at most 96 (alpha under 0.75, code at most 191).
+	#[test]
+	fn the_liquid_mark_is_fs_part_fog_with_a_code_of_its_own() {
+		let src = super::level_source(crate::viewer::SHADER, false);
+		let body = |name: &str| {
+			let b = &src[src.find(&format!("fn {name}(")).expect(name)..];
+			b[..b.find("\n}").unwrap()].lines().skip(1).map(str::trim).collect::<Vec<_>>()
+		};
+		let (fog, liq) = (body("fs_part_fog"), body(super::LIQUID));
+		assert_eq!(fog.len(), 4, "fs_part_fog: {fog:?}");
+		assert_eq!(&liq[..3], &fog[..3], "the same texel and fog");
+		assert_eq!(liq[3], fog[3].replace("return vec4<f32>(", "let r = vec4<f32>("), "the same colour");
+		assert_eq!(liq[4], "soft_mark(i, 1.0); return r;");
+		for fs in super::STORERS {
+			let aref = src.split_once("const SHRUB_AREF: f32 = ").unwrap().1.split_once(';').unwrap().0;
+			let b = body(fs).join("\n").replace("SHRUB_AREF", aref);
+			let n: f32 = b.split("ra * 128.0 >= ").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.trim_end_matches(')').parse().ok()).unwrap_or_else(|| panic!("{fs}: {b}"));
+			assert!(n <= 96.0, "{fs} keeps its alpha under the liquid code");
+		}
 	}
 }

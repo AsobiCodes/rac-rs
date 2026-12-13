@@ -23,12 +23,14 @@ const REV4: [u32; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
 #[inline(always)]
 pub fn mac_of(v: [u32; 4], dest: u32) -> u32 {
     use std::arch::x86_64::*;
+    // [PC] (speed, b118 K4) The lanes reversed before the movemask give the MAC layout directly (lane l at bit 3 - l),
+    // so the two runtime `REV4` lookups are gone.
     unsafe {
-        let x = _mm_loadu_si128(v.as_ptr() as *const __m128i);
+        let x = _mm_shuffle_epi32::<0x1b>(_mm_loadu_si128(v.as_ptr() as *const __m128i));
         let z = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(x, _mm_set1_epi32(0x7fff_ffff)), _mm_setzero_si128()))) as u32;
         let s = _mm_movemask_ps(_mm_castsi128_ps(x)) as u32;
-        let lm = REV4[(dest & 15) as usize];
-        REV4[(z & lm) as usize] | REV4[(s & lm) as usize] << 4
+        let d = dest & 15;
+        (z & d) | (s & d) << 4
     }
 }
 
@@ -124,26 +126,15 @@ impl Cpu {
                 u.mac = Some(mac_of(u.val, dest));
             }
             16..=19 => {
+                // [PC] (speed, b118 K4) FAST too: `vitof` is right under any MXCSR rounding (test `fast_itof_ftoi_clip`).
                 let sc = [1.0f32, 0.0625, 1.0 / 4096.0, 1.0 / 32768.0][x - 16];
-                if FAST {
-                    for l in 0..4 {
-                        u.val[l] = fpu::fout(fpu::mulss_nc(fpu::cvtsi2ss_nc(s[l] as i32), sc));
-                    }
-                } else {
-                    u.val = fpu::vitof(s, sc);
-                }
+                u.val = fpu::vitof(s, sc);
                 u.dst = ft;
                 u.reads[0] = (fs, dest);
             }
             20..=23 => {
                 let sc = [1.0f32, 16.0, 4096.0, 32768.0][x - 20];
-                if FAST {
-                    for l in 0..4 {
-                        u.val[l] = fpu::cvt_w(fpu::fout(fpu::mulss_nc(fpu::fin(s[l]), sc)));
-                    }
-                } else {
-                    u.val = fpu::vftoi(s, sc);
-                }
+                u.val = fpu::vftoi(s, sc);
                 u.dst = ft;
                 u.reads[0] = (fs, dest);
             }
@@ -153,18 +144,7 @@ impl Cpu {
                 u.reads[0] = (fs, dest);
             }
             31 => {
-                let w = fpu::fz(t[3]).abs();
-                let mut c = (clip_prev << 6) & 0xff_ffff;
-                for l in 0..3 {
-                    let v = fpu::fz(s[l]);
-                    if v > w {
-                        c |= 1 << (2 * l);
-                    }
-                    if v < -w {
-                        c |= 2 << (2 * l);
-                    }
-                }
-                u.clip = Some(c);
+                u.clip = Some(((clip_prev << 6) & 0xff_ffff) | fpu::vclip_bits(s, t[3]));
                 u.reads = [(fs, 0xe), (ft, 1), (NONE, 0)];
             }
             28 | 30 | 32..=39 => {
@@ -237,6 +217,19 @@ mod tests {
             }
             let d = rnd(&mut s) & 15;
             assert_eq!(mac_of(v, d), mac_of_ref(v, d), "mac {v:08x?} dest {d:x}");
+        }
+    }
+
+    /// b118 K4: `mac_of` (lane-reversed movemask) on every zero / sign / non-zero pattern of the 4 lanes and every dest.
+    #[test]
+    fn mac_of_exhaustive_patterns() {
+        let kinds = [0u32, 0x8000_0000, 1, 0x8000_0001, 0x3f80_0000, 0xbf80_0000, 0x7fff_ffff, 0xffff_ffff];
+        for p in 0..8usize.pow(4) {
+            let v = [kinds[p & 7], kinds[(p >> 3) & 7], kinds[(p >> 6) & 7], kinds[(p >> 9) & 7]];
+            for d in 0..16 {
+                assert_eq!(mac_of(v, d), mac_of_ref(v, d), "mac {v:08x?} dest {d:x}");
+                assert_eq!(mac_of(v, d | 0x30), mac_of_ref(v, d | 0x30), "mac high dest bits {v:08x?} dest {d:x}");
+            }
         }
     }
 }

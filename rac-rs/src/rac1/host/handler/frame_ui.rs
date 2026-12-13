@@ -41,19 +41,29 @@ impl App {
 		self.frame_vendor(); // [PC] the modern vendor shop, the same way (frame_vendor.rs)
 		self.frame_ship(); // [PC] the modern Galactic Map of the ship, the same way (frame_ship.rs)
 		self.frame_map(); // [PC] the modern planet map and mission list, last: while the Map tab opens the map it wins over the closing pause page (frame_map.rs)
+		let options = self.frame_options();
+		// ONE write of the F6 hint badge's page flag, after every producer of this frame's page scene (b24 review M1 / m1 / n3): the
+		// badge goes over the page's chrome only on a pause page (the engine adds the Modern 2.0 skin test, `ui_text::badge_over_page`).
+		use crate::modern_menu::{map_host, pause_host, ship_host, vendor_host};
+		let other = map_host::up() || vendor_host::up() || ship_host::up();
+		rac_engine::overlay::ui_text::note_pause_page(pause_picture(options, pause_host::up(), other));
+	}
+
+	/// The modern Options page's step of this frame; true = it queued a page scene over the pause menu (not over the title).
+	fn frame_options(&mut self) -> bool {
 		let refused = ui_gpu::refused();
 		modern_swallow::set_gpu_refused(refused);
 		if let Some(a) = self.audio.as_mut() {
 			ui::sound::drain(a);
 		}
-		let Some(r) = self.retail.as_ref() else { return };
+		let Some(r) = self.retail.as_ref() else { return false };
 		if r.front_ram().is_none() {
 			crate::modern_menu::title_host::set_up(false); // the front end is over: the modern title page lets go of the keys and the pad
 		}
 		let was_open = ui::is_open();
 		let request = modern_swallow::take_open();
 		if !was_open && request.is_none() {
-			return;
+			return false;
 		}
 		let pad = crate::retail::prompts::pad_peek().map(|p| host::pad_sample(p.buttons, p.sticks));
 		if !was_open {
@@ -66,8 +76,34 @@ impl App {
 		let menu_up = if host::from_title() { r.front_ram().is_some() } else { r.front_ram().is_none() && r.paused() };
 		let win = self.gpu.as_ref().map_or((1280, 720), |g| g.win_size());
 		let scene = host::step(win, pad, menu_up && !refused);
+		let queued = scene.is_some() && !host::from_title();
 		if let (Some(prims), Some(g)) = (scene, self.gpu.as_mut()) {
 			g.ui_gpu.set_scene(prims);
 		}
+		queued
+	}
+}
+
+/// Is this frame's page scene a pause page (the F6 badge's `note_pause_page`)? The PC Options page over the pause menu always is
+/// (it draws over the pause page; Original style keeps skin V2, so the badge sits centred over its 2.0 frame; Modern 1.0 keeps the
+/// left HUD badge by the engine's `skin::v2()` test). The modern pause page is one unless the planet map, the vendor or the Galactic
+/// Map is up in the same frame (the Map tab opening the map wins over the closing pause page). The pause page's closing hold counts
+/// too: its page is empty, so the badge over it is harmless. Classic style / nothing up = false.
+fn pause_picture(options: bool, pause: bool, other: bool) -> bool {
+	options || (pause && !other)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::pause_picture;
+
+	#[test]
+	fn pause_picture_rules() {
+		assert!(pause_picture(true, true, false), "the Options page over the pause page");
+		assert!(pause_picture(true, false, false), "the Options page alone (pause host given back)");
+		assert!(pause_picture(false, true, false), "the modern pause page");
+		assert!(!pause_picture(false, true, true), "the pause page's closing hold under the opening planet map");
+		assert!(!pause_picture(false, false, true), "the vendor / Galactic Map / planet map");
+		assert!(!pause_picture(false, false, false), "Classic style or nothing up");
 	}
 }

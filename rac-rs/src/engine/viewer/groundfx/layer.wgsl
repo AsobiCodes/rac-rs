@@ -67,7 +67,6 @@ fn noise(p: vec2<f32>) -> f32 {
 // rim (A), bent under a low camera. The carve and the melt are not in the shell: fs_layer traces them per pixel (D2f).
 fn lift(a: vec4<f32>) -> f32 {
 	let p = a.xyz;
-	let f = field(p.xy);
 	let m = (p.xy - g.depth.zw) / CLEAR_M;
 	var clear = 0.0;
 	if (all(m >= vec2<f32>(0.0)) && all(m < vec2<f32>(1.0))) {
@@ -76,8 +75,9 @@ fn lift(a: vec4<f32>) -> f32 {
 	let d = distance(p, g.eye.xyz);
 	let far = 1.0 - smoothstep(0.75 * g.depth.y, g.depth.y, d);
 	let keep = a.w * (1.0 - clear) * far;
-	// The lip (A) only where nothing is carved: a mark's rim ring that falls inside the next mark's wall would ridge it (D2g).
-	var h = keep * (g.depth.x + g.look.w * (1.0 + noise(p.xy / 1.5))) + keep * f.a * g.look.z * (1.0 - smoothstep(0.0, 0.08, max(f.r, f.g)));
+	// [b137] N: the shell is LIP higher than the untouched snow; the pushed-up lip of a trench (A) is traced per pixel into that room
+	// (`snow_at`), as the walls are (a vertex every 25 cm could not hold a 10 cm lip).
+	var h = keep * (g.depth.x + g.look.w * (1.0 + noise(p.xy / 1.5)) + g.look.z);
 	// A low camera never sits inside snow: within 1.2 m the layer bends down to 25 cm under it.
 	let hd = distance(p.xy, g.eye.xy);
 	let bend = 1.0 - smoothstep(0.6, 1.2, hd);
@@ -129,10 +129,46 @@ const FLOOR: f32 = 0.03;
 // The march's height tolerance (m).
 const EPS: f32 = 0.001;
 
-// The snow height over the ground at p for a shell of height h: the carve and the melt open it down to the floor.
+// [b137] N: the field with a world-anchored wobble: a slow drift (the path breathes, +-5 cm) and a fine one (a crumbly edge, +-1.7 cm).
+// Only inside a mark's wall or lip band (everywhere else the field is 0 or the full floor and a wobble changes nothing).
+fn fieldw(p: vec2<f32>) -> vec4<f32> {
+	let f0 = field(p);
+	if (max(max(f0.r, f0.g), f0.a) < 0.002 || f0.r > 0.985) {
+		return f0;
+	}
+	let wv = (vec2<f32>(noise(p * 1.1), noise(p * 1.1 + 31.7)) - 0.5) * 0.10 + (vec2<f32>(noise(p * 5.0 + 5.3), noise(p * 5.0 + 9.1)) - 0.5) * 0.035;
+	return field(p + wv);
+}
+
+// The pushed-up snow's height factor: uneven (0.55 .. 1.05) with small spilled clumps on top (to 1.35).
+fn lip_noise(p: vec2<f32>) -> f32 {
+	return min(0.55 + 0.5 * noise(p * 5.0) + 0.7 * smoothstep(0.62, 0.85, noise(p * 17.0 + 3.1)), 1.35);
+}
+
+// The snow height over the ground at p for a shell of height h: the carve and the melt open it down to the floor (a packed floor
+// where the carve stays under 1); the lip (A) piles up beside the carve, into the shell's top LIP.
 fn snow_at(p: vec2<f32>, h: f32) -> f32 {
-	let f = field(p);
-	return max(h * (1.0 - max(f.r, f.g)), FLOOR);
+	let f = fieldw(p);
+	let lip = g.look.z * smoothstep(0.05, 0.25, h);
+	var s = max((h - lip) * (1.0 - max(f.r, f.g)), FLOOR);
+	if (f.a > 0.002) {
+		s = s + lip * f.a * lip_noise(p) * (1.0 - smoothstep(0.0, 0.1, max(f.r, f.g)));
+	}
+	return min(s, max(h, FLOOR));
+}
+
+// True when nothing of the field (carve, melt, lip) lies within 16 cm of the ray's footprint: the entry point p, the middle and the
+// end of the offset `off` (where the ray meets the untouched top, [b138] SN), and 16 cm to the sides / behind.
+fn untouched(p: vec2<f32>, off: vec2<f32>) -> bool {
+	let k = 0.16;
+	var dir = vec2<f32>(1.0, 0.0);
+	if (dot(off, off) > 1e-8) {
+		dir = normalize(off);
+	}
+	let perp = vec2<f32>(-dir.y, dir.x) * k;
+	let m = p + off * 0.5;
+	let a = field(p) + field(m) + field(p + off) + field(m + perp) + field(m - perp) + field(p - dir * k);
+	return max(max(a.r, a.g), a.a) < 0.002;
 }
 
 // The world's GS fog over distance fd: 0 = all fog, 1 = none.
@@ -148,13 +184,24 @@ struct FOut {
 // The eye ray enters the shell at w. Where the field opens the layer (a trench, a melt) it marches on through the air until it
 // meets the snow surface `snow_at` (20 steps + 5 halvings), at the latest the floor. Returns the hit (w = 0: no march).
 fn trace(w: vec3<f32>, h: f32, gn: vec3<f32>) -> vec4<f32> {
-	let f0 = field(w.xy);
-	if (1.0 - max(f0.r, f0.g) > 0.999) {
-		return vec4<f32>(w, 0.0);
-	}
 	let d = normalize(w - g.eye.xyz);
 	// Height over the ground plane lost per metre along the ray.
 	let rate = -dot(gn, d) / gn.z;
+	// [b138] SN: the undisturbed top is the shell lowered by its lip room, where the EYE RAY meets it (the march finds the same point
+	// beside a mark): texture and depth then agree on both sides of the zone border, no seam ring.
+	let lipe = g.look.z * smoothstep(0.05, 0.25, h);
+	var off = vec2<f32>(0.0);
+	var tl = 0.0;
+	if (rate > 1e-4) {
+		tl = min(lipe / rate, 1.5);
+		off = d.xy * tl;
+	}
+	if (untouched(w.xy, off)) {
+		// [b139 SM] The point ON the eye ray (rv138 m1): on a slope w.z - lipe was off the ray and the shell. On level ground
+		// d.z * tl = -lipe (rate = -d.z), so the answer is the same.
+		if (rate > 1e-4) { return vec4<f32>(w + d * tl, 0.0); }
+		return vec4<f32>(w.xy, w.z - lipe, 0.0);
+	}
 	// The opened surface straight under w: the stand-in when the ray does not descend over the local ground (a slope turned away from
 	// the eye, a ledge's rounded edge) or is still in the air after 3 m; never a hole into the scene behind (D2g).
 	let under = vec4<f32>(w.xy, w.z - (h - snow_at(w.xy, h)), 1.0);
@@ -162,11 +209,11 @@ fn trace(w: vec3<f32>, h: f32, gn: vec3<f32>) -> vec4<f32> {
 		return under;
 	}
 	let tmax = max(min((h - FLOOR) / rate, 3.0), 0.01);
-	let stp = tmax / 20.0;
+	let stp = tmax / 24.0;
 	var s0 = 0.0;
 	var s1 = -1.0;
 	// EPS: the last step lands on the floor exactly (a full print opens to FLOOR); without it rounding missed it = a hole (D2g).
-	for (var k = 1; k <= 20; k = k + 1) {
+	for (var k = 1; k <= 24; k = k + 1) {
 		let s = stp * f32(k);
 		if (h - rate * s <= snow_at((w + d * s).xy, h) + EPS) {
 			s0 = s - stp;
@@ -218,12 +265,18 @@ fn fs_layer(i: LOut) -> FOut {
 		}
 		hit = t.xyz;
 		var n = gn;
+		var occ = 0.0;
 		if (t.w > 0.5) {
 			// The normal of ground + snow by differences (5 cm) over the ground slope.
 			let e = 0.05;
 			let sx = (snow_at(hit.xy + vec2<f32>(e, 0.0), i.h) - snow_at(hit.xy - vec2<f32>(e, 0.0), i.h)) / (2.0 * e);
 			let sy = (snow_at(hit.xy + vec2<f32>(0.0, e), i.h) - snow_at(hit.xy - vec2<f32>(0.0, e), i.h)) / (2.0 * e);
 			n = normalize(vec3<f32>(gn.x / gn.z - sx, gn.y / gn.z - sy, 1.0));
+			// [b137] N: a soft contact shadow where the wall rises beside the floor (the snow 15 cm uphill, 20 cm higher = full).
+			let up = vec2<f32>(sx, sy);
+			if (dot(up, up) > 1e-6) {
+				occ = clamp((snow_at(hit.xy + normalize(up) * 0.15, i.h) - snow_at(hit.xy, i.h)) / 0.2, 0.0, 1.0);
+			}
 		}
 		// The ground's texture at the hit: uv moved by the hit's xy offset through the screen Jacobian.
 		var uv = i.uv;
@@ -237,10 +290,14 @@ fn fs_layer(i: LOut) -> FOut {
 			rgb = texel * i.col;
 		}
 		// Lit relative to the ground: the untouched layer is the ground raised; walls by their slope, never black.
-		let lit = clamp(1.0 + g.light.w * (dot(n, l) - dot(gn, l)) / max(l.z, 0.2), 0.65, 1.5);
-		let fh = field(hit.xy);
+		let fh = fieldw(hit.xy);
 		let open = 1.0 - max(fh.r, fh.g);
-		rgb = rgb * lit * (1.0 - 0.18 * clamp(max(1.0 - open, fh.b), 0.0, 1.0));
+		// [b138] SN: inside a trench a wall turned from the sun gets the bounce of the snow around (floor 0.65 -> 0.80).
+		let lit = clamp(1.0 + g.light.w * (dot(n, l) - dot(gn, l)) / max(l.z, 0.2), mix(0.65, 0.80, clamp(1.0 - open, 0.0, 1.0)), 1.5);
+		// [b137] N: inside a trench the snow is cooler (blue sky light) and darker, darkest at the wall's foot and where packed.
+		let carve = clamp(1.0 - open, 0.0, 1.0);
+		rgb = rgb * mix(vec3<f32>(1.0), vec3<f32>(0.82, 0.92, 1.10), 0.6 * carve);
+		rgb = rgb * lit * (1.0 - 0.12 * carve - 0.08 * clamp(fh.b, 0.0, 1.0) - 0.15 * occ * carve);
 		// Sparse glints on the untouched top.
 		let v = normalize(g.eye.xyz - hit);
 		let cell = floor(hit * 22.0);

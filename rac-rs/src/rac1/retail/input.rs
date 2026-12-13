@@ -80,7 +80,9 @@ impl Retail {
 	fn fire_keytaps(&mut self) {
 		let (m, parked) = (self.snap.mode, fmv_bridge::waiting());
 		let (front, title) = (self.front_ram().is_some(), crate::modern_menu::title_host::up());
-		for t in self.keytap.iter_mut().filter(|t| !t.fired) {
+		let paused = self.paused();
+		let mut due = Vec::new();
+		for t in self.keytap.iter_mut().filter(|t| !t.fired && t.when != "ui") {
 			let on = match t.when.as_str() {
 				"abs" => true,
 				"movie" => parked,
@@ -95,20 +97,57 @@ impl Retail {
 			if on && t.seen >= t.n {
 				t.fired = true;
 				eprintln!("retail: keytap {:?} at {}+{} (field {})", t.key, t.when, t.n, self.fields);
-				if t.key == winit::keyboard::KeyCode::F24 {
-					// "RMB": a right click (mouse_menu::State::back).
-					self.mm.back();
-					continue;
-				}
-				// A modern screen is up (modern_menu/host.rs): the tap is its window key, press and release, as a real key reaches it
-				// through `ui_events.rs` (the retail key layer under it gets a neutral pad), so scripted runs can drive the modern pages.
-				if modern_screen_up() && crate::modern_menu::host::key(t.key, true, false) {
-					crate::modern_menu::host::key(t.key, false, false);
-					continue;
-				}
-				self.taps.insert(t.key, TAP_FIELDS);
+				due.push(t.key);
 			}
 		}
+		for k in due {
+			self.send_tap(k, paused);
+		}
+	}
+
+	/// [b129 T1] RAC_RETAIL_KEYTAP entries with WHEN `ui` (`KEY@ui+N`): N is counted in PRESENTED FRAMES (one call per window redraw,
+	/// `host/handler/frame_ticks.rs`) while a modern screen is up (pause page, title, shop, Galactic Map, planet map, options screens),
+	/// not in game polls, so several taps work inside one modern screen however its game thread idles. The count restarts when no
+	/// modern screen is up. Give the taps increasing N: `Q@ui+40;E@ui+70;E@ui+100`.
+	pub fn fire_ui_keytaps(&mut self) {
+		if !self.keytap.iter().any(|t| !t.fired && t.when == "ui") {
+			return;
+		}
+		let (up, paused) = (modern_screen_up(), self.paused());
+		let mut due = Vec::new();
+		for t in self.keytap.iter_mut().filter(|t| !t.fired && t.when == "ui") {
+			t.seen = if up { t.seen + 1 } else { 0 };
+			if up && t.seen >= t.n {
+				t.fired = true;
+				eprintln!("retail: keytap {:?} at ui+{} (field {})", t.key, t.n, self.fields);
+				due.push(t.key);
+			}
+		}
+		for k in due {
+			self.send_tap(k, paused);
+		}
+	}
+
+	/// One scripted tap goes where a real key would: a right click, a PC tool's F key, the modern screen up, else the game's key taps.
+	fn send_tap(&mut self, key: winit::keyboard::KeyCode, paused: bool) {
+		if key == winit::keyboard::KeyCode::F24 {
+			// "RMB": a right click (mouse_menu::State::back).
+			self.mm.back();
+			return;
+		}
+		// [JP21 R] F1..F12 are the window's PC keys (dev tools, split view, the F6 achievements list): a tap reaches those PC tools
+		// (`fire_f_key`, the same `pc_key_taken` call as the window handler's), not the other F-key toggles of the window handler
+		// (diag, F4 vegfx, F7 modcam, F9 smoothing, debugkeys), so scripted runs open the F6 list.
+		if fire_f_key(key, paused) {
+			return;
+		}
+		// A modern screen is up (modern_menu/host.rs): the tap is its window key, press and release, as a real key reaches it
+		// through `ui_events.rs` (the retail key layer under it gets a neutral pad), so scripted runs can drive the modern pages.
+		if modern_screen_up() && crate::modern_menu::host::key(key, true, false) {
+			crate::modern_menu::host::key(key, false, false);
+			return;
+		}
+		self.taps.insert(key, TAP_FIELDS);
 	}
 
 	/// Play: the held inputs through the live bindings (kbm). A ship fight turns the Ship layer on: there the left button is Cross
@@ -403,7 +442,7 @@ pub(super) fn pad_script() -> Vec<(u32, u32, u16, [u8; 2], Option<[u8; 2]>)> {
 /// One scripted key tap of RAC_RETAIL_KEYTAP: `KEY@WHEN+N;...`, KEY a winit name (Space, Escape, Enter; for menus Backspace, Tab,
 /// Up, Down, Left, Right, Q, E, W, S, T), WHEN `abs` (always),
 /// `movie` (a movie is playing; `movieN`: the Nth movie of the run), `scene` (game mode 2), `ship` (mode 6), `front` (the front end
-/// runs, no movie: Press Start and the title menus) or `title` (the modern title page is up, no movie); the key is tapped (`press_key`) once WHEN has held
+/// runs, no movie: Press Start and the title menus) `title` (the modern title page is up, no movie) or `ui` (b129: N counts presented frames while ANY modern screen is up, `fire_ui_keytaps`); the key is tapped (`press_key`) once WHEN has held
 /// for N consecutive polls of `tick_keys` (one per 20 ms field slot, also while a movie parks the game).
 pub(super) struct KeyTap {
 	pub(super) key: winit::keyboard::KeyCode,
@@ -432,37 +471,71 @@ fn modern_screen_up() -> bool {
 	rac_engine::ui::is_open() || title_host::up() || pause_host::up() || vendor_host::up() || ship_host::up() || map_host::up()
 }
 
-pub(super) fn keytap_script() -> Vec<KeyTap> {
+/// A RAC_RETAIL_KEYTAP key name as a key code (None = unknown). F1..F12 take the names R&C2's `pc_devtools.rs feed_key` takes
+/// (`F6` = the achievements overlay list, b20 P1).
+fn tap_key(k: &str) -> Option<winit::keyboard::KeyCode> {
 	use winit::keyboard::KeyCode as K;
+	const F: [K; 12] = [K::F1, K::F2, K::F3, K::F4, K::F5, K::F6, K::F7, K::F8, K::F9, K::F10, K::F11, K::F12];
+	if let Some(n) = k.strip_prefix('F').filter(|n| n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')) {
+		// plainly written F1..F12 only: no "F+6", no "F06" (`parse` takes a sign and leading zeros)
+		return n.parse::<usize>().ok().and_then(|n| F.get(n.wrapping_sub(1)).copied());
+	}
+	Some(match k {
+		"Space" => K::Space,
+		"Escape" => K::Escape,
+		"Enter" => K::Enter,
+		// Menu keys (menu_keys.rs) for scripted menu runs.
+		"Backspace" => K::Backspace,
+		"Tab" => K::Tab,
+		"Up" => K::ArrowUp,
+		"Down" => K::ArrowDown,
+		"Left" => K::ArrowLeft,
+		"Right" => K::ArrowRight,
+		"Q" => K::KeyQ,
+		"E" => K::KeyE,
+		"W" => K::KeyW,
+		"S" => K::KeyS,
+		"T" => K::KeyT,
+		// A right mouse click (tests of the menus' mouse back).
+		"RMB" => K::F24,
+		// Any key the Controls page can bind, by its options-file name (KeyK, Digit5, ...): remap tests.
+		_ => binds::key_from_name(k)?,
+	})
+}
+
+pub(super) fn keytap_script() -> Vec<KeyTap> {
 	let v = std::env::var("RAC_RETAIL_KEYTAP").unwrap_or_default();
 	v.split(';')
 		.filter_map(|e| {
 			let (k, w) = e.trim().split_once('@')?;
 			let (when, n) = w.split_once('+')?;
-			let key = match k {
-				"Space" => K::Space,
-				"Escape" => K::Escape,
-				"Enter" => K::Enter,
-				// Menu keys (menu_keys.rs) for scripted menu runs.
-				"Backspace" => K::Backspace,
-				"Tab" => K::Tab,
-				"Up" => K::ArrowUp,
-				"Down" => K::ArrowDown,
-				"Left" => K::ArrowLeft,
-				"Right" => K::ArrowRight,
-				"Q" => K::KeyQ,
-				"E" => K::KeyE,
-				"W" => K::KeyW,
-				"S" => K::KeyS,
-				"T" => K::KeyT,
-				// A right mouse click (tests of the menus' mouse back).
-				"RMB" => K::F24,
-				// Any key the Controls page can bind, by its options-file name (KeyK, Digit5, ...): remap tests.
-				_ => binds::key_from_name(k)?,
-			};
+			let key = tap_key(k)?;
 			Some(KeyTap { key, when: when.to_string(), n: n.parse().ok()?, seen: 0, fired: false })
 		})
 		.collect()
+}
+
+#[cfg(test)]
+mod keytap_tests {
+	use super::tap_key;
+	use winit::keyboard::KeyCode as K;
+
+	/// [b20 P1, tour D2] The F keys are tap names (a scripted F6 used to be dropped); F0 / F13 / junk are not.
+	#[test]
+	fn the_f_keys_are_tap_names() {
+		let f = [K::F1, K::F2, K::F3, K::F4, K::F5, K::F6, K::F7, K::F8, K::F9, K::F10, K::F11, K::F12];
+		for (i, k) in f.iter().enumerate() {
+			assert_eq!(tap_key(&format!("F{}", i + 1)), Some(*k));
+		}
+		assert_eq!(tap_key("F0"), None);
+		assert_eq!(tap_key("F13"), None);
+		for bad in ["F+6", "F06", "F", "F-1", "F 6", "F6x", "f6"] {
+			assert_eq!(tap_key(bad), None, "{bad}"); // [b21 L] only plainly written names
+		}
+		assert_eq!(tap_key("Space"), Some(K::Space));
+		assert_eq!(tap_key("RMB"), Some(K::F24));
+		assert_eq!(tap_key("Tab"), Some(K::Tab));
+	}
 }
 
 /// `prev` for the FIRST poll of a boot logo: every button down then counts as held from before (Space is remembered as Cross in the pad
@@ -520,4 +593,79 @@ pub fn pad_from_keys(held: impl Fn(winit::keyboard::KeyCode) -> bool, circle: bo
 	};
 	let o = kbm_glue::eval(&down, &Ctx::default());
 	(o.buttons, o.sticks)
+}
+
+/// F1..F12 (the keys the window handler gives to the PC tools before the game sees them).
+pub(crate) fn is_f_key(k: winit::keyboard::KeyCode) -> bool {
+	use winit::keyboard::KeyCode as K;
+	matches!(k, K::F1 | K::F2 | K::F3 | K::F4 | K::F5 | K::F6 | K::F7 | K::F8 | K::F9 | K::F10 | K::F11 | K::F12)
+}
+
+/// A scripted F-key tap (`fire_keytaps`): when a PC tool takes the key it gets the press and the release and the tap is spent (true);
+/// any other key, or an F key no tool wants, is left to the game's key taps (false).
+pub(crate) fn fire_f_key(k: winit::keyboard::KeyCode, paused: bool) -> bool {
+	if is_f_key(k) && pc_key_taken(k, true, false, paused) {
+		pc_key_taken(k, false, false, paused);
+		return true;
+	}
+	false
+}
+
+/// The PC key handlers a window key event reaches first (host/handler.rs `keyboard_event`): dev tools, split view, the achievements
+/// list. True = one took the key. `paused` = the game is paused (the F6 list opens from the pause menu).
+pub(crate) fn pc_key_taken(k: winit::keyboard::KeyCode, pressed: bool, repeat: bool, paused: bool) -> bool {
+	super::devtools::ui_key(k, pressed, repeat) || super::splitview::key(k, pressed, repeat) || crate::achievements::ui_key(k, pressed, repeat, paused)
+}
+
+#[cfg(test)]
+mod pc_key_tests {
+	use super::*;
+	use winit::keyboard::KeyCode as K;
+
+	#[test]
+	fn only_the_function_keys_are_routed_to_the_pc_handlers() {
+		assert!((1..=12).all(|n| is_f_key([K::F1, K::F2, K::F3, K::F4, K::F5, K::F6, K::F7, K::F8, K::F9, K::F10, K::F11, K::F12][n - 1])));
+		assert!(!is_f_key(K::KeyG) && !is_f_key(K::Enter) && !is_f_key(K::F24));
+	}
+
+	#[test]
+	fn a_function_key_no_handler_wants_is_left_to_the_game() {
+		// Process-wide switches (Debug mode, the open dev list) are shared with other tests: take their guard [b22 A, review B21 B m4].
+		let _g = crate::retail::pcopts::globals_guard();
+		// F8 belongs to no PC tool here (dev tools / split view off, no list open): not taken, so the tap reaches the pad as before.
+		assert!(!pc_key_taken(K::F8, true, false, false));
+		assert!(!pc_key_taken(K::F8, false, false, false));
+	}
+
+	/// `fire_keytaps` routes a scripted F-key tap through `fire_f_key` (a `Retail` needs the worker thread, so the routing itself is tested):
+	/// an F key a PC tool wants is spent there and never becomes a game tap; an untaken F key and every other key stay game taps.
+	#[test]
+	fn a_scripted_f_key_tap_is_spent_by_a_pc_tool_or_left_as_a_game_tap() {
+		use crate::retail::devtools;
+		let _g = crate::retail::pcopts::globals_guard();
+		// `devtools::enabled()` is also true with RAC_DEV_TOOLS=1: "dev tools off" cannot be set up then (nothing to test).
+		if std::env::var_os("RAC_DEV_TOOLS").is_some_and(|v| v == "1") {
+			return;
+		}
+		/// Restores Debug mode (and closes the dev list) whatever fails below, so a failed assert cannot leak the state into other tests.
+		struct Restore(bool);
+		impl Drop for Restore {
+			fn drop(&mut self) {
+				// Off first (puts the open list away even when Debug mode was already On at the start), then the start value.
+				devtools::set_menu(false, false);
+				devtools::set_menu(self.0, false);
+			}
+		}
+		let _restore = Restore(devtools::menu());
+		devtools::set_menu(false, false);
+		assert!(!fire_f_key(K::F1, false), "dev tools off: F1 is a game tap");
+		assert!(!fire_f_key(K::F8, false), "F8 is nobody's key");
+		assert!(!fire_f_key(K::KeyG, false) && !fire_f_key(K::F24, false), "other keys never");
+		devtools::set_menu(true, false);
+		assert!(fire_f_key(K::F1, false), "dev tools on: F1 opens the list and the tap is spent");
+		assert!(devtools::pick_open());
+		assert!(devtools::ui_key(K::Escape, true, false));
+		assert!(!devtools::pick_open());
+		assert!(!fire_f_key(K::F8, false), "still nobody's key with dev tools on");
+	}
 }

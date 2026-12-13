@@ -28,7 +28,7 @@ use crate::overlay::Quad;
 use crate::ui::atlas::Atlas;
 use crate::ui::font::FontSet;
 use crate::ui::prim::FontRole;
-use ab_glyph::{point, Font, Glyph, PxScale};
+use ab_glyph::Font;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -295,10 +295,8 @@ impl Glyphs {
 /// Rasterises `k`: (w, h, dx, dy, coverage bytes), None = no ink.
 fn raster(k: Key) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
 	let fs = FontSet::get();
-	let font = fs.font(ROLE);
-	let s = fs.px_scale(ROLE, k.em_q as f32 / 4.0);
-	let scale = PxScale { x: s.x * k.xs_q as f32 / 256.0, y: s.y };
-	let og = font.outline_glyph(Glyph { id: font.glyph_id(k.ch), scale, position: point(k.sub as f32 / SUBS, 0.0) })?;
+	// [JP] the role's face, or the fallback face for a glyph it lacks (ui/font.rs `outline`, same face as `place` measured).
+	let og = fs.outline(ROLE, k.ch, k.em_q as f32 / 4.0, k.xs_q as f32 / 256.0, k.sub as f32 / SUBS)?;
 	let b = og.px_bounds();
 	let (w, h) = ((b.max.x - b.min.x).ceil().max(0.0) as u32, (b.max.y - b.min.y).ceil().max(0.0) as u32);
 	if w == 0 || h == 0 {

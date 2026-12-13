@@ -136,7 +136,7 @@ fn seg_raw(c: &mut Cpu, lv: &Lv, a: [f32; 3], b: [f32; 3], mask: u32, keep: bool
 	c.s(5, (buf + 0x10) as i32 as i64 as u64);
 	c.s(6, mask as u64);
 	// The hero's own moby is not a wall.
-	let hero = c.mem.rd32(HERO_MOBY);
+	let hero = c.mem.rd32(crate::retail::disc::va(HERO_MOBY));
 	c.s(7, hero as i32 as i64 as u64);
 	// No collision-event record (t0 = 0, as retail's plain line tests pass): with a stale t0 the test copies 0x24 bytes from
 	// it into the event ring when it meets a moby with flag 0x4000 (FUN_001e24d8 tail), a fault when t0 holds no pointer.

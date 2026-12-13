@@ -42,7 +42,7 @@ impl Gpu {
 	/// with the view): once with the Classic flag up before the pass, once more after it so the Enhanced pass sees the real pick.
 	pub fn split_classic(&mut self, cam: &Camera, redo: &mut dyn FnMut(&mut Gpu)) {
 		use crate::splitview as sv;
-		if !sv::active() || self.scene.is_none() || !(sv::differs(crate::gfx::graphics(), self.modern_ok) || (self.modern_ok && self.has_originals())) {
+		if !sv::active() || self.scene.is_none() || !(sv::differs(crate::gfx::graphics(), self.modern_ok) || (self.modern_ok && (self.has_originals() || crate::viewer::picture_adjust::active()))) {
 			return;
 		}
 		let _s = super::profile::span("d_split");

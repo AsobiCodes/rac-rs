@@ -200,6 +200,20 @@ fn wrap_breaks_at_hyphens_and_spaces() {
 	assert!(tx::wrap_for_test(Face::Normal, "Schnellauswahl", 20.0).is_none());
 }
 
+/// Japanese labels (no spaces) break between characters; Latin labels keep the old space / hyphen breaks (the test above).
+#[test]
+fn wrap_breaks_japanese_between_characters() {
+	use super::help_ctl_font::Face;
+	let s = "一人称視点でねらう、武器を使う";
+	// The loaded picture font has no kana (width 0: one line); without it every character is 7 px wide.
+	let kana = tx::text_width(Face::Normal, "一") > 0.0;
+	let w = tx::text_width(Face::Normal, "一人称視点で");
+	let l = tx::wrap_for_test(Face::Normal, s, w.max(1.0)).expect("fits by characters");
+	assert!((l.len() >= 2 || !kana) && l.concat() == s, "{l:?}");
+	assert!(l.iter().all(|x| tx::text_width(Face::Normal, x) <= w.max(1.0)), "{l:?}");
+	assert!(l.iter().skip(1).all(|x| !x.starts_with('、')), "{l:?}");
+}
+
 /// The true worst case: every bindable controller button carries a non-default set of gameplay actions (many shifts of a
 /// round-robin spread over both controller slots): nothing is cut short in any of the six picture slots, and every extra button's
 /// name is on the picture.

@@ -28,6 +28,8 @@ mod cover;
 mod meshes; pub mod plain; // [PC] plain-mesh terrain (R&C2): vegfx/plain.rs
 pub(super) mod pipes;
 mod shader;
+mod shots; // [b126 Q5c] projectiles do not bend plants
+mod removed; // [b129 T2] RAC_VEG_REMOVED=1: positions of removed clumps
 mod spots; // [b56 Q6] pure moves out of this file
 mod leaves;
 pub mod census; // [b85 F] disc census of the leaf and ground rules (rac-rs#123)
@@ -424,6 +426,7 @@ pub struct VegFx {
 	/// The last field's hero and drawn mobys (class, position, scale), from `actors`.
 	hero: Option<[f32; 3]>,
 	objs: Vec<(u32, [f32; 3], f32)>,
+	shots: shots::ShotFilter,
 }
 
 impl VegFx {
@@ -440,7 +443,7 @@ impl VegFx {
 		let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("veg uniforms"), size: std::mem::size_of::<VegU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 		let burntex = burnmap::BurnTex::new(device);
 		let ubind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("veg"), layout: &vlayout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&burntex.view) }] });
-		VegFx { pipes, ubuf, ubind, burntex, start: std::time::Instant::now(), plan: None, src: None, job: None, draws: Vec::new(), trail: Vec::new(), hero: None, objs: Vec::new() }
+		VegFx { pipes, ubuf, ubind, burntex, start: std::time::Instant::now(), plan: None, src: None, job: None, draws: Vec::new(), trail: Vec::new(), hero: None, objs: Vec::new(), shots: Default::default() }
 	}
 
 	/// Every frame (the game's frame upload, with the particles): the hero's position (R&C1 `RetailFx::hero`) and the mobys the
@@ -452,7 +455,8 @@ impl VegFx {
 			return;
 		}
 		let near_hero = |p: [f32; 3]| hero.is_some_and(|h| (h[0] - p[0]).hypot(h[1] - p[1]) < CARRIED && (h[2] - p[2]).abs() < 2.0);
-		self.objs.extend(mobys.filter(|m| m.0 != 0 && !near_hero(m.1)));
+		let walkers = self.shots.filter(mobys.filter(|m| m.0 != 0));
+		self.objs.extend(walkers.into_iter().filter(|m| !near_hero(m.1)));
 	}
 
 	/// The touch uniforms: the trail (updated on the clock `t`) and the drawn mobys nearest the eye, largest on screen first.
@@ -974,9 +978,12 @@ fn ground_textures<'a>(scene: &TfView, terrain_chains: &'a [Option<Vec<Texture>>
 		}
 		// [b55 N3] Plain-mesh terrain (R&C2, no chains): green-tinted metal and sand are no grass (`cover::grass_like`). [b85 F] R&C1's
 		// swamp (Umbris): no plants on its metal ledges and plates (`cover::swamp_ground_like`); R&C1's other levels unchanged.
-		let shaped = if plain { cover::grass_like(img, mean) } else { !cover::is_swamp(level) || cover::swamp_ground_like(img) };
-		if (g >= 0.25 || cover::mossy(level, img)) && shaped {
-			grass.insert(t, g);
+		// [b127 RE] The shape test (two full-texture passes on R&C1) runs only for a texture the green / moss test keeps.
+		if g >= 0.25 || cover::mossy(level, img) {
+			let shaped = if plain { cover::grass_like(img, mean) } else if cover::is_swamp(level) { cover::swamp_ground_like(img) } else { cover::fragment_ground_like(img, mean) /* [b126 Q10b] rac-rs#105 */ };
+			if shaped {
+				grass.insert(t, g);
+			}
 		}
 	}
 	(terr, grass)

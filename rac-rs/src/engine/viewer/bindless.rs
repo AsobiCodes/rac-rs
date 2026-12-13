@@ -54,6 +54,8 @@ pub(super) struct Bindless {
 	pub shrub_faded: super::metalpipe::Pipes<[wgpu::RenderPipeline; 2]>,
 	/// [PC] lane tpre: the tie depth pre-pass (tiez.rs; with `indirect` only).
 	pub tiez: Option<super::tiez::TieZ>,
+	/// [PC] build 118 C1: the world depth pre-pass (worldz.rs; set by gpu/setup.rs `with_worldz`, only next to `tiez`).
+	pub worldz: Option<super::worldz::WorldZ>,
 	/// The frame's indirect draw arguments and their capacity (None: one `draw_indexed` per draw).
 	pub indirect: Option<(wgpu::Buffer, usize)>,
 }
@@ -101,6 +103,7 @@ impl Bindless {
 			layout: bl_layout,
 			// [PC] lane tpre: the tie pre-pass's maker (pipelines built on the first frame that takes it; Vulkan + NVIDIA only).
 			tiez: (multi && super::tiez::backend_ok(ai)).then(|| super::tiez::TieZ::new(super::tiez::Maker { device: device.clone(), layout: bl.layout.clone(), src, format, depth_format })),
+			worldz: None,
 			indirect: multi.then(|| (device.create_buffer(&wgpu::BufferDescriptor { label: Some("indirect draws"), size: 20 * 1024, usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }), 1024)),
 		}
 	}

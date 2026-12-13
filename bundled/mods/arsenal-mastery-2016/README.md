@@ -1,14 +1,23 @@
-# Arsenal Mastery 2016
+# Arsenal Mastery 0.8.1
 
-Weapon upgrades in the style of Ratchet & Clank (2016), for Ratchet & Clank 2 (Going Commando in the USA) on RAC-RS 2.
-Version 0.7.9. Needs the RAC-RS OmniLoader extension (switch the mod on in the launcher's Mods tab or in Options > Mods).
+One mod for R&C1 and R&C2. Choose **Options > Mods > Arsenal Mastery (Unified) > Progression** while playing.
 
-## What it does
+- **R&C3** adds 15% of the current form's base damage for each level above 1. Purchased cells go dormant. Shards still accrue.
+- **2016** unlocks more cells as you level up. Spend Shards to choose your bonuses. The previous grid and purchases return whenever you switch back.
+- Both use the same weapon XP, weapon levels and Challenge caps. **Weapon XP bar** shows the level and progress under ammo during gameplay.
+- Enemy multipliers leave Skid's mission sharks and nests untouched on Aridia. Re-enter the level from a save before the encounter if your previous session already spawned duplicates.
+
+## Updating
+
+Keep the folder name `arsenal-mastery-2016` for save compatibility. Enable only this folder. Leave `arsenal-mastery` disabled.
+
+R&C1 needs B153 or a compatible game build with embedded Mastery fields for automatic import. See INSTALL.md. Load each existing save normally. The first unified save keeps the larger XP value for each weapon from the two old versions. A new playthrough still starts fresh. Original save entries remain intact. R&C2 keeps using the game's own weapon XP. The unified curve caps the first playthrough at level 5 and Challenge Mode at level 10. Legacy perks and levels above this range do not transfer. The R&C1 wrench earns XP and receives the automatic damage bonuses in R&C3 style. It has no grid.
+
+## 2016 progression in R&C2
 
 - **Weapon levels.** Every weapon levels up from the XP it already earns in the game: levels 1 to 5 in the first playthrough
   (level 5 is where the weapon evolves), levels 6 to 10 in Challenge Mode (for most weapons level 6 needs the Mega form from
-  the vendor). With "Damage from levels" on, a levelled weapon hits harder: up to x1.24 at level 4, the evolved weapon up to
-  x1.35 at level 10.
+  the vendor).
 - **A grid per weapon, each with its own shape.** Every weapon has its own upgrade path of 30 to 40 hexagon cells (branches,
   rings, long trails: no two weapons alike), plus a few more cells for Challenge Mode. Cells next to ones you own can be bought:
   - Damage, Ammo (bigger maximum ammo), Rate of fire, Shot speed, Blast damage
@@ -94,7 +103,7 @@ in the log and does nothing.
 - Shard drops: how many Raritanium Shards enemies drop (x0.5 to x3; also scales the starting Shards).
 - Shards per enemy (at least): 0 to 3 (default 1; 0 = the random chance of version 0.5).
 - Cell prices: multiplies every cell's price (x0.5 to x2).
-- Damage from levels: on / off.
+- Progression and Weapon XP bar apply immediately.
 - Open the grid: the key (default U; G was also the game's Circle key and closed the pause menu).
 - Mouse cursor speed: speed of the cursor on the grid screen.
 - Shard counter: show the counter when you pick up Shards.
@@ -102,7 +111,7 @@ in the log and does nothing.
 
 ## On Ratchet & Clank 1
 
-The same mod runs on Ratchet & Clank 1 (PAL and NTSC-U, rac-rs build 83 or newer); it finds the game by itself.
+The same mod detects R&C1 automatically.
 
 - Weapon XP is the mod's own: every weapon earns it from the damage it deals (and a bonus on a kill; the Taunter, Decoy Glove and
   Morph-o-Ray earn it from the enemies they distract or morph). It is kept in your save. Levels 1-5 in the first game, 6-10 in
@@ -112,11 +121,6 @@ The same mod runs on Ratchet & Clank 1 (PAL and NTSC-U, rac-rs build 83 or newer
   weapons that hold ammo (not the Suck Cannon, Taunter, Walloper and Morph-o-Ray); Blast cells only on the exploding weapons.
 - Raritanium Shards drop from killed enemies: at least one each (setting), more from enemies with more health.
 - The Upgrade button on the pause Weapons page needs the build 83 exe; the open key (U) and R3 work on any exe.
-- Cannot run together with Arsenal Mastery (Ratchet & Clank 1's preinstalled mod): switch that one off in the launcher.
-
-## Cannot run with Arsenal Mastery
-
-Arsenal Mastery (the older mod) also changes the weapon levels and damage. Switch one of the two off.
 
 ## Licence
 

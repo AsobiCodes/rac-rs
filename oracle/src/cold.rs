@@ -25,6 +25,8 @@ pub const PWR_DEFAULT: u32 = 0xf;
 /// the game prints a debug line and falls back to English). The game maps the number to its own language word 0x15ed88
 /// (FUN_0023d3xx: 1 -> 0, 2 -> 2, 3 -> 4, 4 -> 3, 5 -> 5) and loads the front end's language pack for it.
 pub const OSD_ENGLISH: u32 = 1;
+/// OSD language 0 = Japanese: what a Japanese console reports; the default on the R&C1 Japan disc (one text language, slot 0).
+pub const OSD_JAPANESE: u32 = 0;
 static LANGUAGE: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The host's field counter (fields run so far), set by the game host for the thread log. Only the R&C2 host sets it; R&C1's
 /// thread log shows field 0.
@@ -78,7 +80,7 @@ pub fn language() -> u32 {
             eprintln!("cold: COLD_LANG={v:?} is not a language (en fr de es it, or the OSD number 1..5): English");
             OSD_ENGLISH
         }),
-        Err(_) => OSD_ENGLISH,
+        Err(_) => if crate::ver::jp() { OSD_JAPANESE } else { OSD_ENGLISH },
     }
 }
 
@@ -499,6 +501,15 @@ pub const HOOKS: &str = include_str!("cold_hooks.txt");
 
 /// A cold-boot machine: the ELF from the ISO in zeroed RAM, Status as at an ELF entry, pad idle.
 pub fn boot(iso_path: &str, stubs_path: &str, extra_hooks: Option<&str>) -> Result<(Cpu, Kernel), String> {
+    let r = boot_inner(iso_path, stubs_path, extra_hooks);
+    if r.is_err() {
+        // b122 A3: an error before `Mem::new` must not leave the write-watch request set on this thread.
+        crate::mem::watch::clear_next();
+    }
+    r
+}
+
+fn boot_inner(iso_path: &str, stubs_path: &str, extra_hooks: Option<&str>) -> Result<(Cpu, Kernel), String> {
     let mut iso = std::fs::File::open(iso_path).map_err(|e| format!("iso {iso_path}: {e}"))?;
     // The disc (PAL SCES_509.16 or USA SCUS_971.99) and the video mode the game will pick from SYSTEM.CNF.
     crate::ver::from_iso(iso_path);
@@ -577,6 +588,17 @@ pub fn stub(c: &mut Cpu, pc: u32) -> bool {
     r
 }
 
+/// [PC] b115 F2 (RV114 m2): whether `stub` does any work at `pc` (`stub_k`'s two ways in: a kernel pc it serves, a hooked pc). False:
+/// `stub` answers false at once, so `Cpu::stub` enters its `Cold` host-call mark (hostmark.rs) only when this is true. Keep it in step
+/// with the two tests at the top of `stub_k`.
+pub fn busy(k: &Kernel, pc: u32) -> bool {
+    if pc >= 0x8000_0000 {
+        !k.hooks_only && matches!(pc, 0x8000_0200 | 0x8000_0204 | TRAMP)
+    } else {
+        k.hooked[(pc >> 2) as usize & 0x7f_ffff]
+    }
+}
+
 fn stub_k(c: &mut Cpu, k: &mut Kernel, pc: u32, hand: &mut bool) -> bool {
     if pc >= 0x8000_0000 {
         if k.hooks_only {
@@ -644,7 +666,8 @@ fn stub_k(c: &mut Cpu, k: &mut Kernel, pc: u32, hand: &mut bool) -> bool {
         if let Some(&v) = k.rules_ret.get(&pc) {
             let sig_ok = k.ret_sig.get(&pc).is_none_or(|&(w0, w1)| c.mem.rd32(pc) == w0 && c.mem.rd32(pc + 4) == w1);
             if sig_ok {
-                if c.rec.as_ref().is_some_and(|t| t.has_hand(pc)) {
+                // b118 F (RV117 m2): a real hand, not the ORACLE_FNPROF profile bit (set at every compiled entry).
+                if c.rec.as_ref().is_some_and(|t| t.has_real_hand(pc)) {
                     *hand = true;
                     return true;
                 }
@@ -746,7 +769,7 @@ impl Kernel {
     pub fn fresh(extra_hooks: Option<&str>) -> Kernel {
         let mut k = Kernel::default();
         let mut hk = vec![false; 1 << 23];
-        read_hooks(if crate::ver::rc2() { crate::rc2::hooks() } else { HOOKS }, &mut k, &mut hk);
+        read_hooks(if crate::ver::rc2() { crate::rc2::hooks() } else if crate::ver::jp() { crate::rc1core::HOOKS_JP } else { HOOKS }, &mut k, &mut hk);
         if let Some(p) = extra_hooks {
             if let Ok(t) = std::fs::read_to_string(p) {
                 read_hooks(&t, &mut k, &mut hk);
@@ -790,6 +813,34 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::parse_language;
+
+    #[test]
+    fn busy_is_false_wherever_the_stub_does_nothing() {
+        use super::{busy, stub_k, Kernel, TRAMP};
+        let mut c = crate::cpu::Cpu::new(crate::mem::Mem::new());
+        let mut full = Kernel { hooked: vec![false; 1 << 23], ..Default::default() };
+        full.hooked[0x12340 >> 2] = true;
+        let only = Kernel::hooks_only("");
+        // b116 F3 (RV115 n2): a savestate machine's hook rules (hooks_only) with a hooked pc: busy there, never at the kernel pcs.
+        let mut hooked_only = Kernel::hooks_only("");
+        hooked_only.hooked[0x12340 >> 2] = true;
+        for (k, kernel, hooked) in [(full, true, true), (only, false, false), (hooked_only, false, true)] {
+            let mut k = k;
+            for pc in [0x8000_0200, 0x8000_0204, TRAMP] {
+                assert_eq!(busy(&k, pc), kernel, "{pc:08x}");
+            }
+            assert_eq!(busy(&k, 0x12340), hooked, "the hooked pc");
+            if !hooked {
+                let mut hand = false;
+                assert!(!stub_k(&mut c, &mut k, 0x12340, &mut hand) && !hand, "an unhooked pc: no work");
+            }
+            for pc in [0x8000_0000u32, 0x8000_0208, 0x8000_0400, 0x9fc0_0000, 0x0010_0000, 0x0012_3450, 0x01ff_fffc] {
+                assert!(!busy(&k, pc), "{pc:08x}");
+                let mut hand = false;
+                assert!(!stub_k(&mut c, &mut k, pc, &mut hand) && !hand, "{pc:08x}: not busy = no work");
+            }
+        }
+    }
 
     #[test]
     fn language_names_and_numbers() {

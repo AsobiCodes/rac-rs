@@ -360,10 +360,14 @@ impl FireFx {
 		// The grass the Pyrocitor burns (firefx_jet_grass.rs) needs the burnt areas fed also while the blast fire is off: watching with
 		// on = false reset them every frame and set no feed, so the held stream bent the grass but never lit it (user 2026-11-03).
 		let ground = self.on && fire_option::level() >= 2;
+		// [b126 Q9] Sand craters / snow pits come from this watch's judging (`note` -> ground_src::on_size_blast): with Fire not drawn
+		// (Fire Off, Lighting Classic, Particles Original) it still judges, without fire, while Snow & sand wants blasts (player report:
+		// "On Aridia the bomb glove didn't leave craters").
+		let judge = self.on || crate::ground_src::wants_blasts();
 		if ground && !ground_blast_on() {
 			self.blast.burn_only(level);
 		} else {
-			self.blast.watch(self.on, ground, level, sprites, fx, view.eye, now);
+			self.blast.watch(judge, ground, level, sprites, fx, view.eye, now);
 		}
 		if let (true, Some(fx)) = (self.on, fx) {
 			let rows = (crate::pack::get().fire_rows)(level);

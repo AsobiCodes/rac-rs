@@ -25,13 +25,8 @@ impl Gpu {
 		crate::diag::count(crate::diag::PARTICLES, sprites.len() + ribbons.len() + lines.len()); // [PC] RAC_DIAG perf.csv
 		let f = [cam.pitch.cos() * cam.yaw.cos(), cam.pitch.cos() * cam.yaw.sin(), cam.pitch.sin()];
 		let (slots, pool_ribbons, pool_lines, line_slots) = fx.map_or((&[][..], &[][..], &[][..], &[][..]), |x| (x.sprite_slots, x.ribbons, x.lines, x.line_slots));
-		// [PC] Water Enhanced contact rings and wakes (waterfx.rs `Rings`, `Wakes`): the hero, the pool particles (a line by its
-		// lower end) and the drawn mobys.
-		if let Some(x) = fx {
-			let parts = sprites.iter().filter(|sp| sp.pool.is_some()).map(|sp| sp.pos).chain(pool_lines.iter().map(|l| if l.a[2] < l.b[2] { l.a } else { l.b }));
-			self.waterfx.contacts(x.frames, x.hero, parts, x.movers);
-			if let Some(sc) = &self.scene { self.groundfx.borrow_mut().frames(&sc.ground, x.frames, x.tick_hero.or(x.hero)); } // [PC] Snow & sand (groundfx/)
-		}
+		self.fx_contacts(sprites, fx, pool_lines); // [PC] water contact rings / wakes, Snow & sand
+		let rain_drops = crate::viewer::rainfx::pool_lines(pool_lines, cam.pos); // [b137 R] the pool's rain streaks, held back while the Enhanced rain draws
 		let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
 		let m = view_proj(cam, aspect, RETAIL_NEAR, self.world_far());
 		// KER-92: pool lines, kept when both points pass the clip test and the midpoint view depth is inside (near, far).
@@ -48,7 +43,7 @@ impl Gpu {
 		self.part_verts.clear();
 		let pool_quads = self.layer_fx.begin_pool(sprites.len()); // [PC] layer_fx.rs: the pack's own sprite quads (R&C2; R&C1 none)
 		// [PC] Fire (firefx.rs): the sprites it takes over (and the Pyrocitor's jet, which needs the camera).
-		self.firefx.begin_sprites(self.level, sprites, fx.as_ref(), &super::super::firefx::View { eye: cam.pos, fwd: f, up, far: self.part_far });
+		self.firefx.begin_sprites(self.level, sprites, fx.as_ref(), &super::super::firefx::View { eye: cam.pos, fwd: f, up, far: self.part_far }); self.wfx.begin(self.level, sprites, fx.as_ref(), cam.pos); // [PC] b126 B0 weapon effects (wfx/)
 		crate::viewer::shotlight::sprites(sprites, fx.as_ref()); // [PC] weapon lights: the flame sprites and the pack's points (shotlight.rs)
 		let defs = &self.part_defs;
 		// [PC] volsmoke.rs: the pool's smoke sprites become volumes while Smoke is on, their quads are held back.
@@ -89,6 +84,9 @@ impl Gpu {
 				// Mode 2 (KER-92 cull, `line_shown`): no fade.
 				PoolItem::Line(i) => {
 					let l = &pool_lines[i];
+					if rain_drops.as_ref().is_some_and(|d| d.get(i).copied().unwrap_or(false)) {
+						continue;
+					}
 					if line_shown(&m, cam.pos, f, l, self.part_far) {
 						let out = self.part_verts.entry((next_run(false, LINE_KEY), false, LINE_KEY)).or_default();
 						out.push(Vertex { pos: l.a, uv: [0.0; 2], normal: [0.0; 3], colour: l.col_a, light: [0.0; 4] });
@@ -141,6 +139,7 @@ impl Gpu {
 					continue;
 				}
 			}
+			if sp.pool.is_some() && self.wfx.take(si, ((run, sp.additive, key(sp.tex)), quad)) { self.layer_fx.took(si); continue; } // [PC] b126 B0 weapon effects
 			self.part_verts.entry((run, sp.additive, key(sp.tex))).or_default().extend(quad);
 		}
 		self.firefx.end_sprites(); // [PC] Fire: the burn puffs as one flame per burning moby (firefx_burn.rs)
@@ -169,6 +168,15 @@ impl Gpu {
 				out.extend([a0, b0, b1, a1]);
 			}
 		}
+	}
+
+	/// [PC] Water Enhanced contact rings and wakes (waterfx.rs `Rings`, `Wakes`): the hero, the pool particles (a line by its
+	/// lower end) and the drawn mobys; then Snow & sand (groundfx/). Moved out of `set_particles` (b126 size limit).
+	fn fx_contacts(&mut self, sprites: &[crate::prims::Sprite], fx: Option<crate::fxpool::PoolFx<'_>>, pool_lines: &[crate::prims::Line]) {
+		let Some(x) = fx else { return };
+		let parts = sprites.iter().filter(|sp| sp.pool.is_some()).map(|sp| sp.pos).chain(pool_lines.iter().map(|l| if l.a[2] < l.b[2] { l.a } else { l.b }));
+		self.waterfx.contacts(x.frames, x.hero, parts, x.movers);
+		if let Some(sc) = &self.scene { self.groundfx.borrow_mut().frames(&sc.ground, x.frames, x.tick_hero.or(x.hero)); }
 	}
 }
 

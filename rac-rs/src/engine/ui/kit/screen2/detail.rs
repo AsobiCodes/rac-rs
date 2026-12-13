@@ -3,6 +3,7 @@
 //! "View game" button at the bottom right. Same `DetailLayout` as Modern 1.0 (`now` / `default` stay None: the default is in the
 //! path line, the current value is the gold chip), so `hit.rs` tests the box and footer buttons unchanged.
 use super::{lay, w, Extra, PANEL};
+use crate::ui::instances::MIN_SHRINK;
 use crate::ui::kit::data::{BoxData, Detail, Footer, Meter, Screen};
 use crate::ui::kit::layout::{leads, Line};
 use crate::ui::kit::layout_detail::{BoxLayout, DetailLayout, FooterLayout, MeterLayout};
@@ -27,6 +28,9 @@ pub const NOTE_LH: f32 = 15.5;
 pub const CHIP_H: f32 = 30.0;
 pub const CHIP_GAP: f32 = 6.0;
 pub const CHIP_PX: f32 = 13.0;
+/// The stacked chips (one per line, see `chips`): height and gap.
+const STACK_H: f32 = 24.0;
+const STACK_GAP: f32 = 2.0;
 /// The boxed action: text size, line height, button height.
 pub const BOX_PX: f32 = 12.0;
 pub const BOX_LH: f32 = 17.0;
@@ -56,7 +60,8 @@ fn path_text(d: &Detail) -> String {
 		if !l.is_empty() && !v.is_empty() {
 			p.push(' ');
 		}
-		p.push_str(&upper(v));
+		// [REVIEW_JP4 #6] a Bind row's value is a kept key name (`ja::keep`): drop the marker here (`ja::unkept` would drop it anywhere too; the replace keeps the text itself marker-free)
+		p.push_str(&upper(&v.replace(crate::ui::ja::KEEP, "")));
 	}
 	p
 }
@@ -77,8 +82,7 @@ pub(super) fn layout(d: &Detail, s: &Screen, m: &dyn TextMeasure, extra: &mut Ex
 	let title = lines(wrap(m, FontRole::Condensed, TITLE_PX, &d.title, W), X0, y, TITLE_LH);
 	y += title.len() as f32 * TITLE_LH + GAP;
 	if !s.values.is_empty() {
-		chips(s, y, extra);
-		y += CHIP_H + GAP + 4.0;
+		y += chips(s, y, m, extra) + GAP + 4.0;
 	}
 	let mut bl = wrap(m, FontRole::Regular, BODY_PX, &d.body, W);
 	let mut nl = d.note.as_ref().map(|n| wrap(m, FontRole::Regular, NOTE_PX, n, W)).unwrap_or_default();
@@ -117,14 +121,30 @@ pub(super) fn layout(d: &Detail, s: &Screen, m: &dyn TextMeasure, extra: &mut Ex
 	DetailLayout { panel: PANEL, path, title, now: None, default: None, body, note, boxed, meter, footer }
 }
 
-/// The offered values in one row of equal chips (the current one gold).
-fn chips(s: &Screen, y: f32, extra: &mut Extra) {
+/// The offered values as chips (the current one gold); returns the height they take. One row of equal chips when every text fits
+/// its chip (the renderer squeezes a run only down to `MIN_SHRINK` = 0.8 of its size, then ends it with an ellipsis); otherwise one chip per line,
+/// each the panel's full width ([b22 B2]: five upscaler names such as "Ultra performance (33%)" never fit a fifth of 369 units, in
+/// any language, and Japanese is wider still). `m` measures the language's own texts (on the Japanese disc `FontMeasure` translates
+/// them first), so the decision is the language's. A stacked chip's box is only as wide as its text (+ 24 units, at most the panel
+/// width), so the current one's gold rule is as wide as the word, not the panel.
+fn chips(s: &Screen, y: f32, m: &dyn TextMeasure, extra: &mut Extra) -> f32 {
 	let n = s.values.len() as f32;
 	let cw = (W - CHIP_GAP * (n - 1.0).max(0.0)) / n.max(1.0);
+	let need = |t: &str| run_width(m, FontRole::Condensed, CHIP_PX, &upper(t), 0.04);
+	let fits = s.values.iter().all(|c| need(&c.text) * MIN_SHRINK <= cw - 8.0 + 0.01);
+	if fits {
+		for (i, c) in s.values.iter().enumerate() {
+			let r = Rect::new(X0 + i as f32 * (cw + CHIP_GAP), y, cw, CHIP_H);
+			extra.chips.push((r, c.text.clone(), c.selected));
+		}
+		return CHIP_H;
+	}
 	for (i, c) in s.values.iter().enumerate() {
-		let r = Rect::new(X0 + i as f32 * (cw + CHIP_GAP), y, cw, CHIP_H);
+		let w = (need(&c.text) + 24.0).min(W);
+		let r = Rect::new(X0 + (W - w) * 0.5, y + i as f32 * (STACK_H + STACK_GAP), w, STACK_H);
 		extra.chips.push((r, c.text.clone(), c.selected));
 	}
+	n * STACK_H + (n - 1.0).max(0.0) * STACK_GAP
 }
 
 /// Keeps the first `max` lines; when lines were dropped the last one kept ends with an ellipsis (its last words go until it fits).
@@ -134,16 +154,7 @@ fn cut_lines(ls: &mut Vec<String>, max: usize, m: &dyn TextMeasure, px: f32, w: 
 	}
 	ls.truncate(max);
 	let Some(last) = ls.last_mut() else { return };
-	let mut t = last.trim_end().to_string();
-	loop {
-		let cut = format!("{t}\u{2026}");
-		if m.width(FontRole::Regular, px, &cut) <= w || !t.contains(' ') {
-			*last = cut;
-			return;
-		}
-		t.truncate(t.rfind(' ').unwrap_or(0));
-		t.truncate(t.trim_end().len());
-	}
+	*last = crate::ui::kit::text::ellipsize(last, |cut| m.width(FontRole::Regular, px, cut) <= w);
 }
 
 fn boxed(b: &BoxData, m: &dyn TextMeasure, top: f32, ls: Vec<String>) -> BoxLayout {

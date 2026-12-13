@@ -16,7 +16,9 @@ pub const DELAY: u8 = 0;
 pub const FOOT: [f32; 2] = [0.15, 0.09];
 /// Body trench half width (m) = the capsule's radius, and the depth of the soft wall (m). [b103] R44: [0.36, 0.2] (was [0.3, 0.18]:
 /// full carve only within 0.12 m of the path, the feet ~0.1-0.15 m off it stood half in the wall).
-pub const BODY: [f32; 2] = [0.36, 0.2];
+pub const BODY: [f32; 2] = [0.50, 0.34];
+/// [b137] N: the packed floor of the hero's trench (share of the snow carved: a footstep dent goes to 1.0, 2 cm deeper) and the lip.
+pub const PACK: f32 = 0.80;
 /// [b103] R51: a wider body (the pack's `hero_r`, m) carves this much more than its radius at the ground, with a lip this wide.
 pub const WIDE: [f32; 2] = [0.15, 0.3];
 /// Above this height over the ground (m) the hero carves nothing (a jump).
@@ -43,12 +45,12 @@ pub fn trench(from: [f32; 2], to: [f32; 2], z: f32) -> Stamp {
 /// lip of WIDE[1] (A channel) beside it (the Shield Charger bubble ploughing the snow).
 pub fn trench_r(from: [f32; 2], to: [f32; 2], z: f32, r: f32) -> Stamp {
 	let wide = r.is_finite() && r + WIDE[0] > BODY[0];
-	let (w, rim_w, lip) = if wide { ((r + WIDE[0]).min(3.0), WIDE[1], 0.9) } else { (BODY[0], 0.12, 0.5) };
+	let (w, rim_w, lip) = if wide { ((r + WIDE[0]).min(3.0), WIDE[1], 0.9) } else { (BODY[0], 0.26, 1.0) };
 	let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
 	let mv = (dx * dx + dy * dy).sqrt().min(1.0);
 	let heading = if mv > 1e-4 { dy.atan2(dx) } else { 0.0 };
 	let at = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, z];
-	Stamp { at, half: [mv * 0.5 + w, w], heading, soft: BODY[1], rim_w, value: [1.0, 0.0, 1.0, lip], bowl: 0.0 }
+	Stamp { at, half: [mv * 0.5 + w, w], heading, soft: BODY[1], rim_w, value: [PACK, 0.0, 1.0, lip], bowl: 0.0 }
 }
 
 /// One foot's carve at `at` (xy) facing `heading`.
@@ -61,8 +63,8 @@ pub fn foot(at: [f32; 2], heading: f32, z: f32) -> Stamp {
 pub fn walker(at: [f32; 3], vel: [f32; 3], r: f32) -> Stamp {
 	let mv = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt().min(1.0);
 	let heading = if mv > 1e-4 { vel[1].atan2(vel[0]) } else { 0.0 };
-	let w = (r * 0.6).clamp(BODY[0] - 0.06, 1.2);
-	Stamp { at, half: [mv * 0.5 + w, w], heading, soft: 0.15, rim_w: 0.12, value: [1.0, 0.0, 1.0, 0.5], bowl: 0.0 }
+	let w = (r * 0.6).clamp(0.30, 1.2);
+	Stamp { at, half: [mv * 0.5 + w, w], heading, soft: 0.15, rim_w: 0.18, value: [PACK, 0.0, 1.0, 0.8], bowl: 0.0 }
 }
 
 impl GroundFx {
@@ -202,14 +204,14 @@ mod tests {
 	#[test]
 	fn the_trench_floor_holds_the_feet_and_a_bubble_ploughs_wide() {
 		let t = trench([0.0, 0.0], [0.0, 0.1], 0.0);
-		assert_eq!(t.value[0], 1.0);
+		assert_eq!(t.value[0], PACK);
 		assert!(t.half[1] - t.soft >= 0.15, "full carve 0.15 m off the path: {t:?}");
 		assert_eq!(trench_r([0.0; 2], [0.0, 0.1], 0.0, 0.1), t, "a radius under the body's keeps the hero's trench");
 		let b = trench_r([0.0; 2], [0.0, 0.1], 0.0, 1.2);
-		assert!((b.half[1] - (1.2 + WIDE[0])).abs() < 1e-5 && b.rim_w == WIDE[1] && b.value[3] > t.value[3]);
+		assert!((b.half[1] - (1.2 + WIDE[0])).abs() < 1e-5 && b.rim_w == WIDE[1] && b.rim_w > t.rim_w && b.value[3] >= 0.9); // [b137 N] the hero lip is 1.0 now
 		assert_eq!(trench_r([0.0; 2], [0.0; 2], 0.0, 50.0).half[1], 3.0, "capped");
 		assert_eq!(trench_r([0.0; 2], [0.0; 2], 0.0, f32::NAN), trench([0.0; 2], [0.0; 2], 0.0));
 		let w = walker([0.0; 3], [0.05, 0.0, 0.0], 0.2);
-		assert!(w.value[0] == 1.0 && w.half[1] - w.soft >= 0.14, "an enemy's feet stand on the floor as the hero's: {w:?}");
+		assert!(w.value[0] == PACK && w.half[1] - w.soft >= 0.14, "an enemy's feet stand on the floor as the hero's: {w:?}");
 	}
 }

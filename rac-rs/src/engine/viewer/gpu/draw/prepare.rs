@@ -63,7 +63,7 @@ impl Gpu {
 			self.under.settle(gfx.water);
 		}
 		let fog_active = post_on && !scene.warp_shown && !self.ship_fight && !(gfx.water && self.under_flag) && !self.under.active()
-			&& super::super::volfog::soft::fits((self.config.width, self.config.height), super::super::volfog::soft::buffer_limit(&self.device.limits()));
+			&& super::super::volfog::soft::fits_extra((self.config.width, self.config.height), crate::viewer::metalfx::diag::extra_bytes((self.config.width, self.config.height)), super::super::volfog::soft::buffer_limit(&self.device.limits()));
 		let fog = super::super::volfog::Plan::new(&gfx, self.level, u.fog, fog_active, &self.volfog.ocean_heights);
 		if fog.is_none() {
 			self.volfog.idle();
@@ -114,7 +114,8 @@ impl Gpu {
 		let part_on = post_on && gfx.particles && !scene.warp_shown;
 		// [PC] Graphics -> Sun rays On (post.rs `fs_rays`): from the sun the level's sky paints (`sky_sun`); off in ship fights.
 		let rays = match post_on && gfx.sun_rays && !scene.warp_shown && !self.ship_fight {
-			true => match super::post::sky_sun(self.level) {
+			// [PC] b131 PFA: the sky's own sun disc first where the pack knows one apart from `sky_sun` (Looks::rays_sun).
+			true => match super::post::disc_sun(self.level) {
 				Some(to) => super::post::sun_on_screen(&u.view_proj, cam.pos, to.map(|c| -c), 1.0),
 				// [PC] No painted sun known (R&C2): the rays come from the level's key light (Looks::rays_from_key).
 				None if (crate::looks::get().rays_from_key)(self.level) => {
@@ -188,10 +189,14 @@ impl Gpu {
 			self.post.prepare(&self.device, self.config.width, self.config.height, &self.depth, gi_level);
 			// [PC] Volumetric fog (volfog/soft.rs): the no-Z texel buffer emptied for this frame; a new one is rebound in group 0.
 			// Without a fog plan this frame its header is zeroed instead and nothing is emptied (b104 RV2c-F1).
-			if self.volfog.soft.prepare(&self.device, &self.queue, &mut enc, (self.config.width, self.config.height), dc.fog.is_some()) {
+			// [PC] b119 M find-out (metalfx/diag.rs, RAC_METAL_DIAG; off = both calls return at once, fog flag unchanged).
+			let md_size = (self.config.width, self.config.height);
+			crate::viewer::metalfx::diag::before(&self.device, &mut enc, self.volfog.soft.buffer(), md_size);
+			if self.volfog.soft.prepare(&self.device, &self.queue, &mut enc, md_size, dc.fog.is_some() || crate::viewer::metalfx::diag::on()) {
 				// (None = too large for a storage binding: the off buffer, as at start-up.)
 				self.ubind = level_bind(&self.device, &self.volfog.soft, &self.sun, &self.ubuf, &self.metalenv);
 			}
+			crate::viewer::metalfx::diag::after(&mut enc, self.volfog.soft.buffer(), md_size);
 		}
 		drop(sp_tgt);
 		if let Some(f) = &sun {

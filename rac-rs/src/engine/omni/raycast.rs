@@ -113,7 +113,7 @@ pub fn cast(c: &mut Cpu, usa: bool, from: [f32; 3], to: [f32; 3]) -> Option<Opti
 	let entry = entry(c, native_host::level_word(c))?;
 	let g = super::game::get();
 	// The hit record: a reference-level data address of the game, mapped to the level that runs.
-	let record = native_host::relocate_in(usa, level, g.seg_record)? as usize;
+	let record = native_host::relocate_in(super::game_ext::data_disc(usa), level, g.seg_record)? as usize; // [OR1] R&C1 JP: its `jp L` sections
 	let (new_sp, start, end) = plan(c.g(29))?;
 	if record + RECORD_BYTES > c.mem.ram.len() {
 		return None;

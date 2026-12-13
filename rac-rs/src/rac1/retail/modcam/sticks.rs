@@ -26,8 +26,7 @@ pub fn camera_sticks(m: &ee_oracle::Machine, sticks: [u8; 4], keys: [i8; 2]) -> 
 		return sticks;
 	}
 	let class4 = m.rd16(rec + 0x86) as i16 == FREE_LOOK_CLASS;
-	let [rx, ry] = crate::retail::modcam_turn::camera_sticks([sticks[0], sticks[1]], keys, class4, m.rd8(OPT_LR) == 0);
-	[rx, ry, sticks[2], sticks[3]]
+	rac_engine::camera_turn::pad_sticks(sticks, keys, class4, m.rd8(crate::retail::disc::va(OPT_LR)) == 0)
 }
 
 /// Retail's free look camera class (L1 + L2 "look").

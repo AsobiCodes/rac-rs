@@ -30,6 +30,7 @@ mod flow;
 pub(in crate::viewer) mod plan;
 mod plume;
 mod plume_track;
+mod scissor;
 mod shader;
 #[cfg(test)]
 mod tests;
@@ -499,6 +500,7 @@ impl VolSmoke {
 		let cuts = fire_cut::cuts(cores.iter().copied(), u.cam[0][..3].try_into().unwrap_or([0.0; 3]), u.cam[1][..3].try_into().unwrap_or([0.0; 3]), u.march[1], t("smoke_cut", 1.3));
 		queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&u));
 		queue.write_buffer(&gbuf, 0, bytemuck::bytes_of(&Self::extra(inp, &q, vols.len(), cuts.len(), fl)));
+		let vols_n = vols.len();
 		let mut all = vols;
 		all.extend_from_slice(&cuts);
 		queue.write_buffer(&vbuf, 0, bytemuck::cast_slice(&all));
@@ -527,23 +529,16 @@ impl VolSmoke {
 		let mut binds = self.binds.take().filter(|b| b.0 == key).unwrap_or((key, [None, None]));
 		let groups = binds.1[read].get_or_insert_with(|| [group(&pipes.dummy, &pipes.dummy), group(&tg.cur, &tg.hist[read]), group(&tg.hist[write], &pipes.dummy)]).clone();
 		self.binds = Some(binds);
-		let pass = |enc: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, g: &wgpu::BindGroup, load: wgpu::LoadOp<wgpu::Color>| {
-			let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-				label: Some(label),
-				color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-				depth_stencil_attachment: None,
-				timestamp_writes: crate::viewer::passtime::rw(label),
-				occlusion_query_set: None,
-				multiview_mask: None,
-			});
-			p.set_pipeline(pipeline);
-			p.set_bind_group(0, g, &[]);
-			p.draw(0..3, 0..1);
-		};
+		// [PC] build 118 C8 (scissor.rs, RAC_C8): the passes only where the smoke can be; None = the whole targets as before.
+		let areas = (scissor::mode() > 0).then(|| scissor::march_rects(&u.cam, fsize, u.march[1], &all[..vols_n])).flatten().map(|b| scissor::plan(b, fsize, inp.size, q.div));
 		let clear = super::post::overwrite();
-		pass(enc, "volsmoke march", &tg.cur, &pipes.march, &groups[0], clear);
-		pass(enc, "volsmoke accumulate", &tg.hist[write], &pipes.resolve, &groups[1], clear);
-		pass(enc, "volsmoke apply", inp.scene, &pipes.apply, &groups[2], wgpu::LoadOp::Load);
+		let part = |on: bool| if on { wgpu::LoadOp::Clear(scissor::EMPTY) } else { clear };
+		let (march, rest) = (areas.as_ref().map(|a| a.march.as_slice()), areas.as_ref().filter(|_| scissor::mode() >= 2));
+		let resolve = rest.map(|a| a.resolve.as_slice());
+		let apply = rest.filter(|_| scissor::apply_exact(self.format)).map(|a| a.apply.as_slice());
+		scissor::pass(enc, "volsmoke march", &tg.cur, &pipes.march, &groups[0], part(march.is_some()), march);
+		scissor::pass(enc, "volsmoke accumulate", &tg.hist[write], &pipes.resolve, &groups[1], part(resolve.is_some()), resolve);
+		scissor::pass(enc, "volsmoke apply", inp.scene, &pipes.apply, &groups[2], wgpu::LoadOp::Load, apply);
 		self.prev = Some(volfog::cam_rows(inp.cam, inp.aspect));
 		self.flip = write;
 		self.frames = self.frames.wrapping_add(1);

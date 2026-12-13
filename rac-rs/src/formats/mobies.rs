@@ -68,10 +68,12 @@ pub struct MobyClass {
 	pub colour_start: usize,
 	/// Class header byte 8: the joint count.
 	pub joints: usize,
-	/// First vertex of the second-to-last packet of the LOD (the packet R&C2 gives the colour override array, [I] see rac2/props.rs).
-	pub second_last_start: usize,
-	/// First vertex of the last packet of the LOD = the end of the second-to-last packet's range; 0 when the LOD has under 2 packets.
-	pub last_start: usize,
+	/// [R&C2, b129 L] The vertices [tint_start, tint_end) of the high-LOD packets that take the moby's colour override (+0x78
+	/// while +0x34 & 0x10): the packets whose vertex table header u16 +0xe is non-zero, a tail of the LOD in every class seen
+	/// [C: Aranos 0357 RAM census, 18 classes; the emulated picture draws exactly those packets in the flat +0x78 colour,
+	/// rac2/notes_tint.md]. Equal (0, 0) = no such packet; R&C1 (class byte 0x0a, `colour_start`) never sets it.
+	pub tint_start: usize,
+	pub tint_end: usize,
 	/// Class header +0x40: the default tail colour word (R = low byte, 0x80 = 1.0 per channel; 0 = none), copied to the moby's
 	/// +0x90 at spawn (FUN_00263020 / FUN_0024e540); see `glow_rgb`.
 	pub glow: u32,
@@ -443,16 +445,11 @@ pub(crate) fn decode_class(game: Game, block: &[u8], remap: Option<&[u8]>, id: u
 	let mut untextured = 0;
 	let mut flat: Vec<[u32; 3]> = Vec::new();
 	let mut colour_start = usize::MAX;
-	let mut second_last_start = 0;
-	let mut last_start = 0;
+	let mut tint: Option<(usize, usize)> = None;
 	for (packet_id, entry) in table.chunks_exact(16).take(high).enumerate() {
 		let wrap = |e: String| format!("packet {packet_id}: {e}");
-		if packet_id + 2 == high {
-			second_last_start = mesh.positions.len();
-		}
-		if packet_id + 1 == high && high >= 2 {
-			last_start = mesh.positions.len();
-		}
+		let tinted = tint_packet(game, block, entry).map_err(wrap)?;
+		let first = mesh.positions.len();
 		if packet_id == header[0x0a] as usize {
 			colour_start = mesh.positions.len();
 		}
@@ -508,8 +505,12 @@ pub(crate) fn decode_class(game: Game, block: &[u8], remap: Option<&[u8]>, id: u
 			normals.push(v.normal);
 			skin.push(v.skin);
 		}
+		if tinted {
+			tint = Some((tint.map_or(first, |t| t.0), mesh.positions.len()));
+		}
 	}
 	let colour_start = colour_start.min(mesh.positions.len());
+	let (tint_start, tint_end) = tint.unwrap_or((0, 0));
 	let mut bsphere = [0.0; 4];
 	for (k, b) in bsphere.iter_mut().enumerate() {
 		*b = f32_at(header, 0x30 + k * 4)? * scale;
@@ -523,11 +524,23 @@ pub(crate) fn decode_class(game: Game, block: &[u8], remap: Option<&[u8]>, id: u
 	let kind = class_kind(header)?;
 	let shadow_prims = shadow_prims(block, header, scale).unwrap_or_default();
 	mesh.normals = normals.clone();
-	Ok(MobyClass {  mesh,  scale: scale * 1024.0, skin, normals,  flat, colour_start, joints: joint_count, second_last_start, last_start, glow, bsphere, collision, metal, kind, shadow_prims })
+	Ok(MobyClass {  mesh,  scale: scale * 1024.0, skin, normals,  flat, colour_start, joints: joint_count, tint_start, tint_end, glow, bsphere, collision, metal, kind, shadow_prims })
 }
 
 /// A packet's vertex table header in the order (transfers, two-joint, three-joint, main, duplicates, transfer count, array offset,
 /// trailer offset) and its size in bytes: R&C1 stores eight u32 (0x20 bytes), R&C2 seven u16 (0x10 bytes, `rc2::gameplay::moby_vertex_header`).
+/// [R&C2, b129 L] Does this high-LOD packet take the moby's colour override? Its vertex table header u16 +0xe (the field after
+/// the vertex array offset; `rc2::gameplay::moby_vertex_header` reads the first seven) is non-zero [C: in every class of the
+/// Aranos 0357 RAM census it is 0 or the packet's whole transfer count, and the emulated picture draws exactly the packets with
+/// a non-zero count in the flat +0x78 colour: hero 0 packet 62 of 63, Lancer-hand class 0xc05 packet 20 of 21, lens class 0x4b4
+/// packet 0 of 1, rac2/notes_tint.md]. Always false for R&C1 (its tail is class byte 0x0a, `colour_start`).
+fn tint_packet(game: Game, block: &[u8], entry: &[u8]) -> R<bool> {
+	if !layout(game).moby_vertex_u16 {
+		return Ok(false);
+	}
+	Ok(u16_at(block, u32_at(entry, 8)? as usize + 0xe)? != 0)
+}
+
 fn vertex_header(game: Game, block: &[u8], vtx: usize) -> R<([usize; 8], usize)> {
 	if layout(game).moby_vertex_u16 {
 		let size = crate::rc2::gameplay::MOBY_VERTEX_HEADER;

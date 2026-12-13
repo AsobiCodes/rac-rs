@@ -6,6 +6,8 @@
 //! their state out of RAM once per field (`retail.rs queue_fx`), so the mirror draws exactly what retail holds.
 //! Facts: decomp/notes/mirror_old_sim_fx.md [C].
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::game::Glint;
 use crate::ocean::{Desc, STRIP_LEN};
 use crate::sky::SkySprite;
@@ -23,6 +25,10 @@ const GLINT_DRAW: [u32; 19] = [
 const GLINT_DRAW_USA: [u32; 19] = [
 	0x1fead8, 0x2209e8, 0x20fb10, 0x1f8440, 0x1f1540, 0x22d790, 0x2167c0, 0x226910, 0x2115e8, 0x21e1a0, 0x1f2140, 0x230440, 0x2219a8, 0x20a5c0, 0x212078, 0x1f8210, 0x1fd340, 0x1fbb40, 0x2078c0,
 ];
+/// Japan twin of `GLINT_DRAW` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const GLINT_DRAW_JP: [u32; 19] = [
+	0x1ff9d8, 0x221868, 0x210990, 0x1f92c0, 0x1f2440, 0x22e690, 0x217640, 0x227790, 0x212468, 0x21f020, 0x1f2fc0, 0x2312c0, 0x2228a8, 0x20b440, 0x212f78, 0x1f9090, 0x1fe240, 0x1fcac0, 0x208740,
+];
 /// Pool entries: 16 x 0x20 bytes (pos +0, life i16 +0x10, fade i16 +0x12, angle f32 +0x18, size f32 +0x1c) [C].
 const GLINTS: u32 = 16;
 
@@ -32,7 +38,7 @@ fn sext(v: u32) -> u32 {
 
 /// The glint pool base of `level`, decoded from the draw function in RAM (None when the code is not the expected twin).
 pub fn glint_pool(m: &Machine, level: u32) -> Option<u32> {
-	let f = *(*crate::retail::disc::pick(&GLINT_DRAW, &GLINT_DRAW_USA)).get(level as usize)?;
+	let f = *(*crate::retail::disc::pick3(&GLINT_DRAW, &GLINT_DRAW_USA, &GLINT_DRAW_JP)).get(level as usize)?;
 	let lo = m.rd32(f + 0x70);
 	// addiu rt, rs, imm
 	if lo >> 26 != 9 {
@@ -98,15 +104,59 @@ const OCEANS_USA: [(u32, u32, u32, u32, &[(u32, u32)]); 3] = [
 	(7, 0x2ccda0, 0x2cc608, 0x2cc6a0, &[(0x1d3400, 0x2f8038), (0x208560, 0x30d420)]),
 	(9, 0x2c1920, 0x2c11a0, 0x2c1220, &[(0x1fc740, 0x2ef750)]),
 ];
+/// Japan twin of `OCEANS` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const OCEANS_JP: [(u32, u32, u32, u32, &[(u32, u32)]); 3] = [
+	(5, 0x2d0618, 0x2cfe80, 0x2cff18, &[(0x212260, 0x3180e8)]),
+	(7, 0x2ceb18, 0x2ce380, 0x2ce418, &[(0x1d3ac0, 0x2f9fd0), (0x208c20, 0x30f3b8)]),
+	(9, 0x2c36e8, 0x2c2f68, 0x2c2fe8, &[(0x1fce00, 0x2f16d8)]),
+];
 
 /// Whether `cb` is in draw queue C this field (count 0x15f42c, callbacks at the queue-A callback array + 0x400: Rilgar 0x16e080,
 /// Umbris 0x16dc80, Gaspar 0x16dd80, read from each overlay's add-to-queue-C twin FUN_00221190). Retail draws an ocean only
 /// when its updater queued the callback: Umbris queues 0x2f7960 every field but 0x30cd48 (the big dark sea, FOGCOL 13,13,13)
 /// only while `FUN_00287f10(0x166dc0, ...)` is 0, so in the Snagglebeast arena it is not drawn [C: states fg1 7_0284 / 7_0303
 /// queue both, fullgame1 0314..0323 queue only 0x2f7960].
+/// [b126 Q10b] Each queue-C entry of `cb` calls it once with its argument (the arg array + 0x400), so the ocean is drawn when the
+/// callback draws for any of them (`cuboid_skip`).
 fn queued_c(m: &Machine, level: u32, cb: u32) -> bool {
-	let Some((fns, _)) = crate::retail::draw_queue(level) else { return false };
-	(0..m.rd32(0x15f42c).min(0x40)).any(|i| m.rd32(fns + 0x400 + 4 * i) == cb)
+	let Some((fns, args)) = crate::retail::draw_queue(level) else { return false };
+	(0..m.rd32(va(0x15f42cu32)).min(0x40)).any(|i| m.rd32(fns + 0x400 + 4 * i) == cb && !cuboid_skip(m, cb, m.rd32(args + 0x400 + 4 * i) & 0x01ff_ffff))
+}
+
+/// [b126 Q10b] rac-rs#105 (Rilgar: the sea plane z ~59.5 over the elevator shaft and the sewers). Rilgar's ocean callback FUN_00315a00
+/// [C: overlay code] draws the ocean only while the camera (0x1671c0) is in none of the up to 8 cuboids whose indices (-1 = none) sit
+/// at the pvar of its moby (`lw s0,0x78(a0)`): `point_in_cuboid` FUN_00289860 (table [0x1600ac], 0x80 a cuboid, d = cam - +0x30,
+/// p = d.x * row0 + d.y * row1 + d.z * row2 of the matrix at +0x40, inside when x, y, z are all in [-1, 1]). Rilgar's list is cuboids
+/// 11 / 12 / 27; cuboid 12 (centre 252.7, 237.6, 52.2, z about 35..69) is the elevator shaft where it crosses the sea. Read from the
+/// callback's own code, so every disc gets its addresses; a callback without this shape (Umbris, Gaspar: a bare wrapper) never skips.
+fn cuboid_skip(m: &Machine, cb: u32, moby: u32) -> bool {
+	let (lui_cam, jal, add_cam) = (m.rd32(cb + 0x14), m.rd32(cb + 0x54), m.rd32(cb + 0x58));
+	if m.rd32(cb + 0x30) != 0x8c90_0078 || jal >> 26 != 3 || lui_cam >> 16 != 0x3c13 || add_cam >> 16 != 0x2664 {
+		return false;
+	}
+	let pic = (cb & 0xf000_0000) | (jal & 0x03ff_ffff) << 2;
+	let (lui_tab, lw_tab) = (m.rd32(pic + 0x14), m.rd32(pic + 0x18));
+	if m.rd32(pic) != 0x27bd_ffc0 || m.rd32(pic + 4) != 0x2402_ffff || lui_tab >> 16 != 0x3c10 || lw_tab >> 16 != 0x8e10 {
+		return false;
+	}
+	let imm = |w: u32| (w & 0xffff) as u16 as i16 as i32 as u32;
+	let cam_at = (lui_cam & 0xffff) << 16;
+	let cam = m.rdv3(cam_at.wrapping_add(imm(add_cam)));
+	let table = m.rd32(((lui_tab & 0xffff) << 16).wrapping_add(imm(lw_tab))) & 0x01ff_ffff;
+	let list = m.rd32(moby + 0x78) & 0x01ff_ffff;
+	(0..8).any(|k| {
+		let id = m.rd32(list + 4 * k);
+		if id == u32::MAX {
+			return false;
+		}
+		let c = table.wrapping_add(id << 7) & 0x01ff_ffff;
+		let d: [f32; 3] = std::array::from_fn(|j| cam[j] - m.rdf(c + 0x30 + 4 * j as u32));
+		let row = |r: u32, j: u32| m.rdf(c + 0x40 + 16 * r + 4 * j);
+		(0..3).all(|j| {
+			let p = d[0] * row(0, j) + d[1] * row(1, j) + d[2] * row(2, j);
+			(-1.0..=1.0).contains(&p)
+		})
+	})
 }
 
 /// One retail ocean as RAM holds it this field: the patch descriptor, the scaled ST table and strip index of the draw, the FIX
@@ -169,7 +219,7 @@ fn ocean_texture(m: &Machine, va: u32, table: u32, n: u32) -> Option<Vec<[u8; 4]
 	if step == 0 || count == 0 {
 		return None;
 	}
-	let base = m.rd32(0x15f420) & 0x01ff_ffff;
+	let base = m.rd32(crate::retail::disc::va(0x15f420u32)) & 0x01ff_ffff;
 	let q = n / step;
 	let t = n as f32 / step as f32 - q as f32;
 	let rec = |k: u32| {
@@ -266,7 +316,7 @@ fn lava_patches(m: &Machine, level: u32, desc: u32) -> (Vec<RamPatch>, [f32; 4])
 /// and fx records are plain overlay data; the FIX byte is the init flag). Empty on other levels or when the level's code is not
 /// the expected copy. `frames` = the level frame counter of this field.
 pub fn oceans(m: &Machine, level: u32, frames: u32) -> Vec<RamOcean> {
-	let Some(&(_, wrap, st_fn, setup, descs)) = (*crate::retail::disc::pick(&OCEANS, &OCEANS_USA)).iter().find(|o| o.0 == level) else { return Vec::new() };
+	let Some(&(_, wrap, st_fn, setup, descs)) = (*crate::retail::disc::pick3(&OCEANS, &OCEANS_USA, &OCEANS_JP)).iter().find(|o| o.0 == level) else { return Vec::new() };
 	// Code gate: the three functions start with the expected twin words and the setup loads its fx table with `lui t4`.
 	if m.rd32(wrap) != 0x27bd_ffe0 || m.rd32(st_fn) != 0xa085_003f || m.rd32(setup) != 0x27bd_ff60 || m.rd32(setup + 0x200) != 0x3c0c_0017 {
 		return Vec::new();
@@ -287,7 +337,7 @@ pub fn oceans(m: &Machine, level: u32, frames: u32) -> Vec<RamOcean> {
 			let (n, f) = (m.rdf(va + 0x20) / 1024.0, m.rdf(va + 0x24) / 1024.0);
 			let fogcol = m.rd8(va + 0x30) as u32 | (m.rd8(va + 0x31) as u32) << 8 | (m.rd8(va + 0x32) as u32) << 16;
 			let (patches, patch_colour) = lava_patches(m, level, va);
-			Some(RamOcean { desc, st, idx, fix, rgba, fog: [n, f, m.rdf(va + 0x28), m.rdf(va + 0x2c)], fogcol, level_fog: m.rd32(0x15f458) == 1, patches, patch_colour })
+			Some(RamOcean { desc, st, idx, fix, rgba, fog: [n, f, m.rdf(va + 0x28), m.rdf(va + 0x2c)], fogcol, level_fog: m.rd32(crate::retail::disc::va(0x15f458u32)) == 1, patches, patch_colour })
 		})
 		.collect()
 }

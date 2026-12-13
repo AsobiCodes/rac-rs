@@ -8,6 +8,7 @@ use super::*;
 mod prepare;
 mod passes;
 mod pass_post;
+mod pass_lava; // [b133 LV1] Enhanced lava boxes
 mod level_pass;
 mod pass_world;
 mod pass_tail;
@@ -159,7 +160,7 @@ fn draw_strips(device: &wgpu::Device, queue: &GatedQueue, pass: &mut wgpu::Rende
 		let s = &strips[i];
 		pass.set_pipeline(if s.add { add_pipeline } else { pipeline });
 		let k = s.fix as f64 / 128.0;
-		pass.set_blend_constant(wgpu::Color { r: k, g: k, b: k, a: 1.0 });
+		pass.set_blend_constant(crate::viewer::waterfx::cover::constant(k)); // [b127 W] alpha = the moby cover mark (cover.rs)
 		pass.set_bind_group(1, bind, &[]);
 		pass.draw_indexed(i0 as u32..i1 as u32, v0 as i32, 0..1);
 		if let Some((r, flows, _)) = rec.as_mut().filter(|(_, _, only)| only.is_empty() || only.contains(&crate::prims::plain_tex(s.tex))) {

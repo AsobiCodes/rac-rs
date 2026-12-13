@@ -157,6 +157,18 @@ pub fn scoped_window<R>(r: Rect, f: impl FnOnce() -> R) -> R {
 	f()
 }
 
+/// [JP b21 K] How far a kit page that has NO side panel (a list, a table, the Save slots: content `content_w` wide, hung at the
+/// grid's left edge `grid::GRID_AREA.x`) moves toward the window's middle. The 1280 x 720 design sits centred in the window, so on a
+/// window wider than 16:9 such a page left a third of the window empty on its right. The shift is the window's extra half width
+/// (`window()` is in design units: 1280 wide at 16:9, wider on ultrawide), at most the shift that centres the content on the design
+/// middle; 0 at 16:9, 16:10 and 4:3, so those rectangles stay as they were. Pages WITH a side panel (the grids, Help, the Options
+/// tabs) fill the design width and are not moved. Draw and hit both read it through the page's layout.
+pub fn solo_shift(content_w: f32) -> f32 {
+	let extra = ((window().w - DESIGN_W) * 0.5).max(0.0);
+	let to_centre = ((DESIGN_W - content_w) * 0.5 - super::grid::GRID_AREA.x).max(0.0);
+	extra.min(to_centre)
+}
+
 /// `frame(out, window())`: the frame for pages without a `Scale`.
 pub fn frame_window(out: &mut Vec<Prim>) {
 	frame(out, window());
@@ -327,14 +339,14 @@ pub fn bar(out: &mut Vec<Prim>, rect: Rect, frac: f32, gold: bool) {
 
 /// Width of a keycap of height `h` for `key`, measured with `m`.
 pub fn cap_w(m: &dyn TextMeasure, key: &str, h: f32) -> f32 {
-	(run_width(m, FontRole::SemiBold, h * CAP_LABEL, key, 0.0) + 2.0 * CAP_PAD).max(h)
+	(run_width(m, FontRole::SemiBold, h * CAP_LABEL, &crate::ui::ja::keep_str(key), 0.0) + 2.0 * CAP_PAD).max(h)
 }
 
 /// A keycap filling `rect` (`ink` = the dark-outlined cap on a gold button).
 pub fn cap_rect(out: &mut Vec<Prim>, rect: Rect, key: &str, ink: bool) {
 	let (fill, border, label) = if ink { (col::INK.tint(0.08), col::CAP_BORDER_INK, col::INK) } else { (col::CAP_FILL, col::CAP_BORDER, col::TEXT) };
 	out.push(Prim::RRect { rect, radius: rect.h / 6.0, fill, border: Some(Border { width: LINE, colour: border }) });
-	text(out, rect.cx(), rect.cy(), FontRole::SemiBold, rect.h * CAP_LABEL, label, Align::Center, 0.0, 0.0, key);
+	text(out, rect.cx(), rect.cy(), FontRole::SemiBold, rect.h * CAP_LABEL, label, Align::Center, 0.0, 0.0, &crate::ui::ja::keep_str(key)); // a key NAME: never translated (JP2 #3)
 }
 
 /// A keycap (`KEYCAP_H` tall) with its left edge at `x`, centred on `cy`; returns the x after it.

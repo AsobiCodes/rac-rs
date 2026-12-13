@@ -21,6 +21,7 @@ pub mod ovl_snap;
 pub mod ovl_vote;
 pub mod pipe;
 mod primlog;
+pub mod side_buf;
 pub mod texcheck;
 pub mod texreq;
 pub mod texreq_screen;

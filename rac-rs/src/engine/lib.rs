@@ -6,6 +6,8 @@
 //! only, so the compiler holds the boundary (no path into `rac1` compiles).
 
 pub mod achievements;
+pub mod camera_turn;
+pub mod modcam_pose;
 pub mod audio;
 pub mod audio_out;
 pub mod awake;
@@ -14,6 +16,10 @@ pub mod cursor_vis;
 pub mod devtune;
 pub mod diag;
 pub mod dialog_linux;
+pub mod display_res;
+pub mod disc_map;
+#[cfg(any(test, target_os = "linux"))]
+pub mod update_notice;
 pub mod dynlight;
 pub mod field;
 pub mod fmv;
@@ -48,11 +54,14 @@ pub mod runlog_linux;
 pub mod runlog_policy;
 pub mod shadowgeom;
 pub mod splitview;
+pub mod debug_assist;
 pub mod spumix;
 pub mod spurev;
 pub mod texfilter;
 pub mod metal_option;
 pub mod detail_option; // [b104] Surface detail (bump + grain) setting
+pub mod wfx_option; // [b126 O] Weapon effects (Original / Enhanced) setting
+pub mod lava_option; // [b133 LV1] Lava (Original / Enhanced) setting
 pub mod smoke_option;
 pub mod snow_option;
 pub mod ground_rows;
@@ -64,6 +73,7 @@ pub mod smoke_rows;
 pub mod shot_rows;
 pub mod fire_option;
 pub mod texpack;
+pub mod text; // [JP] kana text decoding
 pub mod ui;
 pub mod viewer;
 pub mod warp;

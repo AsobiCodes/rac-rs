@@ -204,8 +204,8 @@ fn launch_args() -> Result<Vec<String>, String> {
 
 pub fn main() -> ExitCode {
 	loadlog::init();
-	// The R&C1 pack's part of the engine's mod host (rac1/omni_bind.rs), before anything that may ask for it (the HUD art's icon table).
-	omni::game::set(&omni_bind::RAC1);
+	// The R&C1 pack's part of the engine's mod host (rac1/omni_bind.rs) is handed over below, once the disc image is known (Japan has
+	// its own record), still before anything that may ask for it (the HUD art's icon table, in the command).
 	// R&C1's part of the window and renderer (engine/pack.rs), before the window opens.
 	pack::set(&pack_bind::RAC1);
 	// [PC] RivaTuner's Vulkan layer off before the first Vulkan call (rtss_layer.rs).
@@ -279,6 +279,10 @@ pub fn main() -> ExitCode {
 			update_notice_linux::start_from_exe(root);
 		}
 	}
+	// The mod host's record of the disc in the `view` image (omni_bind.rs `game_of_iso`: Japan's core words move; PAL / USA = RAC1).
+	// [b127 R1, review D n2] Set here, after the panic hook / args / run log and before the dispatch: nothing before this line may call
+	// `omni::game::get()` (it panics until the pack handed over its part); an early caller moves this line up.
+	omni::game::set(omni_bind::game_of_iso(args.get(1).filter(|_| args.first().is_some_and(|a| a == "view")).map(String::as_str)));
 	let result = match args.first().map(String::as_str) {
 		Some("levels") if args.len() == 2 => cmd_levels(&args[1]),
 		Some("view") if args.len() >= 3 => cmd_view(&args[1..]),

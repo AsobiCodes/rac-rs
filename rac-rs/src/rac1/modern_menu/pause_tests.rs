@@ -143,16 +143,19 @@ fn the_root_is_a_tab_bar_with_the_cursor_selected() {
 	let v = view_of(Page::Root, &rows_of(&ROOT_IDS), 5);
 	let b = built(&v, &Extra::default()).unwrap();
 	assert!(b.root && b.goodies);
-	assert_eq!(b.screen.menu.len(), 8, "seven root rows and the Map tab");
+	assert_eq!(b.screen.menu.len(), 10, "seven retail tabs, Map, PC Options and Achievements");
 	assert_eq!(b.screen.menu[0].text, "T4ee2");
 	assert_eq!(b.screen.menu[6].text, "T4fc2");
 	assert_eq!(b.screen.menu.iter().position(|m| m.selected), Some(5));
 	assert!(b.screen.menu.iter().all(|m| m.live));
+	assert_eq!(b.map_tab, 7);
 	assert_eq!(b.screen.menu[7].text, "Map");
-	assert_eq!(b.menu, (0..7).map(|r| Some((ADDR, r))).chain([None]).collect::<Vec<_>>(), "the Map tab has no root row");
+	assert_eq!(b.screen.menu[8].text, "PC Options");
+	assert_eq!(b.screen.menu[9].text, "Achievements");
+	assert_eq!(b.menu, (0..7).map(|r| Some((ADDR, r))).chain([None; 3]).collect::<Vec<_>>(), "Map and desktop tabs have no retail target");
 	assert!(b.items.is_empty() && b.buttons.is_empty() && b.screen.dialog.is_none());
 	assert!(matches!(b.screen.panel, Panel::None));
-	assert_eq!((b.rows(), b.target(5), b.target(7), b.target(9), b.sel), (8, Some((ADDR, 5)), None, None, 5));
+	assert_eq!((b.rows(), b.target(5), b.target(7), b.target(9), b.sel), (10, Some((ADDR, 5)), None, None, 5));
 	let sh = b.screen.shell.as_ref().unwrap();
 	assert_eq!((sh.bolts.as_str(), sh.label.as_str()), ("123", "Paused"));
 }
@@ -164,10 +167,10 @@ fn the_root_of_one_item_per_entry_targets_every_tab() {
 	let items: Vec<ItemView> = ROOT_IDS[..6].iter().enumerate().map(|(k, &id)| ItemView { addr: ADDR + 0x50 * k as u32, slot: k, rect: [155, 43 + 54 * k as i32, 203, 39], body: Body::Rows { rows: row_views(&[(id, true)]), cursor: 0 } }).collect();
 	let v = PageView { cur: Some(2), items, ..page_view(Page::Root, Body::Other) };
 	let b = built(&v, &Extra::default()).unwrap();
-	assert_eq!(b.screen.menu.len(), 7);
+	assert_eq!(b.screen.menu.len(), 9);
 	assert_eq!(b.screen.menu.iter().position(|m| m.selected), Some(2), "the current item's tab");
 	assert!(b.screen.menu.iter().all(|m| m.live));
-	assert_eq!(b.menu, (0..6).map(|k| Some((ADDR + 0x50 * k, 0))).chain([None]).collect::<Vec<_>>(), "each tab selects its own item");
+	assert_eq!(b.menu, (0..6).map(|k| Some((ADDR + 0x50 * k, 0))).chain([None; 3]).collect::<Vec<_>>(), "each tab selects its own item");
 	assert_eq!(b.sel, 2);
 }
 
@@ -175,14 +178,40 @@ fn the_root_of_one_item_per_entry_targets_every_tab() {
 fn the_goodies_tab_appears_only_when_the_game_lists_it() {
 	let b = built(&view_of(Page::Root, &rows_of(&ROOT_IDS[..6]), 0), &Extra::default()).unwrap();
 	assert!(!b.goodies);
-	assert_eq!(b.screen.menu.len(), 7);
+	assert_eq!(b.screen.menu.len(), 9);
 	// A child page keeps the tab the host remembered.
 	let v = view_of(Page::Options, &rows_of(&[1, 2]), 0);
 	let ex = Extra::default();
 	let mut f = facts(&v, &ex, &text_of);
-	assert_eq!(build(&f).unwrap().screen.menu.len(), 7);
+	assert_eq!(build(&f).unwrap().screen.menu.len(), 9);
 	f.goodies = true;
-	assert_eq!(build(&f).unwrap().screen.menu.len(), 8);
+	assert_eq!(build(&f).unwrap().screen.menu.len(), 10);
+}
+
+#[test]
+fn desktop_tabs_follow_map_with_or_without_goodies() {
+	use rac_engine::ui::kit::pause_tabs::{Extra as ExtraTab, ORDER};
+	for game_rows in [6, 7] {
+		let v = view_of(Page::Root, &rows_of(&ROOT_IDS[..game_rows]), 2);
+		let ex = Extra::default();
+		let mut f = facts(&v, &ex, &text_of);
+		for lang in 0..5 {
+			f.lang = lang;
+			for extra in ORDER {
+				let i = extra.index(game_rows + 1);
+				f.local = Some((i, f.now));
+				let b = build(&f).unwrap();
+				assert_eq!(b.map_tab, game_rows);
+				assert_eq!(b.extra(i), Some(extra));
+				assert_eq!(b.screen.menu[i].text, extra.label(lang));
+				assert_eq!(b.screen.menu.iter().position(|t| t.selected), Some(i));
+				assert_eq!(b.target(i), None);
+				assert_eq!(b.extra(b.map_tab), None);
+				assert_eq!(b.extra(b.rows()), None);
+				assert_eq!(b.extra(b.rows() - 1), Some(ExtraTab::Achievements));
+			}
+		}
+	}
 }
 
 #[test]
@@ -190,7 +219,7 @@ fn a_disabled_tab_is_not_live() {
 	let mut rows = rows_of(&ROOT_IDS);
 	rows[3].1 = false;
 	let b = built(&view_of(Page::Root, &rows, 0), &Extra::default()).unwrap();
-	assert_eq!(b.screen.menu.iter().map(|m| m.live).collect::<Vec<_>>(), [true, true, true, false, true, true, true, true]);
+	assert_eq!(b.screen.menu.iter().map(|m| m.live).collect::<Vec<_>>(), [true, true, true, false, true, true, true, true, true, true]);
 	assert_eq!(b.menu[3], None, "inert: the host never selects it");
 }
 
@@ -225,7 +254,7 @@ fn help_and_options_list_the_games_rows_under_their_tab() {
 #[test]
 fn goodies_is_its_own_tab() {
 	let b = built(&view_of(Page::Goodies, &rows_of(&[1, 2, 3]), 0), &Extra::default()).unwrap();
-	assert_eq!(b.screen.menu.len(), 8);
+	assert_eq!(b.screen.menu.len(), 10);
 	assert_eq!(b.screen.menu.iter().position(|m| m.selected), Some(6));
 }
 
@@ -306,6 +335,19 @@ fn save_and_load_show_five_cards_empty_ones_dimmed() {
 	}
 	assert!(built(&view_of(Page::Save, &rows_of(&[1, 2, 3, 4, 5]), 0), &Extra::default()).is_none(), "no slot facts: classic");
 	assert!(built(&view_of(Page::Save, &rows_of(&[1, 2, 3]), 0), &slots()).is_none(), "not a five-row list");
+}
+
+/// F6: outside English the Save / Load cards name the planet with the game's own text, as the header does (Veldin's slot: 0x4ede).
+#[test]
+fn save_cards_name_the_planet_in_the_players_language() {
+	let v = view_of(Page::Save, &rows_of(&[1, 2, 3, 4, 5]), 0);
+	let ex = slots();
+	let mut f = facts(&v, &ex, &text_of);
+	f.lang = 2;
+	let b = build(&f).unwrap();
+	let Panel::Cards { cards, .. } = &b.screen.panel else { panic!("cards") };
+	assert_eq!(cards[0].label, format!("1  {}", text_of(0x4ede)));
+	assert_eq!(b.screen.shell.unwrap().site, text_of(0x4ede), "header and slot: one lookup");
 }
 
 #[test]

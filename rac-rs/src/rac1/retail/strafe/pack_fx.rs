@@ -5,6 +5,8 @@
 //! the hero and keeps the offset for its life, so the trail stays where it was left in the world; the flame cones the exhaust
 //! mobys draw are moved with the pack every field (`exhaust_shift`). Draw only; RAM is not written.
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::fmath::Fm;
 use std::sync::Mutex;
 
@@ -66,7 +68,7 @@ fn seg_dist(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
 /// The spawn segments of this field's firing exhaust mobys of `pack` (last S to F, last S to S), with `smoke` updated.
 fn spawn_segments(m: &ee_oracle::Machine, pack: u32, smoke: &mut Vec<(u32, [f32; 3])>) -> Vec<([f32; 3], [f32; 3])> {
 	// Lane rfire worker 9 (review L2): the sane span, last slot included (the end word is the START of the last slot).
-	let span = crate::retail::ram_globals::machine_span(m, m.rd8(crate::retail::ram_globals::LEVEL) as u32);
+	let span = crate::retail::ram_globals::machine_span(m, m.rd8(crate::retail::disc::va(crate::retail::ram_globals::LEVEL)) as u32);
 	let (mut segs, mut now) = (Vec::new(), Vec::new());
 	for a in span.into_iter().flat_map(|(s, e)| (s..=e).step_by(0x100)) {
 		let pv = m.rd32(a + 0x78) & 0x01ff_ffff;
@@ -85,7 +87,7 @@ fn spawn_segments(m: &ee_oracle::Machine, pack: u32, smoke: &mut Vec<(u32, [f32;
 /// `turn_parts` gives the pack, applied to the moby's origin, as a move (the flame faces the screen: turned, it would go edge-on);
 /// None for any other owner, without the Thruster-Pack, or while not aiming.
 pub fn exhaust_shift(m: &ee_oracle::Machine, moby: u32) -> Option<[f32; 3]> {
-	let (a, pack) = (moby & 0x01ff_ffff, m.rd32(0x1404d0) & 0x01ff_ffff);
+	let (a, pack) = (moby & 0x01ff_ffff, m.rd32(va(0x1404d0u32)) & 0x01ff_ffff);
 	if a == 0 || pack == 0 || m.rd16(a + 0xa6) != EXHAUST || m.rd16(pack + 0xa6) != THRUSTER_PACK {
 		return None;
 	}
@@ -104,7 +106,7 @@ pub fn exhaust_shift(m: &ee_oracle::Machine, moby: u32) -> Option<[f32; 3]> {
 /// sprite of a part `turn_parts` turned (`turned`). `delta` 0 (not aiming) moves no new particle, the earlier ones keep theirs
 /// until they die.
 pub(super) fn carry(m: &ee_oracle::Machine, hp: [f32; 3], delta: f32, fx: &mut crate::retail::RetailFx, turned: &[u32]) {
-	let pack = m.rd32(0x1404d0) & 0x01ff_ffff;
+	let pack = m.rd32(va(0x1404d0u32)) & 0x01ff_ffff;
 	let Ok(mut st) = ST.lock() else { return };
 	if pack == 0 || m.rd16(pack + 0xa6) != THRUSTER_PACK {
 		st.seen.clear();

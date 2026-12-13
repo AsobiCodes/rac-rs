@@ -31,11 +31,7 @@ local blast_hooked = false
 
 local function log(msg) if api ~= nil then api.log(msg) end end
 
-local function level_power()
-	if api == nil then return true end
-	local ok, v = pcall(api.setting, "level_power")
-	return not (ok and v == false)
-end
+local style = require("style")
 
 local function counts(slot)
 	local g = economy.grid(slot)
@@ -49,8 +45,7 @@ local function counts(slot)
 end
 
 local function level_factor(wp, lvl, fi)
-	if not level_power() then return 1 end
-	return levels.level_mult(wp, lvl, fi)
+	return style.damage(lvl)
 end
 
 local function kind_factor(kind, n, lf)

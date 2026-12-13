@@ -36,7 +36,12 @@ ISO_VERSIONS = {
     'usa': (4214095872, 'aee9275384f739c9b24cd5de6f7e200292db7b01', 'SCUS_971.99', 'SCUS-97199', 'fn_bounds_usa.tsv'),
     # Ratchet & Clank 2 PAL v1.00 (Going Commando, SCES-51607): its own game; levels 0..26 = G/LEVELn.WAD, crates r2*.
     'rc2': (3548545024, '5a64211823e62faf33c0e86f1ad4df962a028ed0', 'SCES_516.07', 'SCES-51607', 'fn_bounds_rc2.tsv'),
+    # Ratchet & Clank JP v1.02 (SCPS-15037, NTSC): same program, but core.text grows 0x140 and every section above it moves
+    # (core data +0x100, overlay part from 0x15f000): scratch_jp/rc1/NOTES_JP.md. fn_bounds_jp.tsv = scratch_jp/rc1/tools/jpmap.py.
+    'jp': (1807187968, '70485d9e9617cfb9c21f999c176f45144aa97289', 'SCPS_150.37', 'SCPS-15037', 'fn_bounds_jp.tsv'),
 }
+# R&C1 core constants per disc: (OV_START = the boot ELF's .lit start, VBLANK_WAIT, PAD_READ); PAL and USA share one core.
+RC1_CORE = {'pal': (0x15ef00, 0x118cb0, 0x124bd8), 'usa': (0x15ef00, 0x118cb0, 0x124bd8), 'jp': (0x15f000, 0x118fb0, 0x124d18)}
 ISO_VER = 'pal'
 ISO_SEC = 0x800
 ISO_LEVELS = ['0_veldin_tutorial', '1_novalis', '2_aridia', '3_kerwan', '4_eudora', '5_rilgar', '6_nebula_g34', '7_umbris',
@@ -380,6 +385,7 @@ WINMEM = DIRECT and not A.no_win_mem
 VUCLEAN = A.vu_guard
 VUGUARD = A.vu_guard
 VUGUARD_MIN = int(os.environ.get('XLAT_GUARD_MIN', '3'))
+HOLD = os.environ.get('XLAT_GUARD_HOLD', '1') != '0'   # build 119 G: one guard across memory ops / VU0 moves (0 = build 118's regions)
 VUA = {}
 VUG = set()
 lvl = A.level
@@ -413,6 +419,8 @@ if A.src == 'iso':
     if not A.iso:
         sys.exit('--iso PATH is required (the game disc image)')
     iso_check(A.iso, A.verify_sha1)
+    if ISO_VER in RC1_CORE:
+        OV_START, VBLANK_WAIT, PAD_READ = RC1_CORE[ISO_VER]
     if ISO_VER == 'rc2':
         # R&C2: resident code ends at 0x26e780 (the front-end .text there is replaced by each level's code overlay);
         # vblank poll pc / pad read as ee-oracle rc2/mod.rs ADDRS; overlay code up to 0x450000.
@@ -505,6 +513,13 @@ FRONT_HOOKS = {
             (0x1fdd10, 0x1fdd50, 0x2858bfe8ef538d11, 'text_hook, boot ELF (Hand)'),
             (0x1f6270, 0x1f62ec, 0x8235b535049527a9, 'glyph_draw_hook, frontbin (Hand)'),
             (0x1f6530, 0x1f65ac, 0xb50465492e147129, 'glyph_draw_hook, boot ELF (Hand)')],
+    # JP (SCPS-15037 v1.02): the PAL hooks found by the matcher (rc1/out/hands_jp.tsv, rows FRONT / BOOTOV, status ok)
+    'jp': [(0x23bba8, 0x23bc50, 0x86d80bca581a9ba2, 'frontbin movie player (host stub)'),
+           (0x23c268, 0x23c310, 0x43bc6b95df0867f2, 'boot movie player (host stub + cold hook)'),
+           (0x1ff128, 0x1ff168, 0x09d848b4a54ab9e3, 'text_hook, frontbin (Hand)'),
+           (0x1ff6c0, 0x1ff700, 0x8e7d116dd7d2de6d, 'text_hook, boot ELF (Hand)'),
+           (0x1f6e00, 0x1f6e7c, 0x10e09e959b5f3b23, 'glyph_draw_hook, frontbin (Hand)'),
+           (0x1f71b0, 0x1f722c, 0x67c57f2c4654579b, 'glyph_draw_hook, boot ELF (Hand)')],
 }
 TITLE_CODE = [(0x3c020000, 0xffff0000), (0x8c420000, 0xffff0000), (0x50400004, ~0), (0x3c020000, 0xffff0000),
               (0x3c020000, 0xffff0000), (0x10000002, ~0), (0x24420000, 0xffff0000), (0x24420000, 0xffff0000),
@@ -1046,10 +1061,11 @@ def pl_call(L, n, last, brl):
     return f"match pl(c, {L:#x}, {last:#x}, {brl:#x}) {{ 1 => break 'b, _ => return }}"
 
 
-def ins_code(op, pc, k, nxt, rem, last, brl):
+def ins_code(op, pc, k, nxt, rem, last, brl, held=False):
     """Code for the k-th instruction (from 1) of a block of which `rem` follow; `nxt` is the PC after it.
     A hardware access runs through the interpreter with its exact count, and if an event is now due before the block
-    ends the rest of the block is interpreted too."""
+    ends the rest of the block is interpreted too. `held`: the instruction lies inside a held ChopGuard span
+    (vu_guard_regions); a memory op's cold call then runs under `_g.lift()` = the MXCSR saved by the guard."""
     if kind(op) == 'm':
         if SHARED:
             if rem and nxt == f'{pc + 4:#x}u32' and slow_enc(pc, rem, last, brl) is not None:
@@ -1064,8 +1080,12 @@ def ins_code(op, pc, k, nxt, rem, last, brl):
         else:
             chk = f" if !c.go({rem}) {{ if !c.slow({last:#x}, {brl:#x}) {{ return; }} break 'b; }}" if rem else ''
             slow = f'c.hw({op:#010x}, {pc:#x}, t + {k}, {nxt});{chk}'
+        if held:
+            slow = f'{{ let _h = _g.lift(); {slow} }}'
         return mem_ins(op, pc, slow)
     s = alu(op, pc)
+    if s is None and HOLD:
+        s = vu_move_code(op)
     if s is None:
         s = vu_code(op, pc)
     if s is None:
@@ -1138,6 +1158,24 @@ def vu_code(op, pc):
     return f'let v = c.fmac({k}, c.vf[{fs}], {tv}); c.vu_out({dst}, v, {dest:#x}, {mac});'
 
 
+def vu_move_code(op):
+    """[PC] (speed) The COP2 special2 ops that are plain bit moves, inline (cpu.rs `vu_special2` does exactly this for them):
+    VNOP (f 47) and VWAITQ (f 59) nothing (`47 | 59 => {}`: Q is written at once by VDIV / VSQRT / VRSQRT), VMOVE (48)
+    `vwr(ft, vf[fs], dest)`, VMR32 (49) the same with the lanes rotated. No float maths, no MXCSR use. None for any other op."""
+    if op >> 26 != 18 or (op >> 21) & 31 < 16 or op & 0x3f < 60:
+        return None
+    f = (op & 3) | ((op >> 4) & 0x7c)
+    dest = (op >> 21) & 15
+    ft, fs = (op >> 16) & 31, (op >> 11) & 31
+    if f in (47, 59):
+        return ''
+    if f == 48:
+        return f'c.vwr({ft}, c.vf[{fs}], {dest:#x});' if ft else ''
+    if f == 49:
+        return f'{{ let s = c.vf[{fs}]; c.vwr({ft}, [s[1], s[2], s[3], s[0]], {dest:#x}); }}' if ft else ''
+    return None
+
+
 def vu_guard_regions(seq):
     """--vu-guard: runs of a block's straight-line instructions that hold at least VUGUARD_MIN COP2 FMAC ops and
     otherwise only inline integer instructions (no memory op, no FPU, no call out of the block), trimmed to start and end
@@ -1148,6 +1186,10 @@ def vu_guard_regions(seq):
 
     def ok(pc, op):
         if vu_upper_form(op) is not None:
+            return True
+        if HOLD and (kind(op) == 'm' or vu_move_code(op) is not None):
+            # [PC] (speed, build 119 G) held across memory ops (inline RAM / scratchpad / Mem::fbuf bytes, integer only; the
+            # cold hardware call runs under `_g.lift()`) and VU0 bit moves, so adjacent FMAC groups share one guard.
             return True
         o = op >> 26
         if kind(op) != 'n' or o in (17, 28) or (o == 18 and (op >> 21) & 31 not in (1, 2, 5)):
@@ -1395,7 +1437,7 @@ def compile_fn(lo, hi, labels):
                 body.append(f'// {pc:08x}: {dis(op, pc)}')
             if pc in gs:
                 body.append('{ let _g = fpu::ChopGuard::new();')
-            s = ins_code(op, pc, i + 1, f'{pc + 4:#x}u32', n - i - 1, last, brl)
+            s = ins_code(op, pc, i + 1, f'{pc + 4:#x}u32', n - i - 1, last, brl, pc in VUG)
             if s:
                 body.append(s)
             if pc in ge:

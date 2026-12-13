@@ -236,10 +236,10 @@ fn finish_names(l: &Level, tex: &mut [Texture], names: Vec<(usize, crate::texpac
 	}
 }
 
-/// Pushes a HUD sprite's texture, remembering its pack names (only with a texture pack): as PSMT8 and as PSMT8H, the first one the
-/// pack has wins (`front_hd::apply`; the prefetch asks for both).
 /// [b116 C2] The item icons without their coloured square (icon_key.rs) for the mods (user 2026-12-05 "just delete the coloured bg"),
-/// made from the final pictures (a texture pack's where it has one; a pack's art without a square gets no copy).
+/// made from the pictures `tex` holds here: a texture pack's only on the title level (`finish_names` applies the pack there), the
+/// disc's on every other level (the pack comes later through the GPU capture prefetch), so the mods' bare icons are the disc glyph
+/// [b117, review RV116 n1]. A picture with no square to key gets no copy (the coloured one is drawn).
 fn bare_items(tex: &mut Vec<Texture>, a: &mut HudArt) {
 	let mut ids: Vec<u8> = a.items.keys().copied().collect();
 	ids.sort_unstable();
@@ -252,6 +252,8 @@ fn bare_items(tex: &mut Vec<Texture>, a: &mut HudArt) {
 	}
 }
 
+/// Pushes a HUD sprite's texture, remembering its pack names (only with a texture pack): as PSMT8 and as PSMT8H, the first one the
+/// pack has wins (`front_hd::apply`; the prefetch asks for both).
 fn push_sprite(tex: &mut Vec<Texture>, names: &mut Vec<(usize, crate::texpack::name::TexName)>, sp: crate::hud::Sprite) {
 	names.extend([sp.name, sp.name_h].into_iter().flatten().map(|n| (tex.len(), n)));
 	tex.push(sp.tex);

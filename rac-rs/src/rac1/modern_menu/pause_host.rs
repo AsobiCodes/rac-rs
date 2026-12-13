@@ -8,6 +8,7 @@
 //! Gadgets, Items: local focus in a grid, the game's D-pad at its edge, the preview crop) are the child `pause_host/grid.rs`.
 use super::host::map_key;
 use super::pause::Built;
+use rac_engine::ui::kit::pause_tabs::Extra as ExtraTab;
 use super::pause_keys;
 use super::title::shown;
 use super::watchdog::Watch;
@@ -18,10 +19,11 @@ use crate::retail::mouse_menu::{MenuSnap, LEFT, RIGHT, TRIANGLE};
 use crate::retail::mouse_slider::Slide;
 use rac_engine::input::kbm;
 use rac_engine::ui::font::FontMeasure;
-use rac_engine::ui::input::{key_action, pad_mask, Action, Device, MouseButton, MouseEvent, PadSample, Repeater, PAD_ACTIONS};
+use rac_engine::ui::input::{key_action, pad_actions, pad_mask, Action, Device, MouseButton, MouseEvent, PadSample, Repeater};
 use rac_engine::ui::kit::page::{PageHit, PageLayout};
 use rac_engine::ui::kit::HintKind;
 use rac_engine::ui::kit::{page_draw, Scale};
+use rac_engine::ui::page_hold::LastScene;
 use rac_engine::ui::prim::Prim;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -61,7 +63,7 @@ struct State {
 	/// The panel row whose volume bar the left button drags.
 	drag: Option<usize>,
 	/// The last draw list (a frame on a page the builder cannot read repeats it).
-	last: Vec<Prim>,
+	last: LastScene,
 	/// A tab clicked on a child page: Back to the root, then Select it (`child_tabs.rs`).
 	pending: Option<child_tabs::Pending>,
 	/// When the page on screen first could not be built (`hold_unbuilt`); None after a built frame.
@@ -212,9 +214,16 @@ pub(super) fn open_map(st: &State) {
 	crate::retail::map_open::arm(crate::retail::map_open::Goal::Map);
 }
 
-/// Can flat row `i` be chosen (it has a target and the game lets that row be selected, or it is the Map tab)?
+fn open_extra(extra: ExtraTab) {
+	match extra {
+		ExtraTab::Pc => crate::retail::modern_swallow::request_pc_options(),
+		ExtraTab::Achievements => crate::achievements::open(),
+	}
+}
+
+/// Root tabs without game rows still participate in keyboard and pad navigation.
 fn live(st: &State, i: usize) -> bool {
-	if is_map_tab(st, i) {
+	if is_map_tab(st, i) || st.built.as_ref().is_some_and(|b| b.root && b.extra(i).is_some()) {
 		return true;
 	}
 	match (st.built.as_ref().and_then(|b| b.target(i)), &st.snap) {
@@ -227,6 +236,12 @@ fn live(st: &State, i: usize) -> bool {
 fn select(st: &mut State, i: usize, confirm: bool, now: u64) {
 	let Some((page, target)) = st.built.as_ref().map(|b| (b.page, b.target(i))) else { return };
 	st.local = Some((page, i, now));
+	if let Some(extra) = st.built.as_ref().filter(|b| b.root && b.buttons.is_empty()).and_then(|b| b.extra(i)) {
+		if confirm {
+			open_extra(extra);
+		}
+		return;
+	}
 	if is_map_tab(st, i) {
 		if confirm {
 			open_map(st);
@@ -348,6 +363,9 @@ pub fn key(code: KeyCode, pressed: bool, repeat: bool) -> bool {
 	}
 	let now = now();
 	super::look::note_keyboard();
+	if child_tabs::bump(st, a, now) {
+		return true; // Q / E (Tab) on a child page: the previous / next tab, one switch per press (no repeat)
+	}
 	st.rep.press(code as u32, a, now);
 	act(st, a, now);
 	true
@@ -499,11 +517,11 @@ fn pad_core(st: &mut State, mask: u16, now: u64) {
 	if down != 0 {
 		super::look::note_pad();
 	}
-	for &(bit, a) in PAD_ACTIONS.iter() {
+	for &(bit, a) in pad_actions().iter() {
 		if up & bit != 0 {
 			st.rep.release(0x10000 + bit as u32);
 		}
-		if down & bit == 0 {
+		if down & bit == 0 || super::title_host::jp_select(bit, a) {
 			continue;
 		}
 		match st.built.as_ref().map(|b| &b.buttons) {
@@ -514,6 +532,9 @@ fn pad_core(st: &mut State, mask: u16, now: u64) {
 			}
 			_ => {
 				let a = if bit == TRIANGLE { Action::Back } else { a };
+				if child_tabs::bump(st, a, now) {
+					continue; // L1 / R1 on a child page: the previous / next tab (`child_tabs::bump`), one switch per press
+				}
 				st.rep.press(0x10000 + bit as u32, a, now);
 				act(st, a, now);
 			}
@@ -521,16 +542,16 @@ fn pad_core(st: &mut State, mask: u16, now: u64) {
 	}
 }
 
-/// The Map tab on the root page, every display frame: the player's focus on it stays (the game's cursor is still on a root row, so
+/// The Map and desktop tabs on the root page, every display frame: the player's focus on it stays (the game's cursor is still on a root row, so
 /// the focus grace would give the tab back to that row); a tab asked for from the modern map page (`map_open::take_tab`) is chosen once
 /// the root has settled.
 fn map_tab_frame(st: &mut State, now: u64) {
 	let Some(b) = st.built.as_ref().filter(|b| b.root && b.ach.is_none()) else { return };
-	if let Some((page, i, _)) = st.local.filter(|l| l.0 == b.page && l.1 == b.map_tab) {
+	if let Some((page, i, _)) = st.local.filter(|l| l.0 == b.page && (l.1 == b.map_tab || b.extra(l.1).is_some())) {
 		st.local = Some((page, i, now));
 	}
 	if st.snap.as_ref().is_some_and(|m| !m.busy()) {
-		if let Some(tab) = crate::retail::map_open::take_tab() {
+		if let Some(tab) = crate::retail::map_open::take_tab().and_then(|t| t.at_root(b.map_tab)) {
 			child_tabs::after_map(st, tab, now);
 		}
 	}
@@ -577,7 +598,7 @@ pub fn end(built: Built, snap: Option<&MenuSnap>, win: (u32, u32)) -> Vec<Prim> 
 		st.goodies |= built.goodies;
 		(st.layout, st.snap, st.win) = (Some(layout), snap.cloned(), win);
 		st.built = Some(built);
-		st.last = prims.clone();
+		st.last.record(Some(&prims), ());
 		st.unbuilt = None;
 	}
 	prims
@@ -593,13 +614,12 @@ pub fn hold_unbuilt(now: u64) -> bool {
 	}
 	let mut g = lock();
 	let Some(st) = g.as_mut() else { return false };
-	let since = *st.unbuilt.get_or_insert(now);
-	now.saturating_sub(since) <= HOLD_MS
+	rac_engine::ui::page_hold::within_gap(&mut st.unbuilt, now, HOLD_MS)
 }
 
 /// The draw list of the last frame.
 pub fn last() -> Vec<Prim> {
-	lock().as_ref().map(|s| s.last.clone()).unwrap_or_default()
+	lock().as_ref().map(|s| s.last.repeat()).unwrap_or_default()
 }
 
 /// The last picture again, for a frame whose page cannot be built yet (a page flying in): the game is already on the new page, so the

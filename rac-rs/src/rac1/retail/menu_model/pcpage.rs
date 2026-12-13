@@ -101,6 +101,8 @@ pub fn read_with(kind: PcKind, m: &MenuSnap, rd: &dyn Fn(u32) -> u32, text: &dyn
 		if value_id == 0 {
 			value_id = rd(rec + 8);
 		}
+		// Japan: retail ids in the table are the disc's (pcctl.rs write_table); PC ids pass unchanged.
+		let (label_id, value_id) = (crate::retail::disc::tid_pal(label_id), crate::retail::disc::tid_pal(value_id));
 		let (label, value) = (plain(&text(label_id)), plain(&text(value_id)));
 		let stepper = r == 0 && value.starts_with('<');
 		rows.push(PcRow { label, value: if stepper { unstep(&value) } else { value }, stepper, label_id, value_id });
@@ -115,7 +117,7 @@ pub fn read_with(kind: PcKind, m: &MenuSnap, rd: &dyn Fn(u32) -> u32, text: &dyn
 /// `read_with` for the live pages: the texts come from `pcctl` / `pcmods` in the game's language (RAM word 0x15ed88).
 pub fn read(m: &MenuSnap, rd: &dyn Fn(u32) -> u32) -> Option<PcPage> {
 	let kind = kind_of(m.page)?;
-	let lang = lang_index(rd(super::addrs::LANG_WORD));
+	let lang = lang_index(rd(crate::retail::disc::va(super::addrs::LANG_WORD)));
 	match kind {
 		PcKind::Controls => read_with(kind, m, rd, &|id| pcctl::text_now(id, lang)),
 		PcKind::Mods => read_with(kind, m, rd, &|id| pcmods::text_now(id, lang)),

@@ -98,6 +98,7 @@ impl Pipe {
             }
         }
         f.vu_errors = self.vu.st.errors;
+        self.vu.perf_print(); // [b126 F2] RAC_PERF_VU=1
         // RAC_GSFULL_QDUMP=<file>: the field's GS qwords (debug; overwritten each field).
         if let Some(p) = env_once(&QDUMP, "RAC_GSFULL_QDUMP") {
             let b: Vec<u8> = f.qs.iter().flat_map(|x| x.to_le_bytes()).collect();

@@ -17,7 +17,7 @@ use super::host::{cpu, state};
 use ee_oracle::cpu::Cpu;
 use std::collections::HashSet;
 use std::ffi::c_void;
-use super::data_map::DataMap;
+use super::data_map::{DataMap, MapDisc};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -124,15 +124,17 @@ pub fn loaded_level_of(word: i32) -> i32 {
 /// `relocate` / `relocate_level`: the address of the global the mod names (a reference address of the format's numbering: executable globals and the
 /// NTSC-U level-0 program) in the program of `level` (-1: none loaded) on the disc that runs. The executable's globals are where they are on this
 /// disc; the overlay's (from `Game::exe_data_end`) go through the per-level map (data_map.rs), None when it has no run for the address.
-pub fn relocate_in(usa: bool, level: i32, addr: u32) -> Option<u32> {
+pub fn relocate_in(usa: impl Into<MapDisc>, level: i32, addr: u32) -> Option<u32> {
 	in_map(super::data_map::builtin(), super::game::get().exe_data_end, usa, level, addr)
 }
 
-fn in_map(map: &DataMap, exe_end: u32, usa: bool, level: i32, addr: u32) -> Option<u32> {
-	if addr < exe_end {
+fn in_map(map: &DataMap, exe_end: u32, usa: impl Into<MapDisc>, level: i32, addr: u32) -> Option<u32> {
+	let disc = usa.into();
+	// [OR1] a disc whose executable's globals move (R&C1 Japan, `exe jp ..`): its sections answer them too
+	if addr < exe_end && map.exe_moves(disc).is_none() {
 		return Some(addr);
 	}
-	map.lookup(usa, level, addr)
+	map.lookup(disc, level, addr)
 }
 
 /// [b86 O] Why `relocate*` gave the mod 0.
@@ -148,6 +150,8 @@ pub enum Miss {
 /// (Some(L) level L's, Some(-1) the executable's, None none identified). Pure (the map, the executable's data end and the front-end mover are
 /// given), so every case is a unit test.
 /// - R&C1's map (NTSC-U numbering, no `reference own`): exactly as build 85 (`relocate_in` / `relocate_from`): `loaded` is the level word's.
+/// - [OR1] R&C1's JP disc (`MapDisc::Jp`, the map's `exe jp END` line): the same NTSC-U numbering, but the JP executable's core data moves
+///   (+0x100 / +0x108 / ...), so no address is answered unchanged: the `jp L` sections hold the core runs too (rac1 omni_jp_data.rs).
 /// - R&C2's (`reference own`, review b85 A2 M1 / B M1): OpenRAC's `relocate_data` takes the EXECUTABLE's numbering (SDK openrac_mod.h
 ///   `OPENRAC_DATA`; difficulty-mod's game state 0x1A8C60, xbox-icons' bank 0x1B1604), which is not level 0's above 0x1A8988 (the map's
 ///   section -1): it goes to level 0's numbering through section -1 (`reverse`), then to the loaded program. `relocate_level_data(0, a)` is
@@ -156,31 +160,36 @@ pub enum Miss {
 ///   The program is the one IN RAM, not the level word's: retail writes the word when a load begins and the old program runs the whole
 ///   ship flight; difficulty-mod writes 119 x 0xE0 bytes at the answer without a zero check (`rewrite_rows`), so an answer for the
 ///   wrong program, or a refusal while a program runs, would write over another global or RAM 0x80.. .
+/// - [J2E3] R&C2's JP disc (`MapDisc::Jp`): the mods are told "ntsc2", so their addresses are in the USA disc's numbering: the way back
+///   (`reverse`) goes through the USA sections (`MapDisc::numbering`), the answer through the `jp L` sections (USA level-0 numbering -> JP
+///   program L). The executable's own globals are never answered unchanged (JP's executable keeps them elsewhere above 0x1a7c00).
 #[allow(clippy::too_many_arguments)]
-pub fn relocate_for(map: &DataMap, exe_end: u32, levels: i32, usa: bool, from: Option<i32>, loaded: Option<i32>, exe_addr: &dyn Fn(u32) -> u32, addr: u32) -> Result<u32, Miss> {
-	if addr < exe_end {
+pub fn relocate_for(map: &DataMap, exe_end: u32, levels: i32, disc: impl Into<MapDisc>, from: Option<i32>, loaded: Option<i32>, exe_addr: &dyn Fn(u32) -> u32, addr: u32) -> Result<u32, Miss> {
+	let disc = disc.into();
+	if addr < exe_end && map.exe_moves(disc).is_none() {
 		return Ok(addr);
 	}
 	let loaded = loaded.ok_or(Miss::NoProgram)?;
 	if !map.own_reference() {
 		let found = match from {
-			None => in_map(map, exe_end, usa, loaded, addr),
-			Some(f) => from_map(map, exe_end, usa, f, loaded, addr),
+			None => in_map(map, exe_end, disc, loaded, addr),
+			Some(f) => from_map(map, exe_end, disc, f, loaded, addr),
 		};
 		return found.ok_or(Miss::Unmapped);
 	}
+	let n = disc.numbering();
 	let reference = match from {
-		None | Some(-1) if loaded == -1 => return Ok(exe_addr(addr)),
-		None | Some(-1) => map.reverse(usa, -1, addr),
+		None | Some(-1) if loaded == -1 && n == disc => return Ok(exe_addr(addr)),
+		None | Some(-1) => map.reverse(n, -1, addr),
 		Some(0) => Some(addr),
-		Some(f) if (1..levels).contains(&f) => map.reverse(usa, f, addr),
+		Some(f) if (1..levels).contains(&f) => map.reverse(n, f, addr),
 		Some(_) => None,
 	}
 	.ok_or(Miss::Unmapped)?;
 	if loaded == -1 {
-		map.lookup(usa, -1, reference).map(exe_addr).ok_or(Miss::Unmapped)
+		map.lookup(disc, -1, reference).map(exe_addr).ok_or(Miss::Unmapped)
 	} else {
-		map.lookup(usa, loaded, reference).ok_or(Miss::Unmapped)
+		map.lookup(disc, loaded, reference).ok_or(Miss::Unmapped)
 	}
 }
 
@@ -189,16 +198,19 @@ pub fn relocate_for(map: &DataMap, exe_end: u32, levels: i32, usa: bool, from: O
 /// `loaded`. Level 0's program is the map's reference numbering; another level's address goes back to it through that level's USA runs
 /// (mods are told "ntsc" on R&C1 and use NTSC numbers). Build 83 and before read `from` as the level to answer for, so lock-strafe got
 /// Veldin's camera slot on every planet and crashed in its own code.
-pub fn relocate_from(usa: bool, from: i32, loaded: i32, addr: u32) -> Option<u32> {
+pub fn relocate_from(usa: impl Into<MapDisc>, from: i32, loaded: i32, addr: u32) -> Option<u32> {
 	from_map(super::data_map::builtin(), super::game::get().exe_data_end, usa, from, loaded, addr)
 }
 
-fn from_map(map: &DataMap, exe_end: u32, usa: bool, from: i32, loaded: i32, addr: u32) -> Option<u32> {
-	if addr < exe_end {
+fn from_map(map: &DataMap, exe_end: u32, usa: impl Into<MapDisc>, from: i32, loaded: i32, addr: u32) -> Option<u32> {
+	let usa = usa.into();
+	let moves = map.exe_moves(usa);
+	if addr < exe_end && moves.is_none() {
 		return Some(addr);
 	}
-	// [b85] R&C2 numbers by its own disc's level 0, R&C1 by the NTSC-U one.
-	let reference = if from <= 0 { addr } else { map.reverse(if map.own_reference() { usa } else { true }, from, addr)? };
+	// [b85] R&C2 numbers by its own disc's level 0 (JP: USA's, J2E3), R&C1 by the NTSC-U one. [OR1] An executable's global (below the
+	// reference numbering's data end of an `exe` line) is the same in every level's numbering.
+	let reference = if from <= 0 || moves.is_some_and(|e| addr < e) { addr } else { map.reverse(if map.own_reference() { usa.numbering() } else { MapDisc::Usa }, from, addr)? };
 	in_map(map, exe_end, usa, loaded, reference)
 }
 
@@ -227,8 +239,9 @@ fn with_ram<T>(f: impl FnOnce(&[u8]) -> T) -> Option<T> {
 }
 
 /// The two callbacks' body: the answer for the program in RAM, written to `out` (1) or 0 with one log line.
-fn relocate_cb_for(usa: bool, from: Option<i32>, addr: u32, out: *mut u32) -> i32 {
+fn relocate_cb_for(ntsc: bool, from: Option<i32>, addr: u32, out: *mut u32) -> i32 {
 	let g = super::game::get();
+	let disc = super::game_ext::data_disc(ntsc); // [J2E3] R&C2 JP: the `jp L` sections
 	let map = super::data_map::builtin();
 	let found = with_ram(|ram| {
 		let (loaded, word) = program_now(ram);
@@ -236,7 +249,7 @@ fn relocate_cb_for(usa: bool, from: Option<i32>, addr: u32, out: *mut u32) -> i3
 			say_once(&format!("relocate prog {word} {p}"), &format!("relocate: the level word names level {word} while the program in RAM is {p} (a load or a trip is under way): answered for the program in RAM"));
 		}
 		let exe_addr = |a: u32| super::game_ext::program().map_or(a, |p| (p.exe_addr)(ram, a));
-		(relocate_for(map, g.exe_data_end, g.levels, usa, from, loaded, &exe_addr, addr), loaded)
+		(relocate_for(map, g.exe_data_end, g.levels, disc, from, loaded, &exe_addr, addr), loaded)
 	});
 	let (found, level) = found.unwrap_or((Err(Miss::NoProgram), None));
 	relocate_answer(found, level, addr, out)

@@ -26,11 +26,13 @@ pub static RAC1: Pack = Pack {
 	metal_textures: crate::metal_materials::METAL_TEXTURES,
 	metal_subdued_textures: crate::metal_equipment::TEXTURES,
 	metal_subdued_classes: crate::metal_equipment::CLASSES,
+	ice_textures: &[],
 	smoke: crate::smoke_table::ROWS,
 	ground: crate::ground_table::ROWS,
 	smoke_quads: crate::smoke_table::quad_rows,
 	shot_lights: crate::weapon_lights::ROWS,
 	fire_rows: crate::fire_look::rows,
+	wfx_rows: crate::wfx_rows::rows, // [b133 WC]
 	fire_mobys: crate::fire_look::mobys,
 	far: (rac_engine::viewer::RETAIL_FAR, rac_engine::viewer::RETAIL_FAR_RAW),
 	player: "player",
@@ -53,6 +55,7 @@ pub static RAC1: Pack = Pack {
 	diag_detail: false, // [b51 G5] R&C1's record stays as it is
 	scene_msaa_default: SCENE_MSAA_DEFAULT,
 	hud_z: false,
+	world_z: false,
 };
 
 /// The scene MSAA mode (engine scene_msaa.rs): Off with DLSS/FSR (user 2026-11-08 after test build 13: "Yes, make it default",

@@ -43,8 +43,7 @@ impl App {
 				let rings: Vec<particles::WorldInst> = Vec::new();
 				g.scene_actor_start(actors.iter().any(|a| a.is_some()), game.player.pos);
 				g.prop_v = None;
-				// [PC] vendor_frames.rs: the modern vendor page hides the shop moby's six screens (its poses collapsed); split view: kept for
-				// the Classic half's props re-run (frame_split.rs)
+				// [PC] vendor_frames.rs: the modern vendor page hides the shop moby's six screens (its poses collapsed); split view: kept for the Classic half's props re-run (frame_split.rs)
 				let cut = vendor_frames::cut(&game.props, &self.prop_anims, self.smooth.posed(), &fx_posed, &mut self.fx_skins);
 				g.set_props(Some(&game.props), self.smooth.posed(), cut.as_ref().unwrap_or(&fx_posed), &self.fx_skins.born, &actors, &self.debris, &rings, &fade_c, &fade_r);
 				(f.actors, f.fx_posed) = (actors, fx_posed);
@@ -204,6 +203,7 @@ impl App {
 					None => self.sky_sprites.as_deref().unwrap_or(&[]),
 				};
 				g.set_sky_sprites(sprites, [right, up, f], right, up, tan_x);
+				crate::wfx_feed::shown(self.retail.as_ref().and_then(|r| r.fx_tick()).map(|f| f.frames)); // [b133 WC] the shown field's weapon-effect points
 				g.set_particles(&self.sprites, &self.ribbons, &self.lines, &self.effect_mobys, &self.cam, self.retail.as_ref().and_then(|r| r.fx()).map(|f| f.pool_fx_with(self.retail.as_ref().and_then(|r| r.fx_tick()))));
 				// [PC] PREVIEW (vegfx.rs): the hero and the drawn mobys bend the extra plants.
 				g.veg.actors(self.retail.as_ref().and_then(|r| r.fx()).and_then(|f| f.hero), self.retail.as_ref().map_or(&[][..], |r| r.live_mobys()).iter().filter(|m| m.shown).map(|m| (m.class, m.pos, m.scale)));

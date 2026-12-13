@@ -661,7 +661,7 @@ fn coll_ram_far_craters_settle_in_bigger_steps() {
 /// 0x8d0000; blob_ram = core_offset + core_base_word on every level that has both). Empty without the file.
 fn rc2_tree_at() -> std::collections::HashMap<usize, Vec<u32>> {
 	let mut out = std::collections::HashMap::new();
-	let Ok(s) = std::fs::read_to_string("dev-only/rac2/collision_offsets.tsv") else { return out };
+	let Ok(s) = std::fs::read_to_string("./rac2/collision_offsets.tsv") else { return out };
 	let mut lines = s.lines();
 	let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
 	let col = |n: &str| head.iter().position(|h| *h == n);

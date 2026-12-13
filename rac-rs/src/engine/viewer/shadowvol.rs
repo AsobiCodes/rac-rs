@@ -136,22 +136,38 @@ pub(super) fn slot_runs(meshes: &[&Mesh]) -> Vec<Vec<(u32, u32, u32)>> {
 			*count.entry(key).or_default() += 3;
 		}
 	}
-	let mut next: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+	// [P3 b130] Dense counters + last-key cache instead of an ordered-map lookup per face (see `clip::replay_faces`).
+	let keys: Vec<u32> = count.keys().copied().collect();
+	let mut next: Vec<(u32, u32)> = Vec::with_capacity(keys.len());
 	let mut at = 0;
-	for (d, (&key, &n)) in count.iter().enumerate() {
-		next.insert(key, (d as u32, at));
+	for (d, &n) in count.values().enumerate() {
+		next.push((d as u32, at));
 		at += n;
 	}
+	let mut at_own = vec![usize::MAX; keys.len()];
 	meshes
 		.iter()
 		.map(|m| {
-			let mut own: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
+			// The mesh's runs: (key index, (draw, first index, count)), sorted by key index below (= ascending key).
+			let mut own: Vec<(usize, (u32, u32, u32))> = Vec::new();
+			let mut last = 0usize;
 			for &(key, _) in &m.faces {
-				let n = next.get_mut(&key).unwrap();
-				own.entry(key).or_insert((n.0, n.1, 0)).2 += 3;
+				if keys[last] != key {
+					last = keys.binary_search(&key).expect("key counted above");
+				}
+				let n = &mut next[last];
+				if at_own[last] == usize::MAX {
+					at_own[last] = own.len();
+					own.push((last, (n.0, n.1, 0)));
+				}
+				own[at_own[last]].1 .2 += 3;
 				n.1 += 3;
 			}
-			own.into_values().collect()
+			for o in &own {
+				at_own[o.0] = usize::MAX;
+			}
+			own.sort_unstable_by_key(|o| o.0);
+			own.into_iter().map(|o| o.1).collect()
 		})
 		.collect()
 }

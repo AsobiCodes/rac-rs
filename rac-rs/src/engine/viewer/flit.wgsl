@@ -18,6 +18,11 @@
 const FLIT_SHAPE: u32 = 64u;
 const FLIT_GRID: u32 = 73u;
 const FLIT_SHAPE2: u32 = 74u;
+// [b133 WL] Twins of flit.rs SEG, SEGN: per light k < FLIT_SEGN (the weapon lights come first) its half segment (xyz) and squared
+// length (w; 0 = a point). A segment light (a weapon-effect beam / arc / trail, wfx/lamp.rs) lights each surface from the point of
+// the segment nearest to it: the falloff, the reach and the facing follow the distance to the whole beam, not to its centre.
+const FLIT_SEG: u32 = 76u;
+const FLIT_SEGN: u32 = 8u;
 
 // The facing for a surface without a normal (grass blades, oceans).
 const FLIT_FACE0: f32 = 0.6;
@@ -70,7 +75,12 @@ fn flit_light(w: vec3<f32>, n0: vec3<f32>) -> vec3<f32> {
 		let k = firstTrailingBit(m);
 		m = m & (m - 1u);
 		let a = u.flit[2u * k];
-		let d = a.xyz - w;
+		var lp = a.xyz;
+		if (k < FLIT_SEGN) {
+			let sg = u.flit[FLIT_SEG + k];
+			if (sg.w > 0.0) { lp = lp + sg.xyz * clamp(dot(w - lp, sg.xyz) / sg.w, -1.0, 1.0); }
+		}
+		let d = lp - w;
 		let d2 = dot(d, d);
 		// (a.w < 0: a fire light, flit.rs `rows`; only its square is used below.)
 		if (d2 >= a.w * a.w) { continue; }

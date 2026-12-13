@@ -183,8 +183,10 @@ fn fog_surface(pos: vec2<f32>, r: vec4<f32>, d: vec3<f32>, z: f32, dist: f32) ->
 	let wdim = vec2<i32>(textureDimensions(wpos));
 	let wp = textureLoad(wpos, min(vec2<i32>(v.pos.xy), wdim - vec2<i32>(1)), 0);
 	var o: vec4<f32>;
-	if (wp.a >= 0.5) {
-		var back = far_fog(distance(eye, wp.xyz));
+	// [b134 SN] A liquid drawn as retail in front (soft.rs `soft_liquid`): fogged up to its surface as the water is, no floor under it.
+	let liq = wp.a < 0.5 && sf.y > 0.999 && sf.x / length(d) < zc * 0.99;
+	if (wp.a >= 0.5 || liq) {
+		var back = far_fog(select(distance(eye, wp.xyz), sf.x, liq));
 		if (back > 0.0) { back *= under_edge(v.pos.xy); }
 		o = vec4<f32>(r.rgb + r.a * back * f.fog_col.rgb, r.a * (1.0 - back));
 	} else if (zc >= f.proj.w * 0.98 && f.floor_c.w > 0.5) {
@@ -201,7 +203,7 @@ fn fog_surface(pos: vec2<f32>, r: vec4<f32>, d: vec3<f32>, z: f32, dist: f32) ->
 	// A blended texel that writes no Z in front (soft.rs: the alpha-faded bottoms of cliffs, pillars and buildings): fogged at its
 	// own depth, weighted by its alpha, as retail fades it into the clear colour, instead of the void's deep haze and floor.
 	let zs = sf.x / length(d);
-	if (sf.y > 0.0 && zs < zc * 0.99 && (wp.a < 0.5 || sf.x < distance(eye, wp.xyz))) {
+	if (sf.y > 0.0 && !liq && zs < zc * 0.99 && (wp.a < 0.5 || sf.x < distance(eye, wp.xyz))) {
 		o = mix(o, fog_surface(v.pos.xy, fog_taps(v.pos.xy, zs), d, zs, sf.x), sf.y);
 	}
 	return Applied(o, vec4<f32>(1.0 - o.a));
@@ -443,8 +445,9 @@ impl VolFog {
 			u.sun = [-0.4, -0.3, -0.85, 0.0];
 		}
 		// The glow round the sun follows the sun the level's sky paints (post.rs `sky_sun`), so the fog does not make a second sun; the
-		// shadow map (shafts) keeps the key light. A level whose sky paints no sun uses the key light.
-		u.phase = match super::post::sky_sun(inp.level) {
+		// shadow map (shafts) keeps the key light. A level whose sky paints no sun uses the key light. [b131 PFA2] The disc the sky
+		// shows first (post.rs `disc_sun`: R&C2's sky disc where the painted terrain sun stands elsewhere, level 14).
+		u.phase = match super::post::disc_sun(inp.level) {
 			Some(to) if crate::devtune::f32("fog_skyphase", 1.0) > 0.5 => [-to[0], -to[1], -to[2], 0.0],
 			_ => [u.sun[0], u.sun[1], u.sun[2], 0.0],
 		};

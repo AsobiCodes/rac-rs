@@ -30,6 +30,7 @@ pub mod style;
 mod tabs;
 mod text;
 pub mod title;
+pub mod title_alt;
 pub mod title_host;
 pub mod title_slots;
 pub mod vendor;

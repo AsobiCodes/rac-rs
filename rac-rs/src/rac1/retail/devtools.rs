@@ -59,7 +59,7 @@ pub fn set_menu(on: bool, announce: bool) -> bool {
 	let mut u = ui();
 	if on {
 		u.notice = announce.then(Instant::now);
-		eprintln!("retail: devtools: Debug mode On (F1 planet list / warp, F2 free camera, F3 draw distance A/B, F5 immortality, F6 infinite ammo, F8 +10000 bolts, F10 split view, F11 hide HUD, F12 split labels)");
+		eprintln!("retail: devtools: Debug mode On (F1 planet list / warp, F2 free camera, F3 draw distance A/B, F5 immortality, F6 infinite ammo, Shift+F6 both / restore, F8 +10000 bolts, F10 split view, F11 hide HUD, F12 split labels)");
 	} else {
 		u.pick = None;
 		u.warp = None;
@@ -112,7 +112,7 @@ const PAD_R3: u16 = 0x400;
 const PAD_START: u16 = 0x800;
 
 /// The notice drawn when the player switches Debug mode On: the keys, then the warning (the overlay font has capitals only).
-pub const NOTICE: [&str; 12] = [
+pub const NOTICE: [&str; 13] = [
 	"DEBUG MODE ON",
 	"F1  PLANET LIST / WARP (ENTER GOES, ESC CLOSES)",
 	"F2  FREE CAMERA (WASD, MOUSE, P FREEZE, R RESET)",
@@ -123,6 +123,7 @@ pub const NOTICE: [&str; 12] = [
 	"F10 SPLIT VIEW CLASSIC | ENHANCED ([ ] MOVE, SHIFT FAST, HOME CENTRE, BACKSLASH AUTO WIPE)",
 	"F11 HIDE HUD ON / OFF (CLEAN RECORDINGS)",
 	"F12 SPLIT VIEW LABELS ON / OFF",
+	rac_engine::debug_assist::HELP,
 	"WARNING: WARPING CAN SKIP STORY PROGRESS.",
 	"SAVE YOUR GAME FIRST. OFF: OPTIONS > CONTROLS > DEBUG.",
 ];
@@ -510,7 +511,7 @@ pub fn draw(out: &mut Vec<crate::overlay::Quad>, w: f32, h: f32, level: usize, h
 
 /// Test feed (no keyboard): RAC_DEVTOOLS_FEED=`FIELD:ACTION;...` drives the tools from the field input at that field number:
 /// `wN` warp to level N, `lN` the planet list open at row N, `f` free camera on/off, `p` freeze, `s` one step, `mDX,DY` mouse counts, `oF,R,U` moves the free camera that
-/// far forward / right / up, `vS` speed steps (keys for the list come from RAC_RETAIL_KEYTAP), `cX,Y,Z,YAW,PITCH` puts the free camera at a pose (degrees).
+/// far forward / right / up, `vS` speed steps, `b` board the ship (test only, devtools_board.rs) (keys for the list come from RAC_RETAIL_KEYTAP), `cX,Y,Z,YAW,PITCH` puts the free camera at a pose (degrees).
 pub fn feed_field(field: u32) {
 	if !enabled() {
 		return;
@@ -537,6 +538,8 @@ pub fn feed_field(field: u32) {
 			"f" => toggle_free(&mut u),
 			"p" => u.frozen = !u.frozen,
 			"s" => u.steps += 1,
+			// TEST ONLY (RAC_DEV_TOOLS=1 in the environment): raise retail's enter-ship word as a Triangle at the ship does (devtools_board.rs).
+			"b" => super::devtools_board::ask(),
 			"m" if nums.len() == 2 => {
 				u.mouse.0 += nums[0];
 				u.mouse.1 += nums[1];

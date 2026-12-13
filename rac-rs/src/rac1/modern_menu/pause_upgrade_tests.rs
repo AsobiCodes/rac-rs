@@ -32,3 +32,13 @@ fn the_button_and_hint_draw_their_label() {
 	assert!(texts.contains(&"Potenzia"), "a language past the table clamps to the last");
 	assert!(texts.contains(&"U"));
 }
+
+#[test]
+fn japanese_names_break_between_characters_latin_names_at_spaces() {
+	use rac_engine::ui::prim::FontRole;
+	// FIXED: 0.5 em at px 20 = 10 per character
+	let w = |s: &str| super::pause_grid::wrap(&FIXED, FontRole::Regular, 20.0, s, 50.0, 2);
+	assert_eq!(w("ブラスターガン改良型"), vec!["ブラスター", "ガン改良型"]);
+	assert_eq!(w("あいうえおかきくけこさしす"), vec!["あいうえお", "かきくけこ"], "cut at max_lines");
+	assert_eq!(w("Bomb Glove"), vec!["Bomb", "Glove"]);
+}

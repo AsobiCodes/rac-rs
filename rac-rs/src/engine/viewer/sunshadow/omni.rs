@@ -650,7 +650,7 @@ mod tests {
 	#[test]
 	fn a_split_inherits_its_fires_fade_at_any_frame_rate() {
 		use super::super::super::{flitlist::Light, flitsplit::Split};
-		let fl = |x: f32| Light { pos: [x, 0.0, 1.0], reach: 12.0, rgb: [1.0, 0.5, 0.1], rs: 1.0, group: Some(0), fire: true, area: 4.0, flick: 1.0, alt: None, small: false, carried: false };
+		let fl = |x: f32| Light { pos: [x, 0.0, 1.0], reach: 12.0, rgb: [1.0, 0.5, 0.1], rs: 1.0, group: Some(0), fire: true, area: 4.0, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] };
 		for dt in [0.1f32, 1.0 / 30.0, 1.0 / 60.0] {
 			let (mut sp, mut t, mut time) = (Split::default(), [Track::default(); MAX_LIGHTS], 0.0f64);
 			let (mut grown, mut most) = (false, 0);
@@ -691,7 +691,7 @@ mod tests {
 						let area = 16.0 - k as f32;
 						let flick = 1.0 + 0.35 * (frame as f32 * (0.7 + 0.37 * k as f32) + k as f32).sin();
 						let i = 3.5 * area * flick;
-						Light { pos: [3.0 * k as f32, 0.0, 0.0], reach: 20.0, rgb: [i, 0.5 * i, 0.12 * i], rs: 1.0, group: None, fire: true, area, flick, alt: None, small: false, carried: false }
+						Light { pos: [3.0 * k as f32, 0.0, 0.0], reach: 20.0, rgb: [i, 0.5 * i, 0.12 * i], rs: 1.0, group: None, fire: true, area, flick, alt: None, small: false, carried: false, seg: [0.0; 3] }
 					})
 					.collect();
 				let g = groups(&mut list);

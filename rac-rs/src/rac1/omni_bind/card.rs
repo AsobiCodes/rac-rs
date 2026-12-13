@@ -20,6 +20,8 @@
 //! Stage E2 (2026-10-26): moved from engine/omni/card.rs; the host asks for the events through `Game::card` (`events`), which keeps the
 //! watcher that was a field of the host's event state (one per process either way).
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::omni::Event;
 use ee_oracle::cpu::Cpu;
 use std::sync::Mutex;
@@ -143,7 +145,7 @@ fn rd(ram: &[u8], a: usize) -> u32 {
 pub fn read(c: &Cpu) -> Words {
 	let fd = c.mc.fds.iter().flatten().find_map(|f| f.path.last().and_then(|n| slot_of_name(n)).map(|s| (s, f.pos)));
 	let (fd_slot, fd_pos) = (fd.map(|f| f.0), fd.map_or(0, |f| f.1));
-	Words { state: rd(&c.mem.ram, STATE), cmd: rd(&c.mem.ram, CMD) as i32, target: rd(&c.mem.ram, TARGET) as i32, cur: rd(&c.mem.ram, CURRENT) as i32, fd_slot, fd_pos }
+	Words { state: rd(&c.mem.ram, va(STATE)), cmd: rd(&c.mem.ram, va(CMD)) as i32, target: rd(&c.mem.ram, va(TARGET)) as i32, cur: rd(&c.mem.ram, va(CURRENT)) as i32, fd_slot, fd_pos }
 }
 
 /// `Game::card`: this field's events, once per field from the host's `events::send` (only while events can reach a loaded mod). A change of
@@ -161,7 +163,10 @@ pub fn events(c: &Cpu, tick: u64) -> Vec<Event> {
 		.into_iter()
 		.map(|e| match e {
 			CardEvent::Saving(s) => Event::Saving(s),
-			CardEvent::SaveLoaded(s) => Event::SaveLoaded(s),
+			CardEvent::SaveLoaded(s) => {
+				crate::omni_pc::mastery_import::load(s);
+				Event::SaveLoaded(s)
+			}
 		})
 		.collect()
 }

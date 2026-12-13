@@ -14,10 +14,12 @@
 //! decomp/notes/debug_cheats.md.
 //!
 //! Tests without a keyboard: RAC_DEBUGKEYS_FEED=`FIELD:LETTERS;...` simulates presses at the worker's field number (g = F5,
-//! a = F6, b = F8) plus two test pokes applied AFTER that field's top-up, so the next field's top-up shows: `hN` health = N,
+//! a = F6, r = Shift+F6, b = F8) plus two test pokes applied AFTER that field's top-up, so the next field's top-up shows: `hN` health = N,
 //! `lN` ammo of every owned ammo weapon = N. RAC_DEBUGKEYS_TRACE=1 (implied by the feed) logs each top-up on stderr.
 //! A run with the keys on is not reproducible from its pad recording (the pokes are not recorded).
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use ee_oracle::Machine;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -44,13 +46,13 @@ const SCAN_HI: usize = 0x300000;
 /// How long the last event stays in the title.
 const NOTE_FOR: Duration = Duration::from_secs(3);
 
-const P_GOD: u32 = 1;
-const P_AMMO: u32 = 2;
+use rac_engine::debug_assist::{self, GOD as P_GOD, AMMO as P_AMMO, BOTH};
 /// Presses the window thread has seen since the last field.
 static PENDING: AtomicU32 = AtomicU32::new(0);
 static BOLT_PRESSES: AtomicU32 = AtomicU32::new(0);
 
 struct St {
+	saved: Option<u32>,
 	god: bool,
 	ammo: bool,
 	/// The price/ammo table's RAM address (0 = not located); checked against its content every field.
@@ -60,7 +62,7 @@ struct St {
 	note: Option<(String, Instant)>,
 }
 
-static ST: Mutex<St> = Mutex::new(St { god: false, ammo: false, table: 0, retry: 0, note: None });
+static ST: Mutex<St> = Mutex::new(St { saved: None, god: false, ammo: false, table: 0, retry: 0, note: None });
 
 /// The switch: RAC_DEBUG_KEYS=1 or Debug mode On in the menu (`devtools::menu`).
 pub fn enabled() -> bool {
@@ -74,6 +76,7 @@ pub fn menu_off() {
 	PENDING.store(0, Ordering::SeqCst);
 	BOLT_PRESSES.store(0, Ordering::SeqCst);
 	if let Ok(mut st) = ST.lock() {
+		st.saved = None;
 		st.god = false;
 		st.ammo = false;
 		st.note = None;
@@ -93,7 +96,7 @@ pub fn ui_key(k: winit::keyboard::KeyCode) {
 			PENDING.fetch_or(P_GOD, Ordering::SeqCst);
 		}
 		K::F6 => {
-			PENDING.fetch_or(P_AMMO, Ordering::SeqCst);
+			PENDING.fetch_or(debug_assist::f6(), Ordering::SeqCst);
 		}
 		K::F8 => {
 			BOLT_PRESSES.fetch_add(1, Ordering::SeqCst);
@@ -168,6 +171,7 @@ pub fn pre_field(m: &mut Machine, field: u32, active: bool) {
 	let mut pokes: Vec<(char, u32)> = Vec::new();
 	for &(_, c, n) in feed().iter().filter(|e| e.0 == field) {
 		match c {
+			'r' => keys |= BOTH,
 			'g' => keys |= P_GOD,
 			'a' => keys |= P_AMMO,
 			'b' => bolts += 1,
@@ -181,6 +185,9 @@ pub fn pre_field(m: &mut Machine, field: u32, active: bool) {
 	let Ok(mut st) = ST.lock() else { return };
 	let tr = trace();
 	let ram = &mut m.cpu.mem.ram[..];
+	let (god, ammo) = (st.god, st.ammo);
+	let combo = keys & BOTH != 0;
+	let keys = debug_assist::edges(&mut st.saved, god, ammo, keys);
 	if keys & P_GOD != 0 {
 		st.god = !st.god;
 		let on = st.god;
@@ -190,6 +197,10 @@ pub fn pre_field(m: &mut Machine, field: u32, active: bool) {
 		st.ammo = !st.ammo;
 		let on = st.ammo;
 		say(&mut st, field, (!on).then_some("AMMO OFF"), format!("infinite ammo {}", if on { "ON" } else { "OFF" }));
+	}
+	if combo {
+		let msg = if st.saved.is_some() { "GOD + AMMO ON" } else { "DEBUG SETTINGS RESTORED" };
+		say(&mut st, field, Some(msg), msg.into());
 	}
 	if bolts > 0 {
 		let (from, to) = bolts_add(ram, bolts);
@@ -214,7 +225,7 @@ pub fn pre_field(m: &mut Machine, field: u32, active: bool) {
 	}
 	for (c, n) in pokes {
 		match c {
-			'h' => wr32(ram, HEALTH, n),
+			'h' => wr32(ram, va(HEALTH), n),
 			'l' => {
 				let t = ensure_table(ram, &mut st, field, tr);
 				if t != 0 {
@@ -244,9 +255,9 @@ fn h16(ram: &[u8], at: usize) -> u16 {
 /// Immortality: health back to the max when a hit took some (0 stays 0: a dying hero is not revived; the damage routine
 /// takes at most 1 per call, so a full meter cannot reach 0 within one field). Some((from, to)) when it wrote.
 fn god_step(ram: &mut [u8]) -> Option<(i32, i32)> {
-	let (h, mx) = (rd32(ram, HEALTH) as i32, rd32(ram, MAX_HEALTH) as i32);
+	let (h, mx) = (rd32(ram, va(HEALTH)) as i32, rd32(ram, va(MAX_HEALTH)) as i32);
 	if (1..=16).contains(&mx) && h > 0 && h < mx {
-		wr32(ram, HEALTH, mx as u32);
+		wr32(ram, va(HEALTH), mx as u32);
 		return Some((h, mx));
 	}
 	None
@@ -254,9 +265,9 @@ fn god_step(ram: &mut [u8]) -> Option<(i32, i32)> {
 
 /// +10000 bolts per press, never past the counter's own cap (a value already past it is left alone).
 fn bolts_add(ram: &mut [u8], presses: u32) -> (i32, i32) {
-	let from = rd32(ram, BOLTS) as i32;
+	let from = rd32(ram, va(BOLTS)) as i32;
 	let to = if from >= BOLT_CAP { from } else { from.saturating_add(BOLT_ADD.saturating_mul(presses.min(1000) as i32)).min(BOLT_CAP) };
-	wr32(ram, BOLTS, to as u32);
+	wr32(ram, va(BOLTS), to as u32);
 	(from, to)
 }
 
@@ -281,7 +292,7 @@ fn table_ok(ram: &[u8], base: usize) -> bool {
 }
 
 fn find_table(ram: &[u8]) -> Option<usize> {
-	(SCAN_LO..SCAN_HI.min(ram.len())).step_by(4).find(|&b| table_ok(ram, b))
+	(va(SCAN_LO)..SCAN_HI.min(ram.len())).step_by(4).find(|&b| table_ok(ram, b))
 }
 
 /// The table's address (0 when it cannot be found now, e.g. while a level loads; the scan is retried every 50 fields).
@@ -303,7 +314,7 @@ fn ensure_table(ram: &[u8], st: &mut St, field: u32, tr: bool) -> usize {
 fn ammo_fill(ram: &mut [u8], table: usize, to: Option<u32>) -> usize {
 	let mut changed = 0;
 	for id in 0..ITEMS {
-		if ram[HAVE as usize + id] == 0 {
+		if ram[va(HAVE) as usize + id] == 0 {
 			continue;
 		}
 		let max = h16(ram, table + id * ROW + MAX_AT) as u32;
@@ -311,7 +322,7 @@ fn ammo_fill(ram: &mut [u8], table: usize, to: Option<u32>) -> usize {
 			continue;
 		}
 		let want = to.unwrap_or(max);
-		let at = AMMO + 4 * id as u32;
+		let at = va(AMMO) + 4 * id as u32;
 		if rd32(ram, at) != want {
 			wr32(ram, at, want);
 			changed += 1;
@@ -423,6 +434,7 @@ mod tests {
 		assert!(super::super::devtools::gate(true, false) && super::super::devtools::gate(false, true) && super::super::devtools::gate(true, true));
 		{
 			let mut st = ST.lock().unwrap();
+			st.saved = Some(P_AMMO);
 			st.god = true;
 			st.ammo = true;
 			st.note = Some(("GOD OFF".into(), Instant::now()));
@@ -431,13 +443,13 @@ mod tests {
 		BOLT_PRESSES.store(3, Ordering::SeqCst);
 		menu_off();
 		let st = ST.lock().unwrap();
-		assert!(!st.god && !st.ammo && st.note.is_none());
+		assert!(!st.god && !st.ammo && st.note.is_none() && st.saved.is_none());
 		assert_eq!((PENDING.load(Ordering::SeqCst), BOLT_PRESSES.load(Ordering::SeqCst)), (0, 0));
 	}
 
 	#[test]
 	fn title_shows_the_switches_and_the_fresh_event() {
-		let mut st = St { god: false, ammo: false, table: 0, retry: 0, note: None };
+		let mut st = St { saved: None, god: false, ammo: false, table: 0, retry: 0, note: None };
 		assert_eq!(suffix_of(&st), "");
 		st.god = true;
 		st.ammo = true;

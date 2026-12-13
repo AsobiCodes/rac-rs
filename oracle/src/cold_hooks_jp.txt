@@ -1,0 +1,18 @@
+# cold-boot hooks of R&C1 Japan v1.02 (SCPS-15037): cold_hooks.txt with the JP core addresses
+# (scratch_jp/rc1/out/phase2_by_file.txt, oracle_core_jp.tsv; boot movie player = hands_jp.tsv BOOTOV row of PAL 0x239ec8)
+# libkernel InitSys: FindAddress scan of the BIOS kernel image -> skip
+ret 11da98 0
+# SIF cmd/RPC init wait for the IOP's reply packet -> skip
+ret 11ae20 0
+ret 11a780 0
+# sceSifRebootIop(img) / sceSifSyncIop: IOP "rebooted" at once
+ret 11d248 1
+ret 11d210 1
+# Semaphores Wait/Poll/iPoll always succeed: `jr ra; move v0,a0` in free low RAM (written at the ELF entry 0x12d868)
+w32 12d868 1000 03e00008
+w32 12d868 1004 0080102d
+jmp 118cb0 1000
+jmp 118cc0 1000
+jmp 118cd0 1000
+# boot movie player (PAL 0x239ec8)
+ret 23c268 1

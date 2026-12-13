@@ -54,16 +54,41 @@ const LEAN: f32 = 5.0 * std::f32::consts::PI / 180.0;
 /// HUD element array (stride 0x90, slot 0 = ammo box) per level 0..18 on the PAL / USA disc (omni/tests.rs, found by the static slot anchors).
 const ELEM_PAL: [u32; 19] = [0x17dc50, 0x17e050, 0x17e1d0, 0x17dcd0, 0x17dd50, 0x17e0d0, 0x17e350, 0x17dc50, 0x17e3d0, 0x17dd50, 0x17e050, 0x17e5d0, 0x17e050, 0x17ded0, 0x17e350, 0x17e1d0, 0x17e050, 0x17e4d0, 0x17e5d0];
 const ELEM_USA: [u32; 19] = [0x17dc50, 0x17e0d0, 0x17e250, 0x17dd50, 0x17ddd0, 0x17e0d0, 0x17e3d0, 0x17dcd0, 0x17e450, 0x17ddd0, 0x17e0d0, 0x17e650, 0x17e0d0, 0x17df50, 0x17e350, 0x17e250, 0x17e0d0, 0x17e550, 0x17e650];
+/// The same array on the JAPAN disc [C]: the PAL array's 0x240 static bytes (4 slots) occur exactly once in each JP level image, at
+/// PAL - 0x100 on every level (= `va`); the same search on the USA images gives exactly `ELEM_USA` (scratch_jp rc1 handoff_USAL Round 2).
+const ELEM_JP: [u32; 19] = [0x17db50, 0x17df50, 0x17e0d0, 0x17dbd0, 0x17dc50, 0x17dfd0, 0x17e250, 0x17db50, 0x17e2d0, 0x17dc50, 0x17df50, 0x17e4d0, 0x17df50, 0x17ddd0, 0x17e250, 0x17e0d0, 0x17df50, 0x17e3d0, 0x17e4d0];
+
+/// Which disc's element array: PAL, USA or JAPAN.
+#[derive(Clone, Copy)]
+enum Disc {
+	Pal,
+	Usa,
+	Jp,
+}
+
+fn this_disc() -> Disc {
+	if super::disc::usa() {
+		Disc::Usa
+	} else if super::disc::jp() {
+		Disc::Jp
+	} else {
+		Disc::Pal
+	}
+}
 
 /// RAM address of the Quick Select element's fade byte on `level` (None outside a level).
-fn fade_byte(usa: bool, level: u32) -> Option<u32> {
-	let t = if usa { &ELEM_USA } else { &ELEM_PAL };
+fn fade_byte(disc: Disc, level: u32) -> Option<u32> {
+	let t = match disc {
+		Disc::Pal => &ELEM_PAL,
+		Disc::Usa => &ELEM_USA,
+		Disc::Jp => &ELEM_JP,
+	};
 	t.get(level as usize).map(|b| b + 3 * 0x90 + 0x70)
 }
 
 /// Is retail's Quick Select wheel up on `level` (level word)? `rd8` reads RAM.
 pub fn open_in(level: u32, rd8: impl Fn(u32) -> u8) -> bool {
-	fade_byte(super::disc::usa(), level).is_some_and(|a| rd8(a) != 0)
+	fade_byte(this_disc(), level).is_some_and(|a| rd8(a) != 0)
 }
 
 /// The pointer and the sector it picked (pure, so the tests can drive it with mouse paths).
@@ -609,14 +634,26 @@ mod tests {
 	/// The wheel is up only when the Quick Select element's fade byte is not 0; Veldin's element 3 fade byte is 0x17de70 (0x17dc50 + 0x220), USA Novalis' 0x17e0d0 + 0x220.
 	#[test]
 	fn the_wheel_state_is_the_element_fade_byte() {
-		assert_eq!(fade_byte(false, 0), Some(0x17dc50 + 0x1b0 + 0x70));
-		assert_eq!(fade_byte(true, 1), Some(0x17e0d0 + 0x1b0 + 0x70));
-		assert_eq!(fade_byte(false, 99), None);
+		assert_eq!(fade_byte(Disc::Pal, 0), Some(0x17dc50 + 0x1b0 + 0x70));
+		assert_eq!(fade_byte(Disc::Usa, 1), Some(0x17e0d0 + 0x1b0 + 0x70));
+		assert_eq!(fade_byte(Disc::Jp, 0), Some(0x17db50 + 0x1b0 + 0x70));
+		assert_eq!(fade_byte(Disc::Pal, 99), None);
+		assert_eq!(fade_byte(Disc::Jp, 19), None);
 		assert!(!open_in(99, |_| 5), "no level, no wheel");
 		let on = std::cell::Cell::new(0u8);
-		let at = fade_byte(super::super::disc::usa(), 3).unwrap();
+		let at = fade_byte(this_disc(), 3).unwrap();
 		assert!(!open_in(3, |a| if a == at { on.get() } else { 9 }));
 		on.set(2);
 		assert!(open_in(3, |a| if a == at { on.get() } else { 0 }));
+	}
+
+	/// The JAPAN array is the PAL one moved down 0x100 on every level (found by its static bytes in the JP level images, the same
+	/// search that gives `ELEM_USA` on the USA images), and each JP base maps from its PAL one through the JP level map.
+	#[test]
+	fn the_jp_element_array_is_the_pal_one_through_the_jp_map() {
+		for l in 0..19 {
+			assert_eq!(ELEM_JP[l], ELEM_PAL[l] - 0x100, "level {l}");
+			assert_eq!(super::super::disc::map_in(super::super::disc_map_jp::LEVELS[l], ELEM_PAL[l]).0, ELEM_JP[l], "level {l}");
+		}
 	}
 }

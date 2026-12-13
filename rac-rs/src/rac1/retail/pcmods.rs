@@ -108,7 +108,7 @@ static TICK: T5 = [b"Load mods", b"Charger les mods", b"Mods laden", b"Cargar mo
 static PAGE: T5 = [b"Page", b"Page", b"Seite", b"P\x84gina", b"Pagina"];
 /// The note row (its value stays empty): texture packs take effect at the next planet load; on the title, mods at the next start.
 static NOTE: T5 = [b"Packs change at the next planet", b"Effet au prochain niveau", b"Gilt ab dem n\x87chsten Planeten", b"Cambia en el siguiente planeta", b"Cambia al prossimo pianeta"];
-static NOTE_T: T5 = [b"Mods change at the next start", b"Effet au prochain d\x82marrage", b"Gilt ab dem n\x87chsten Start", b"Cambia al reiniciar", b"Cambia al riavvio"];
+static NOTE_T: T5 = [b"Mods change at the next start", b"Effet au prochain d\x8cmarrage", b"Gilt ab dem n\x87chsten Start", b"Cambia al reiniciar", b"Cambia al riavvio"];
 
 /// What a row of the page is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -247,6 +247,21 @@ fn text(id: u32, lang: usize, st: &St) -> Vec<u8> {
 /// modern Mods page (`menu_model/pcpage.rs`) reads it.
 pub fn text_now(id: u32, lang: usize) -> Vec<u8> {
 	state(|st| text(id, lang, st))
+}
+
+/// Test seam (batch 22 B): the page's fixed texts (title, hint, header, packs, page, tick, both notes) in `lang`, with an empty mods folder.
+#[cfg(test)]
+pub(crate) fn fixed_texts_for_test(lang: usize) -> Vec<Vec<u8>> {
+	let root = std::env::temp_dir().join(format!("rac_pcmods_fixed_{}", std::process::id()));
+	let _ = std::fs::create_dir_all(&root);
+	let mut out = Vec::new();
+	for title in [false, true] {
+		let st = St { store: Some(Store::load(&root)), title, ..St::NEW };
+		out.extend([ID_MODS, ID_DESC, ID_HEADER, ID_PACKS, ID_PAGE_T, ID_TICK, ID_NOTE_L].iter().map(|&id| text(id, lang, &st)));
+	}
+	out.retain(|t| !t.is_empty());
+	let _ = std::fs::remove_dir_all(&root);
+	out
 }
 
 /// The text lookup hand for the page's ids (`pcext::text_hook`, `ID_FIRST..ID_END`): the string goes into the id's pool slot and its

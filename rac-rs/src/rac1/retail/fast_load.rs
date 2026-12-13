@@ -78,4 +78,23 @@ mod tests {
 			}
 		});
 	}
+
+	/// Japan (USA_LESSONS U14: the warp words were PAL-only on USA once): every front-end warp word lies in a segment of both JP
+	/// front-end scopes (frontbin and the boot ELF's own part), so `va` moves it instead of keeping a PAL address; the level warp's
+	/// core words (fast_travel.rs) lie in the JP core table. Pure table checks (the runtime path is `va` / `g` / `va_level`).
+	#[test]
+	fn jp_words_have_a_segment() {
+		use crate::retail::disc::map_in;
+		use crate::retail::{disc_map_jp as j, disc_trace::K_NONE};
+		for (name, segs) in [("FRONT", j::FRONT), ("BOOTOV", j::BOOTOV)] {
+			for a in [FADE, TICK, END, DONE, super::super::title_boot::FRONT_MODE] {
+				let (to, kind) = map_in(segs, a);
+				assert_ne!(kind, K_NONE, "{name} {a:#x}: no JP segment");
+				assert_ne!(to, a, "{name} {a:#x}: not moved");
+			}
+		}
+		for a in [0x13e050u32, 0x15ee4a, 0x15ee48, 0x15ed5c, 0x13e08c] {
+			assert_ne!(map_in(j::CORE, a).1, K_NONE, "core {a:#x}: no JP segment");
+		}
+	}
 }

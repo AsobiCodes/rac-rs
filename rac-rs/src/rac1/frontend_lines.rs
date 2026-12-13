@@ -8,6 +8,7 @@ type Font = (usize, Vec<crate::hud::Glyph>);
 
 /// The width of `s` in the font's advance units (letters the font has no glyph for are skipped, as `fit_text` does).
 fn width(font: &Font, s: &str) -> f32 {
+	if crate::frontend_jp::active() { return crate::frontend_jp::width(s); } // [JP]
 	s.chars().filter_map(|c| font.1.get(c as usize).filter(|g| g.adv != 0)).map(|g| g.adv as f32).sum()
 }
 

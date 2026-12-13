@@ -1,7 +1,7 @@
 use super::*;
 
 fn drive(k: f32) -> Drive {
-	Drive { on: true, len: 0.0, k: [k, k], room: [1.0, 1.0] }
+	Drive { on: true, len: 0.0, k: [k, k], room: [1.0, 1.0], ..Drive::default() }
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn no_counts_or_off_turn_nothing() {
 
 #[test]
 fn yaw_is_capped_and_pitch_stays_in_the_room() {
-	let d = Drive { on: true, len: 3.0, k: [-0.003, -0.003], room: [0.2, 0.05] };
+	let d = Drive { on: true, len: 3.0, k: [-0.003, -0.003], room: [0.2, 0.05], ..Drive::default() };
 	let (y, p, len) = turn_of(&d, [1000.0, 100.0]).unwrap();
 	assert_eq!((y, len), (-YAW_MAX, 3.0));
 	// 100 counts down = -0.3 rad, only 0.05 rad of room below.
@@ -69,7 +69,7 @@ fn first_person_turns_in_place_third_person_orbits_the_pivot() {
 #[test]
 fn shown_yaw_is_the_newest_counts_across_ticks() {
 	let g = 0.003_f32;
-	let d = Drive { on: true, len: 0.0, k: [g, g], room: [1.0, 1.0] };
+	let d = Drive { on: true, len: 0.0, k: [g, g], room: [1.0, 1.0], ..Drive::default() };
 	let counts: [i16; 6] = [0, 12, 12, 30, -8, 0];
 	let mut q = Queue::default();
 	// Field n's camera yaw = g x the counts of fields 0..=n (the game's turn); the tick takes field n-1 and hands out field n.

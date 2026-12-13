@@ -216,8 +216,10 @@ pub const HOST_SIZE_V1_7: usize = 384;
 /// ABI 1.8: through `moby_spawn_like` (one more entry: 384 + 8). The size a host sets when the DLL's `omni_abi_minor` is 8 or more.
 pub const HOST_SIZE_V1_8: usize = 392;
 /// The highest minor ABI step this game's host serves (`host_size_for` gives `HOST_SIZE_V1_8` from here on). `rac-rs omni-host-abi` prints it
-/// (omni/hostabi.rs) so the launcher installs only a loader whose ABI this host can serve.
-pub const HOST_ABI_MINOR: u32 = 8;
+/// (omni/hostabi.rs) so the launcher installs only a loader whose ABI this host can serve. ABI 1.9 added no host entry (it keeps 392): a 1.9
+/// loader serves native thunks and handles on the game thread; an older one makes this host refuse native mods that declare hooks
+/// (omni/old_loader.rs).
+pub const HOST_ABI_MINOR: u32 = 9;
 pub const VALUE_SIZE: usize = 24;
 /// ABI 1.5: bit 0 of `OmniValue.reserved` on the value `call_original` returns = the original gave no result (no struct size change).
 pub const OMNI_VALUE_NO_RESULT: i32 = 1;
@@ -264,6 +266,8 @@ pub fn host_size_for(minor: u32) -> usize {
 		4 | 5 => HOST_SIZE_V1_4,
 		6 => HOST_SIZE_V1_6,
 		7 => HOST_SIZE_V1_7,
+		// 1.9: no new entry, keeps 392.
+		8 | 9 => HOST_SIZE_V1_8,
 		_ => HOST_SIZE_V1_8,
 	}
 }

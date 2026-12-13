@@ -13,6 +13,9 @@
 
 use super::*;
 
+/// [PC] b126 Q8d: the level depth before the snow layer (the particle pass tests and fades against it on a frame whose layer draws).
+pub(super) mod pre_depth;
+
 /// Soft fade distance (world units) and glow gain.
 const FADE: f32 = 0.6;
 const GLOW: f32 = 1.0;
@@ -41,6 +44,9 @@ pub(super) struct FxLights {
 	/// [PC] lane dlit2: bit i = light i is one of the fire's own lights (firefx.rs `merge_lights`): the volumetric smoke takes the
 	/// fires from the surface light list instead (flitlist.rs `smoke`).
 	pub fire: u8,
+	/// [b133 WL] Per light its half segment (a weapon-effect beam / arc / trail light, wfx/lamp.rs; zero = a point): the surface
+	/// lights take the segment (flitlist.rs `with_shots`, flit.wgsl `FLIT_SEG`); the smoke and post take its centre as a point.
+	pub seg: [[f32; 3]; FX_LIGHTS],
 }
 
 impl FxLights {
@@ -142,6 +148,10 @@ struct Targets {
 	key: (u32, u32, u64),
 	glow_ms: wgpu::TextureView,
 	bind: wgpu::BindGroup,
+	/// [PC] b126 Q8e: the soft bind over the pre-layer depth (pre_depth.rs) and the texture it was made for; `cur_pre` = the pass
+	/// begun last uses it.
+	pre_bind: Option<(wgpu::Texture, wgpu::BindGroup)>,
+	cur_pre: bool,
 }
 
 pub struct PartFx {
@@ -160,6 +170,8 @@ pub struct PartFx {
 	pub tints: HashMap<u32, [f32; 3]>,
 	/// Split view with a texture pack (gpu/split_orig.rs): `tints` of the disc's original textures of the slots the pack replaced.
 	pub tints_orig: HashMap<u32, [f32; 3]>,
+	/// [PC] b126 Q8d: the level depth before the snow layer, copied by the level tail (gpu/draw/level_pass.rs) when the layer draws.
+	pub(super) pre: pre_depth::PreDepth,
 }
 
 /// The glow target's format (post.rs binds the resolved copy).
@@ -169,10 +181,10 @@ impl PartFx {
 	/// `shader` / `ulayout` / `tex_layout`: the level shader and its groups 0 and 1.
 	pub(super) fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, ulayout: &wgpu::BindGroupLayout, tex_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat) -> PartFx {
 		let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-			label: Some("soft particles"),
+			label: Some("soft particles"), // [b137 R2] both groups VERTEX too: the rain (rainfx) reads depth + lights in its vertex stage
 			entries: &[
-				wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
-				wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: crate::viewer::scene_msaa::msaa() > 1 }, count: None },
+				wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+				wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: crate::viewer::scene_msaa::msaa() > 1 }, count: None },
 			],
 		});
 		let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("soft particles"), bind_group_layouts: &[Some(ulayout), Some(tex_layout), Some(&layout)], immediate_size: 0 });
@@ -220,6 +232,7 @@ impl PartFx {
 			t: None,
 			tints: HashMap::new(),
 			tints_orig: HashMap::new(),
+			pre: Default::default(),
 		}
 	}
 
@@ -237,7 +250,7 @@ impl PartFx {
 	}
 
 	pub(super) fn soft_bind(&self) -> Option<&wgpu::BindGroup> {
-		self.t.as_ref().map(|t| &t.bind)
+		self.t.as_ref().map(|t| t.pre_bind.as_ref().filter(|_| t.cur_pre).map_or(&t.bind, |p| &p.1))
 	}
 
 	/// Ends nothing itself: the caller drops the level pass, then this begins the particle pass on the same MSAA target
@@ -252,14 +265,19 @@ impl PartFx {
 			let glow_ms = device
 				.create_texture(&wgpu::TextureDescriptor { label: Some("particle glow"), size: { let (width, height) = crate::viewer::scene_msaa::ms_size(key.0, key.1); wgpu::Extent3d { width, height, depth_or_array_layers: 1 } }, mip_level_count: 1, sample_count: crate::viewer::scene_msaa::msaa(), dimension: wgpu::TextureDimension::D2, format: GLOW_FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[] })
 				.create_view(&Default::default());
-			let depth_only = depth.texture().create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
-			let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-				label: Some("soft particles"),
-				layout: &self.layout,
-				entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.ubuf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_only) }],
-			});
-			self.t = Some(Targets { key, glow_ms, bind });
+			let bind = soft_bind_of(device, &self.layout, &self.ubuf, depth);
+			self.t = Some(Targets { key, glow_ms, bind, pre_bind: None, cur_pre: false });
 		}
+		// [PC] b126 Q8e: on a frame whose snow layer draws, the pass tests and fades against the depth before the layer (pre_depth.rs).
+		let pre = self.pre.view();
+		let t = self.t.as_mut().expect("particle targets");
+		if let Some(v) = pre.as_ref() {
+			if t.pre_bind.as_ref().is_none_or(|(tx, _)| tx != v.texture()) {
+				t.pre_bind = Some((v.texture().clone(), soft_bind_of(device, &self.layout, &self.ubuf, v)));
+			}
+		}
+		t.cur_pre = pre.is_some();
+		let depth = pre.as_ref().unwrap_or(depth);
 		let t = self.t.as_ref().expect("particle targets");
 		queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&SoftU { p: [RETAIL_NEAR, far, FADE, GLOW], n: [fx.n as f32, SMOKE, 0.0, 0.0], l: fx.rows() }));
 		let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -273,9 +291,19 @@ impl PartFx {
 			occlusion_query_set: None,
 			multiview_mask: None,
 		});
-		pass.set_bind_group(2, &t.bind, &[]);
+		pass.set_bind_group(2, t.pre_bind.as_ref().filter(|_| t.cur_pre).map_or(&t.bind, |p| &p.1), &[]);
 		pass
 	}
+}
+
+/// The soft-particle group 2: the uniform and the depth-only view of `depth`'s texture.
+fn soft_bind_of(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ubuf: &wgpu::Buffer, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+	let depth_only = depth.texture().create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
+	device.create_bind_group(&wgpu::BindGroupDescriptor {
+		label: Some("soft particles"),
+		layout,
+		entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_only) }],
+	})
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ pub struct EnvPass {
 
 fn at(img: &[u8], va: usize, len: usize) -> Option<&[u8]> {
 	// USA: Novalis's overlay image (level 1; the tables below are PAL addresses).
-	if crate::retail::disc::usa() {
+	if crate::retail::disc::moved() {
 		return crate::retail::disc::ov_bytes(img, crate::retail::disc::va_level(1, va as u32) as usize, len);
 	}
 	img.get(va.checked_sub(IMAGE_BASE)?..)?.get(..len)
@@ -55,7 +55,7 @@ fn word(img: &[u8], va: usize) -> Option<u32> {
 /// Like `at` for an address that was READ from the image (a pointer stored in a table): on the USA disc it already is a USA
 /// address, so it must not go through the PAL -> USA map a second time.
 fn at_ptr(img: &[u8], va: usize, len: usize) -> Option<&[u8]> {
-	if crate::retail::disc::usa() {
+	if crate::retail::disc::moved() {
 		return crate::retail::disc::ov_bytes(img, va, len);
 	}
 	at(img, va, len)

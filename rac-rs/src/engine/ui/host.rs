@@ -1,7 +1,7 @@
 //! `Ui`: the options screen with its input. The host calls `key` / `pad` / `mouse` / `tick` at DISPLAY rate with a millisecond
 //! clock of its own, then `frame()` for the draw list; `take_changes()` hands the changed values to the game, `refresh()` takes the
 //! game's values back. Mouse input is in `host_mouse.rs`, the thin `Pack::ui` wrappers at the end of this file.
-use super::input::{key_action, pad_mask, Action, Device, GlyphSet, PadSample, Outcome, Repeater, UiKey, PAD_ACTIONS};
+use super::input::{key_action, pad_actions, pad_mask, Action, Device, GlyphSet, PadSample, Outcome, Repeater, UiKey};
 use super::kit::{self, Layout, Scale, TextMeasure};
 use super::model::{Change, Model};
 use super::prim::Prim;
@@ -108,7 +108,7 @@ impl Ui {
 		let (down, up) = (mask & !self.pad_mask, self.pad_mask & !mask);
 		self.pad_mask = mask;
 		let mut out = Outcome::Stay;
-		for (bit, action) in PAD_ACTIONS {
+		for &(bit, action) in pad_actions() {
 			let src = 1000 + bit.trailing_zeros();
 			if up & bit != 0 {
 				self.rep.release(src);

@@ -178,6 +178,18 @@ pub fn start_from(sharp: bool, state: &str) -> Option<(SyncSender<FieldIn>, Arc<
 				let frozen = f.hud_from.is_some();
 				let no_world = overlay && !frozen && !crate::viewer::no_world::field_draws_world(&f.f.segs);
 				let crtc = f.f.crtc;
+				// [b126 Q8b] An overlay field that draws nothing (no HUD buffer picked, no PATH1 / PATH2 run: image uploads only)
+				// leaves the shown buffer as it was, so the last picture stays [C: R&C2 Arsenal Mastery upgrade scene, state 0028
+				// field 195 = GS call 193: two PATH3 uploads only; RAC2_PICTURE=gs shows the white flash on, the native plane was
+				// read with no target = all zero = one black picture inside the flash]. Like a field with no jobs: no new slot.
+				if holds_last_picture(overlay, g.overlay_target().is_some(), &f.f.segs) {
+					drop(g.take_layers());
+					if sh.snap.wants(field) {
+						sh.snap.put_vram(g.vram_effective());
+					}
+					sh.done.store(field, Ordering::SeqCst);
+					continue;
+				}
 				let frame = if overlay {
 					let (p, depth) = present_overlay(&mut g, &crtc);
 					let (cw, ch) = g.overlay_clip();
@@ -254,4 +266,28 @@ fn cap_worker(cap: Arc<Mutex<Option<gscap::Gs>>>) -> Option<CapWorker> {
 		})
 		.ok()?;
 	Some(CapWorker { tx, rx })
+}
+
+/// [b126 Q8b] Whether an overlay field keeps the last picture: no draw picked the HUD buffer (`has_target` false) and no run of the
+/// field came by PATH1 / PATH2 (`segs`: (first qword, path, program); only PATH3 image uploads), so the game drew nothing to show.
+fn holds_last_picture(overlay: bool, has_target: bool, segs: &[(u32, u8, u8)]) -> bool {
+	overlay && !has_target && segs.iter().all(|s| s.1 == 3)
+}
+
+#[cfg(test)]
+mod hold_tests {
+	use super::holds_last_picture;
+
+	/// The upgrade scene's field 195 (GS call 193): four PATH3 runs, no HUD target: the white flash stays instead of a black picture.
+	#[test]
+	fn an_upload_only_overlay_field_keeps_the_last_picture() {
+		let segs = [(0, 3, 0), (6, 3, 0), (70, 3, 0), (76, 3, 0)];
+		assert!(holds_last_picture(true, false, &segs));
+		assert!(holds_last_picture(true, false, &[]));
+		// a HUD draw, a VU1 or PATH2 run, or the emulated picture: drawn as before
+		assert!(!holds_last_picture(true, true, &segs));
+		assert!(!holds_last_picture(true, false, &[(0, 3, 0), (6, 1, 11)]));
+		assert!(!holds_last_picture(true, false, &[(0, 2, 2)]));
+		assert!(!holds_last_picture(false, false, &segs));
+	}
 }

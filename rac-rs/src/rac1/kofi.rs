@@ -15,6 +15,7 @@ mod achieve;
 mod desynkro;
 mod fans_a;
 mod fans_b;
+mod fans_c;
 mod walls;
 mod rng;
 mod roster;

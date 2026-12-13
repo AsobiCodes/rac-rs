@@ -22,3 +22,5 @@
 /bundled/rac_ngx.dll
 /bundled/nvngx_dlssg.dll
 /bundled/sl.*.dll
+
+/oracle/src/vu0_prog1b.rs

@@ -13,6 +13,7 @@ mod veg_census;
 
 mod omni_data_map;
 mod omni_window;
+mod omni_jp_abs;
 mod omni_events;
 mod omni_frame_wait;
 mod omni_newgame;

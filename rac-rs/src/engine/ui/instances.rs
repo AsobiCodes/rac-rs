@@ -26,8 +26,9 @@ pub const K_GLOW: f32 = 5.0;
 pub const NO_CLIP: [f32; 4] = [0.0, 0.0, -1.0, -1.0];
 pub const INST_BYTES: u64 = 112;
 
-/// A shrunk run goes down to this fraction of its size, then it is cut and ends with an ellipsis.
-const MIN_SHRINK: f32 = 0.8;
+/// A shrunk run goes down to this fraction of its size, then it is cut and ends with an ellipsis. The ONE squeeze limit: the
+/// Modern 2.0 chip decision (`kit/screen2/detail.rs`), inline runs (`inline.rs`) and the fit checks (`fit.rs`) read this constant.
+pub const MIN_SHRINK: f32 = 0.8;
 /// The pad button disc: fill and hairline of the mockup SVG (circle r 11 + stroke 1 in a 24 box).
 const DISC_FILL: Rgba = Rgba::rgba(28, 36, 51, 1.0); // #1C2433 (bytes: a hex literal of that size trips the boundary test)
 const DISC_RING: Rgba = Rgba::rgba(255, 255, 255, 0.18);
@@ -239,7 +240,8 @@ pub fn build(prims: &[Prim], sc: &Scale, fonts: &FontSet, cache: &mut GlyphCache
 
 /// `build` with the picture lookup given (tests): id -> UV rectangle.
 pub fn build_with(prims: &[Prim], sc: &Scale, fonts: &FontSet, cache: &mut GlyphCache, uv_of: &dyn Fn(u32) -> Option<[f32; 4]>) -> Built {
-	let prims = super::inline::expand_all(prims, &Measure(fonts)); // runs with button chips -> text pieces + discs / keycaps
+	let prims = super::ja::apply_prims(prims); // Japanese disc: PC words in Japanese (`ui::ja`; off = the same slice)
+	let prims = super::inline::expand_all(&prims, &Measure(fonts)); // runs with button chips -> text pieces + discs / keycaps
 	let prims = &prims[..];
 	let mut items: Vec<Item> = Vec::with_capacity(prims.len() * 2);
 	let mut clips: Vec<Clip> = Vec::new();

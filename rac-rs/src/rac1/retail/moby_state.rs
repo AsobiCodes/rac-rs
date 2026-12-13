@@ -354,7 +354,7 @@ pub(super) fn snapshot_frame(m: &ee_oracle::Machine, moby: u32) -> Vec<u8> {
 }
 
 pub(super) fn layer_list(m: &ee_oracle::Machine, hero: u32) -> Vec<crate::anim::ListLayer> {
-	let slots = [0u32, 1].map(|i| m.rd32(0x140050 + 4 * i) & 0x01ff_ffff);
+	let slots = [0u32, 1].map(|i| m.rd32(crate::retail::disc::va(0x140050u32) + 4 * i) & 0x01ff_ffff);
 	let mut v = Vec::new();
 	let mut o = m.rd32(hero + 0x60) & 0x01ff_ffff;
 	while o != 0 && v.len() < 6 {

@@ -12,10 +12,11 @@ use crate::retail::menu_model::{cmd, resolve, submit, Command, Intent};
 use crate::retail::mouse_menu::{LEFT, MenuSnap, CIRCLE, RIGHT, TRIANGLE};
 use crate::retail::title_quit::{self, NATIVE_ITEM};
 use rac_engine::ui::font::FontMeasure;
-use rac_engine::ui::input::{key_action, pad_mask, Action, Device, MouseButton, MouseEvent, PadSample, Repeater, PAD_ACTIONS};
+use rac_engine::ui::input::{key_action, pad_actions_for, pad_mask, Action, Device, MouseButton, MouseEvent, PadSample, Repeater, UiKey};
 use rac_engine::ui::kit::page::{PageHit, PageLayout};
 use rac_engine::ui::kit::HintKind;
 use rac_engine::ui::kit::{page_draw, Scale};
+use rac_engine::ui::page_hold::LastScene;
 use rac_engine::ui::prim::Prim;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -46,7 +47,7 @@ struct State {
 	pad_prev: u16,
 	primed: bool,
 	/// The last draw list (a frame on an unknown page repeats it).
-	last: Vec<Prim>,
+	last: LastScene,
 	/// Since when (ms) the front end shows a page `page_of` cannot map while this page is up (`gives_up`).
 	stale_since: Option<u64>,
 	/// The slot card a click's queued steps take retail's cursor to: (page, card, ms of the click) (`title_slots::click`).
@@ -62,7 +63,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
 	ST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
 	START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
@@ -123,8 +124,7 @@ fn gives_up_at(stale: bool, now: u64) -> bool {
 		st.stale_since = None;
 		return false;
 	}
-	let since = *st.stale_since.get_or_insert(now);
-	now.saturating_sub(since) > GIVE_UP_MS
+	!rac_engine::ui::page_hold::within_gap(&mut st.stale_since, now, GIVE_UP_MS)
 }
 
 /// Worker, once per field in `tick_keys` (`front` = the front end is running): the game's pad while the page is up. A neutral pad,
@@ -230,7 +230,7 @@ fn back(st: &State) {
 	}
 }
 
-/// The Quit question is up and a pad bit comes in: Circle = Yes, Triangle = No, everything else (Cross too) does nothing. True = the
+/// The Quit question is up and a pad bit comes in: Circle = Yes, Triangle = No, everything else does nothing (on the Japan disc Cross answers Yes too: `circle_confirms`). True = the
 /// question took the press (it is the host's own box, so the game gets no pulse; it is answered by the bit, not by the Action).
 fn quit_answer(bit: u16) -> bool {
 	if !title_quit::ask() {
@@ -239,9 +239,31 @@ fn quit_answer(bit: u16) -> bool {
 	match bit {
 		CIRCLE => title_quit::answer(true),
 		TRIANGLE => title_quit::answer(false),
+		rac_engine::ui::input::P_CROSS if circle() => title_quit::answer(true), // JP: Cross confirms too
 		_ => {}
 	}
 	true
+}
+
+/// The pad button a slot card's Cross (`title_slots::action_bit` / `click`) presses on the page on screen: the menu's own confirm.
+/// Japan's New Game list selects with Circle and Cross there means "continue without saving" [C: JP 0x225868 / 0x225884,
+/// `menu_keys::screen`]; PAL and USA keep Cross. Steps (Up / Down) pass unchanged.
+fn card_bit(st: &State, bit: u16) -> u16 {
+	if bit != crate::retail::mouse_menu::CROSS {
+		return bit;
+	}
+	st.snap.as_ref().map_or(bit, |m| crate::retail::menu_keys::screen(m).confirm)
+}
+
+/// The slot cards' second button, "continue without saving" (`menu_keys::screen(..).alt`: Cross on Japan, Circle on PAL / USA), on a
+/// cards page whose legend offers it; 0 = none. Review B24 B m1: the cards had no route to it (Tab was TabNext and dropped).
+fn card_alt(st: &State) -> u16 {
+	st.built.as_ref().filter(|b| super::title_slots::is_cards(b.page)).and(st.snap.as_ref()).map_or(0, |m| crate::retail::menu_keys::screen(m).alt)
+}
+
+/// Is `bit` the pad's Back button on these pages (PAL Circle)? Then it stays Back and never presses the cards' second button.
+fn pad_back(bit: u16) -> bool {
+	pad_actions_for(circle()).iter().any(|&(b, a)| b == bit && a == Action::Back)
 }
 
 fn act(st: &mut State, a: Action, now: u64) {
@@ -270,7 +292,7 @@ fn act(st: &mut State, a: Action, now: u64) {
 	// New / Load Game: the slot cards move the game's own cursor with pulses (title_slots.rs).
 	if let Some(bit) = Some(b.page).filter(|&p| super::title_slots::is_cards(p)).and_then(|_| super::title_slots::action_bit(a)) {
 		st.aim = None; // the keys take over from a click's walk
-		submit(Command::Press(bit));
+		submit(Command::Press(card_bit(st, bit)));
 		return;
 	}
 	let n = b.rows();
@@ -292,6 +314,21 @@ pub fn key(code: KeyCode, pressed: bool, repeat: bool) -> bool {
 	let Some(k) = map_key(code) else { return false };
 	if BOX.load(Ordering::Relaxed) {
 		return false;
+	}
+	// Tab on the slot cards = their second button, "continue without saving" (the legend names it Tab: `menu_keys::key_for`).
+	if matches!(k, UiKey::Tab) && !super::host::shift() {
+		let alt = card_alt(st);
+		if alt != 0 {
+			if !pressed {
+				return false;
+			}
+			if !repeat {
+				super::look::note_keyboard();
+				st.aim = None;
+				submit(Command::Press(alt));
+			}
+			return true;
+		}
 	}
 	let Some(a) = key_action(k, super::host::shift()) else { return false };
 	if SOUND.load(Ordering::Relaxed) && matches!(a, Action::Left | Action::Right) {
@@ -365,12 +402,19 @@ pub fn mouse(ev: MouseEvent) -> bool {
 					if n < quiet {
 						crate::retail::menu_model::submit_quiet(bit); // the walk is silent, the last step plays the one move sound
 					} else {
-						submit(Command::Press(bit));
+						submit(Command::Press(card_bit(st, bit)));
 					}
 				}
 			}
 			PageHit::Hint(HintKind::Change) => act(st, Action::Confirm, now),
 			PageHit::Hint(HintKind::Back) => act(st, Action::Back, now),
+			PageHit::Hint(HintKind::Alt(_)) => {
+				let alt = card_alt(st);
+				if alt != 0 {
+					st.aim = None;
+					submit(Command::Press(alt)); // the cards' second button, as Tab does
+				}
+			}
 			h => {
 				if let Some(i) = flat(h) {
 					select(st, i, true, now);
@@ -391,9 +435,17 @@ pub fn lose_focus() {
 }
 
 /// One new pad press on the page of the last frame. A question takes only its own buttons (retail's Overwrite box answers Circle =
-/// Yes and Triangle = No; Cross does nothing); on a page Triangle goes back (as Circle does) and Cross confirms.
+/// Yes and Triangle = No; Cross does nothing, except on Japan, where the Modern Quit question takes Cross as Yes: `quit_answer`); on a page Triangle goes back (as Circle does) and Cross confirms.
 fn pad_press(st: &mut State, bit: u16, a: Action, now: u64) {
 	if quit_answer(bit) {
+		return;
+	}
+	// The slot cards' second button by its own pad button (Japan's Cross = "continue without saving", as retail; PAL's Circle is
+	// these pages' Back and stays Back).
+	let alt = card_alt(st);
+	if alt != 0 && bit == alt && !pad_back(bit) {
+		st.aim = None;
+		submit(Command::Press(alt));
 		return;
 	}
 	match st.built.as_ref().map(|b| &b.buttons) {
@@ -408,6 +460,18 @@ fn pad_press(st: &mut State, bit: u16, a: Action, now: u64) {
 			act(st, a, now);
 		}
 	}
+}
+
+/// The disc confirms with Circle (Japan). `session` copies `disc::jp()` into the engine's process-wide switch; this page reads the disc
+/// directly so a test can put one thread on the JP disc (`disc::tests::as_jp`) without flipping a global the parallel tests read.
+fn circle() -> bool {
+	rac_engine::ui::input::circle_confirms() || crate::retail::disc::jp()
+}
+
+/// The JP pad table's Select = the engine pages' "view game" (`PAD_ACTIONS_JP`): these pages have none, so it does nothing here.
+/// Only while the JP table is in use (`circle_confirms`); PAL / USA pads keep their actions (review JP1 #5).
+pub(super) fn jp_select(bit: u16, a: Action) -> bool {
+	circle() && a == Action::Peek && bit != TRIANGLE
 }
 
 /// Display frame, first step: the pad's new presses and the repeat clock act on the page of the last frame.
@@ -439,11 +503,11 @@ pub fn begin(pad: Option<PadSample>) {
 	if down != 0 {
 		super::look::note_pad();
 	}
-	for &(bit, a) in PAD_ACTIONS.iter() {
+	for &(bit, a) in pad_actions_for(circle()).iter() {
 		if up & bit != 0 {
 			st.rep.release(0x10000 + bit as u32);
 		}
-		if down & bit == 0 {
+		if down & bit == 0 || jp_select(bit, a) {
 			continue;
 		}
 		pad_press(st, bit, a, now);
@@ -451,27 +515,31 @@ pub fn begin(pad: Option<PadSample>) {
 }
 
 /// Display frame, last step: keeps this frame's page, its layout and the menu it was built from; returns the draw list.
-pub fn end(built: Built, snap: Option<&MenuSnap>, sel: usize, win: (u32, u32), boxed: bool) -> Vec<Prim> {
+pub fn end(mut built: Built, snap: Option<&MenuSnap>, sel: usize, win: (u32, u32), boxed: bool) -> Vec<Prim> {
 	SOUND.store(built.page == Page::Sound, Ordering::Relaxed);
 	WATCH.stamp(now_ms());
 	BOX.store(boxed, Ordering::Relaxed);
 	if built.page != Page::Root {
 		title_quit::clear(); // the Quit entry lives on the root page only
 	}
+	let alt = super::title_alt::alt_bit(built.page, snap);
+	super::title_alt::add_hint(&mut built, alt, pad_back(alt)); // the second-button hint (Tab / the JP pad Cross) on the New Game cards
 	let (layout, prims) = page_draw::frame(&built.screen, &FontMeasure);
 	cmd::stamp(snap); // the pulses queued until the next frame are made for this page
 	if let Some(st) = lock().as_mut() {
 		(st.layout, st.snap, st.sel, st.win) = (Some(layout), snap.cloned(), sel, win);
 		st.built = Some(built);
-		st.last = prims.clone();
+		st.last.record(Some(&prims), ());
 	}
 	prims
 }
 
 /// The draw list of the last frame.
 pub fn last() -> Vec<Prim> {
-	lock().as_ref().map(|s| s.last.clone()).unwrap_or_default()
+	lock().as_ref().map(|s| s.last.repeat()).unwrap_or_default()
 }
 
+#[cfg(test)]
+mod alt_tests;
 #[cfg(test)]
 mod tests;

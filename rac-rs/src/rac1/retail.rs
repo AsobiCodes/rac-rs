@@ -127,6 +127,8 @@ pub mod strafe_feel;
 pub mod shipmouse;
 pub mod debugkeys;
 pub mod devtools;
+pub mod devtools_board;
+pub mod hero_pos_feed;
 pub(crate) use crate::splitview;
 pub mod oldsim;
 pub mod mouse_menu;
@@ -146,9 +148,15 @@ pub mod title_quit;
 pub mod disc;
 pub mod disc_hands;
 pub mod disc_map;
+pub mod disc_hands_jp;
+pub mod disc_hands_jp_changed;
+pub mod disc_map_jp;
+pub mod text_ids_jp;
 pub mod disc_trace;
 #[cfg(test)]
 mod disc_proven;
+#[cfg(test)]
+mod disc_map_jp_tests;
 #[cfg(test)]
 pub(crate) mod disc_guard_tests;
 
@@ -171,12 +179,14 @@ pub mod shop_view;
 pub(crate) mod wide_side;
 mod worker;
 pub(crate) mod tick;
-mod input;
+pub(crate) mod input;
 mod kbm_glue;
 #[cfg(test)]
 mod kbm_tests;
 #[cfg(test)]
 mod pad_remap_tests;
+#[cfg(test)]
+mod pc_text_bytes_tests;
 mod present;
 mod accessors;
 mod props_sync;
@@ -240,6 +250,8 @@ pub struct Retail {
 	tx: std::sync::mpsc::Sender<FieldIn>,
 	/// The interpreter thread; joined on drop while recording so a later load's `!LOAD` follows its last field.
 	worker: Option<std::thread::JoinHandle<()>>,
+	/// [b115 F2] RV114 M2: the worker machine's abort question (`Machine::set_abort`), raised by the drop.
+	abort: Arc<std::sync::atomic::AtomicBool>,
 	/// RAC_RETAIL_REPLAY: the pad file that replaces the keyboard.
 	replay: Option<Arc<rec::Replay>>,
 	replay_ended: bool,

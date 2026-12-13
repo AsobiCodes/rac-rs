@@ -25,7 +25,8 @@ fn fog_shader_text_is_unchanged_by_the_helpers_split() {
 		h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
 	}
 	// Wave 4.1 (par-w4a, 2026-11-07): +7 lines, the `Looks::retail_fog_shape` branches (floor_c.w; off = the s140 text's paths).
-	assert_eq!((lines.len(), h), (438, 0xbd3d_b8a6_b524_96f2));
+	// b134 SN: +16 lines, the liquid surface (soft.rs READ `soft_liquid` / `liquid_t`, scatter.rs MARCH `end_depth`, APPLY `liq`).
+	assert_eq!((lines.len(), h), (454, 0x9ade_4715_7096_cedd));
 }
 
 /// The Rust uniform is the WGSL block: 16-byte multiples, 16 members of the sizes the block lists.

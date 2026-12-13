@@ -55,6 +55,25 @@ pub fn dyn_window() -> Option<DynWindow> {
 	DYN_WINDOW.get().copied()
 }
 
+/// [JP gaps] A disc whose executable DATA lies elsewhere than the binding's numbering says (R&C1 Japan: core data +0x100 and more): the
+/// pack maps each absolute data address of the binding (bases and field addresses, every disc column) to the real one, ONCE, when the
+/// host reads the binding (load.rs, layout.rs `map_abs`). Window addresses (window.rs: the dyn window mapper decides those) and every
+/// address a mod gets at run time (hook arguments, moby pointers, words read from RAM) are real already and stay as they are
+/// (`host::real_addr`). None = the global does not exist on this disc (the field reads as unsupported). Never set = the binding as
+/// written (PAL, USA, R&C2).
+pub type AbsMap = fn(u32) -> Option<u32>;
+static ABS_MAP: OnceLock<AbsMap> = OnceLock::new();
+
+/// The pack hands its absolute-address mapper over once (before the host reads the binding).
+pub fn set_abs_map(f: AbsMap) {
+	let _ = ABS_MAP.set(f);
+}
+
+/// The pack's absolute-address mapper, if it set one.
+pub fn abs_map() -> Option<AbsMap> {
+	ABS_MAP.get().copied()
+}
+
 /// [b59 O] A pack's own line test (`host.raycast`) for a game with no `Game::seg_collide` spec: (machine, from, to) -> Some(None) no hit,
 /// Some(Some([hit x y z, normal x y z])) a hit (a zero normal = none known), None = cannot test now. Never set = the spec path (R&C1).
 pub type CastFn = fn(&mut ee_oracle::cpu::Cpu, [f32; 3], [f32; 3]) -> Option<Option<[f32; 6]>>;
@@ -89,6 +108,34 @@ pub fn set_program(p: Program) {
 /// The pack's program reader, if it set one (R&C1: none).
 pub fn program() -> Option<&'static Program> {
 	PROGRAM.get()
+}
+
+/// [J2E3] Which data-map sections the native mods' `relocate*` use: a pack with a third disc (R&C2's / [OR1] R&C1's JP disc, `jp L` sections) says so;
+/// unset = the host's `ntsc` flag (false PAL, true USA), as before.
+static DATA_DISC: OnceLock<fn() -> super::data_map::MapDisc> = OnceLock::new();
+
+/// The pack hands its disc reader over once (before the host runs); later calls keep the first.
+pub fn set_data_disc(f: fn() -> super::data_map::MapDisc) {
+	let _ = DATA_DISC.set(f);
+}
+
+/// The data-map disc for a host told `ntsc` (true: a non-PAL name).
+pub fn data_disc(ntsc: bool) -> super::data_map::MapDisc {
+	DATA_DISC.get().map_or_else(|| ntsc.into(), |f| f())
+}
+
+/// [J2E3] Why native (OpenRAC) mods cannot run on the disc that runs, None = they can. Unset = None. ([OR1] R&C1's JP disc has its data
+/// map since then and refuses only when it is missing.)
+static NATIVE_REFUSAL: OnceLock<fn() -> Option<&'static str>> = OnceLock::new();
+
+/// The pack hands its refusal reader over once (before `omni::init`); later calls keep the first.
+pub fn set_native_refusal(f: fn() -> Option<&'static str>) {
+	let _ = NATIVE_REFUSAL.set(f);
+}
+
+/// The reason native mods are refused on this disc, if the pack gave one.
+pub fn native_refusal() -> Option<&'static str> {
+	NATIVE_REFUSAL.get().and_then(|f| f())
 }
 
 /// The game mode value of a RAM image.

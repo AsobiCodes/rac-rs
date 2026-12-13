@@ -3,7 +3,8 @@
 //! three animation sequences, so a fourth retail item is not possible; this is a fourth, VIRTUAL entry owned by the host. No retail
 //! RAM is written and the game never hears of it. ONE state machine serves both title styles:
 //! - `FOCUS`: the virtual entry (row `ROW`) is the highlighted one. Only meaningful on the root page.
-//! - `ASK`: its question ("Quit to Desktop? ...") is up. Circle = Yes, Triangle = No, Cross does nothing; on the keyboard Enter =
+//! - `ASK`: its question ("Quit to Desktop? ...") is up. Circle = Yes, Triangle = No, Cross does nothing (Japan: the Modern host
+//!   question takes Cross as Yes, `title_host::quit_answer`; this Classic machine still ignores it); on the keyboard Enter =
 //!   Yes and Esc = No. Yes asks the main thread to end the program (`rac_engine::quit::request`; the flag stays set).
 //! The Modern style (`modern_menu/title_host.rs`) draws it as a fourth menu button and the engine's dialog and calls `answer`. The
 //! Classic style has the pad: `classic_field` (worker-side pad filter, once per field) walks the same machine on the real pad

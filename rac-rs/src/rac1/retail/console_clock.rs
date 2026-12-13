@@ -20,13 +20,14 @@
 
 /// The switches that make a run deterministic (scripted or replayed input, savestate or travel start, test clock and timing, held
 /// field): with one of them set the game keeps the fixed clock, so RAM hashes and pictures never depend on the day.
-const DETERMINISTIC_RUNS: [&str; 18] = [
+const DETERMINISTIC_RUNS: [&str; 19] = [
 	"RAC_RETAIL_REPLAY",
 	"RAC_RETAIL_PLAY",
 	"RAC_RETAIL_REC",
 	"RAC_RETAIL_PAD",
 	"RAC_RETAIL_KEYTAP",
 	"RAC_RETAIL_TRAVEL",
+	"RAC_RETAIL_HEROPOS",
 	"RAC_RETAIL_HOLD",
 	"RAC_RETAIL_SMOKE",
 	"RAC_RETAIL_SMOKE_RAM",

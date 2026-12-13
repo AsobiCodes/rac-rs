@@ -35,7 +35,7 @@ pub(super) fn overlay_quads(g: &mut Gpu, r: &crate::retail::Retail, k: f32) -> V
 	let place = if guard.side { place.with_side(BREATH_TANK) } else { place };
 	// The cells end above the highest top help prompt of the picture on screen (its own guard, `Gpu::retail_ov_guard`) and carry the corner's
 	// widgets whole; where that is not possible the picture keeps its 4:3 place.
-	let place = shape(&guard, crate::retail::disc::usa()).map(|s| place.with_shape(s));
+	let place = shape(&guard, crate::retail::disc::moved()).map(|s| place.with_shape(s));
 	if let Some(place) = place.filter(|p| p.active() && live(r)) {
 		let cut = crate::retail::edge_cut_rows();
 		if let Some(qs) = quads(RETAIL_OV_TEX, sw, sh, ovw, ovh, place, cut.as_deref()) {

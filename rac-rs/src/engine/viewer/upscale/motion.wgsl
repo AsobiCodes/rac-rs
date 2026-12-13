@@ -11,6 +11,9 @@ struct U {
 	sky_prev: mat4x4<f32>,
 	size: vec4<f32>,
 	misc: vec4<f32>,
+	// [b134 MV] the Enhanced lava boxes (lava_mv.rs `rows`): per box (min x, min y, max x, max y), (top, -, -, -); lava_n.x = count
+	lava: array<vec4<f32>, 12>,
+	lava_n: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -49,15 +52,53 @@ fn motion_of(uv: vec2<f32>, d: f32, sky: bool) -> vec2<f32> {
 	return uv_of(q) - uv_of(c);
 }
 
+// [b134 MV] The depth of the surface this pixel shows (lava_mv.rs `lava_depth` is its CPU twin): where the view ray meets a lava
+// box's top inside the box in front of the scene depth `d` (the bed under lava that wrote no depth), the plane's; else `d`.
+fn lava_depth(uv: vec2<f32>, d: f32) -> f32 {
+	let n = u32(u.lava_n.x);
+	if (n == 0u) {
+		return d;
+	}
+	let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+	let a = u.inv_cur * vec4<f32>(ndc, 0.0, 1.0);
+	let b = u.inv_cur * vec4<f32>(ndc, 1.0, 1.0);
+	let p0 = a.xyz / a.w;
+	let p1 = b.xyz / b.w;
+	let dz = p1.z - p0.z;
+	var best = d;
+	for (var i = 0u; i < min(n, 6u); i++) {
+		let lo = u.lava[2u * i];
+		let top = u.lava[2u * i + 1u].x;
+		if (p0.z <= top || dz >= -1e-6) {
+			continue;
+		}
+		let t = (top - p0.z) / dz;
+		if (t < 0.0 || t > 1.0) {
+			continue;
+		}
+		let p = vec3<f32>(p0.xy + t * (p1.xy - p0.xy), top);
+		if (p.x < lo.x || p.x > lo.z || p.y < lo.y || p.y > lo.w) {
+			continue;
+		}
+		let c = u.cur * vec4<f32>(p, 1.0);
+		if (c.w <= 1e-6) {
+			continue;
+		}
+		best = min(best, c.z / c.w);
+	}
+	return best;
+}
+
 struct Out {
 	@location(0) mv: vec2<f32>,
 	@location(1) depth: f32,
 };
 
 @fragment fn fs_motion(@builtin(position) pos: vec4<f32>) -> Out {
-	let d = textureLoad(depth_ms, vec2<i32>(pos.xy), 0);
+	let uv = pos.xy * u.size.zw;
+	let d = lava_depth(uv, textureLoad(depth_ms, vec2<i32>(pos.xy), 0));
 	var o: Out;
-	o.mv = motion_of(pos.xy * u.size.zw, d, d >= 1.0);
+	o.mv = motion_of(uv, d, d >= 1.0);
 	o.depth = d;
 	return o;
 }

@@ -99,9 +99,15 @@ fn lava_heat(k: i32, eye: vec3<f32>, d: vec3<f32>, z: f32, dl: f32) -> f32 {
 	let ta = max(max(max(tn.x, tn.y), tn.z), 0.0);
 	let tb = min(min(min(tf.x, tf.y), tf.z), z);
 	if (tb <= ta) { return 0.0; }
+	// A negative gain = lava drawn as level geometry: only a surface that lies over the box (the lava, what stands on it) is hazed,
+	// not an island, rocks or enemies seen across the strip.
+	if (b.w < 0.0) {
+		let hit = eye + d * z;
+		if (hit.x < a.x - 0.2 || hit.x > a.z + 0.2 || hit.y < a.y - 0.2 || hit.y > a.w + 0.2) { return 0.0; }
+	}
 	let low = min(eye.z + d.z * ta, eye.z + d.z * tb);
 	let hl = clamp((low - b.x) / b.y, 0.0, 1.0);
-	return clamp((tb - ta) * dl / b.z, 0.0, 1.0) * (1.0 - hl) * b.w * fade(ta * dl);
+	return clamp((tb - ta) * dl / b.z, 0.0, 1.0) * (1.0 - hl) * abs(b.w) * fade(ta * dl);
 }
 
 @fragment fn fs_haze(v: VO) -> FO {

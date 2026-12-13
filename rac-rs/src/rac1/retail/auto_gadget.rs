@@ -24,7 +24,7 @@
 //!   omni/bridge.rs `quiet`); a probe that goes wrong (`bad`: a panic, no return, a fault or stop, over 100000 instructions) is
 //!   turned off for that level. `reset` (a new machine, the front end, the row Off) forgets every decision.
 use super::pcopts::PcOptions;
-use crate::retail::disc::{pick, va};
+use crate::retail::disc::{pick3, va};
 use ee_oracle::cpu::Cpu;
 use ee_oracle::hs_reloc::{Reloc, RelocHand};
 use ee_oracle::mem::Mem;
@@ -102,14 +102,31 @@ static PULL_USA: [u32; 19] = [
 	0x216998, 0x21e0f8, 0x21e290, 0x227b30,
 ];
 
+/// The selectors on the JAPAN disc (scratch_jp rc1/tools: PAL entries through fn_map_jp.tsv; every copy loose-equal to its PAL one).
+static SWING_JP: [u32; 19] = [
+	0x223610, 0, 0x22c8d0, 0x2177c8, 0x216bf0, 0x24e110, 0x236818, 0x24b3f8, 0x231cb8, 0x243270, 0x216bf8, 0x24ecd0, 0x2412d0, 0x22f078, 0x231158,
+	0x217dd8, 0x21f598, 0x21f7c8, 0x228f70,
+];
+static PULL_JP: [u32; 19] = [
+	0x223888, 0, 0x22cb48, 0x217a40, 0x216e68, 0x24e388, 0x236a90, 0x24b670, 0x231f30, 0x2434e8, 0x216e70, 0x24ef48, 0x241548, 0x22f2f0, 0x2313d0,
+	0x218050, 0x21f810, 0x21fa40, 0x2291e8,
+];
+
 /// Code specs (ag_scan.py: the bits that differ between the 37 copies masked, `jal` targets always).
 const SWING_SPEC: &str = "reloc ag_swing entry 0x22ad78 len 0x278\nmhash 0xd47d5124fe0a70f1\nmask 0x3c 0xffff\nmask 0xcc 0x3ffffff\nmask 0x178 0x3ffffff\nmask 0x1b0 0x3ffffff\nmask 0x22c 0x3ffffff\n";
 const PULL_SPEC: &str = "reloc ag_pull entry 0x22aff0 len 0x2a0\nmhash 0x114454c0fe39db6c\nmask 0x44 0xffff\nmask 0xbc 0x3ffffff\nmask 0x154 0x3ffffff\nmask 0x170 0x3ffffff\nmask 0x1b8 0x3ffffff\nmask 0x24c 0x3ffffff\n";
 const ITEMS_SPEC: &str = "reloc ag_items entry 0x210290 len 0x1e0\nmhash 0xf7c11ac3da8be802\nmask 0x88 0x3ffffff\nmask 0xc0 0x3ffffff\nmask 0xfc 0x3ffffff\nmask 0x14c 0x3ffffff\nmask 0x194 0x3ffffff\n";
+/// The same three on the JAPAN disc (scratch_jp rc1/tools mkspec1_list.py / mkspec1_jp.py: the PAL masks plus the words that differ
+/// among the JP copies; the PAL specs miss there because data addresses moved, e.g. ag_items +0x10 / +0x44 / +0x140 read 0x100 higher).
+/// ag_items binds once in each of the 19 levels (bind1_jp.py).
+const SWING_SPEC_JP: &str = "reloc ag_swing_jp entry 0x223610 len 0x278\nmhash 0xcadf71cda3e866f1\nmask 0x3c 0xffff\nmask 0xcc 0x3ffffff\nmask 0x178 0x3ffffff\nmask 0x1b0 0x3ffffff\nmask 0x22c 0x3ffffff\n";
+const PULL_SPEC_JP: &str = "reloc ag_pull_jp entry 0x223888 len 0x2a0\nmhash 0x952c66a4a7dcd26c\nmask 0x44 0xffff\nmask 0xbc 0x3ffffff\nmask 0x154 0x3ffffff\nmask 0x170 0x3ffffff\nmask 0x1b8 0x3ffffff\nmask 0x24c 0x3ffffff\n";
+const ITEMS_SPEC_JP: &str = "reloc ag_items_jp entry 0x211da8 len 0x1e0\nmhash 0x116e3ae68f8ffb02\nmask 0x88 0x3ffffff\nmask 0xc0 0x3ffffff\nmask 0xfc 0x3ffffff\nmask 0x14c 0x3ffffff\nmask 0x194 0x3ffffff\n";
 
 fn spec(k: usize) -> &'static Reloc {
 	static R: OnceLock<[Reloc; 3]> = OnceLock::new();
-	&R.get_or_init(|| [SWING_SPEC, PULL_SPEC, ITEMS_SPEC].map(|s| Reloc::parse(s).expect("auto_gadget spec parses")))[k]
+	let set = if super::disc::jp() { [SWING_SPEC_JP, PULL_SPEC_JP, ITEMS_SPEC_JP] } else { [SWING_SPEC, PULL_SPEC, ITEMS_SPEC] };
+	&R.get_or_init(|| set.map(|s| Reloc::parse(s).expect("auto_gadget spec parses")))[k]
 }
 
 fn items_spec() -> &'static Reloc {
@@ -273,16 +290,16 @@ fn pump_ok(mem: &mut Mem, pad: u32, span: (u32, u32)) -> bool {
 		return false;
 	}
 	let moby = span.0.wrapping_add(mem.rd32(pvar).wrapping_mul(0x100)) & 0x01ff_ffff;
-	let bit = if mem.rd8(PUMP_DIR) == 0 { 2 } else { 1 };
+	let bit = if mem.rd8(va(PUMP_DIR)) == 0 { 2 } else { 1 };
 	super::ram_globals::is_moby(span, moby) && mem.rd8(moby + 0xbc) & bit != 0
 }
 
 /// The decision's view of RAM at the field start. The support word is read as a moby only when it is a slot of the moby table.
 fn seen(mem: &mut Mem) -> Seen {
-	let level = mem.rd8(LEVEL_BYTE) as u32;
+	let level = mem.rd8(va(LEVEL_BYTE)) as u32;
 	let span = super::ram_globals::moby_span(mem, level);
-	let sup = mem.rd32(SUPPORT) & 0x01ff_ffff;
-	let air = mem.rd16(AIR) != 0;
+	let sup = mem.rd32(va(SUPPORT)) & 0x01ff_ffff;
+	let air = mem.rd16(va(AIR)) != 0;
 	let pad = match span {
 		Some(span) if !air && super::ram_globals::is_moby(span, sup) => match mem.rd16(sup + 0xa6) {
 			LOCK_PAD if mem.rd8(sup + 0x20) == 1 => Pad::Lock,
@@ -291,16 +308,16 @@ fn seen(mem: &mut Mem) -> Seen {
 		},
 		_ => Pad::None,
 	};
-	let owned = (0..37u32).filter(|&id| mem.rd8(OWNED + id) != 0).fold(0u64, |o, id| o | 1 << id);
+	let owned = (0..37u32).filter(|&id| mem.rd8(va(OWNED) + id) != 0).fold(0u64, |o, id| o | 1 << id);
 	Seen {
 		mode: mem.rd32(va(GAME_MODE)),
-		held: mem.rd32(HELD),
-		ready: mem.rd32(ITEM_STATE) == READY && mem.rd32(ITEM_MOBY) != 0,
-		request: mem.rd32(REQUEST),
-		last: mem.rd32(LAST),
-		play: mem.rd8(HERO_OFF) == 0 && mem.rd8(STOWED) == 0 && mem.rd8(WRENCH_LOCK) == 0,
-		hero: mem.rd32(HERO_STATE),
-		group: mem.rd32(HERO_GROUP),
+		held: mem.rd32(va(HELD)),
+		ready: mem.rd32(va(ITEM_STATE)) == READY && mem.rd32(va(ITEM_MOBY)) != 0,
+		request: mem.rd32(va(REQUEST)),
+		last: mem.rd32(va(LAST)),
+		play: mem.rd8(va(HERO_OFF)) == 0 && mem.rd8(va(STOWED)) == 0 && mem.rd8(va(WRENCH_LOCK)) == 0,
+		hero: mem.rd32(va(HERO_STATE)),
+		group: mem.rd32(va(HERO_GROUP)),
 		air,
 		pad,
 		target: TARGET.load(Ordering::Relaxed),
@@ -358,7 +375,7 @@ fn decide(mem: &mut Mem, level: u32, field: u32, buttons: u16) -> u16 {
 		eprintln!("AUTO_GADGET step field {field} {s:?} {was:?} -> {:?} {out:?}", *st);
 	}
 	if let Some(id) = out.request {
-		mem.wr32(REQUEST, id);
+		mem.wr32(va(REQUEST), id);
 		eprintln!("retail: Auto-equip gadgets: request item {id} (field {field}, level {level}, held {})", s.held);
 	}
 	match out.circle {
@@ -370,12 +387,12 @@ fn decide(mem: &mut Mem, level: u32, field: u32, buttons: u16) -> u16 {
 
 /// May the Swingshot fire now if it were in hand (the dispatcher's case 0xc group gate and the item-use bytes)?
 fn may_probe(c: &mut Cpu) -> bool {
-	let (group, state) = (c.mem.rd32(HERO_GROUP), c.mem.rd32(HERO_STATE));
+	let (group, state) = (c.mem.rd32(va(HERO_GROUP)), c.mem.rd32(va(HERO_STATE)));
 	c.mem.rd32(va(GAME_MODE)) == 0
-		&& c.mem.rd8(OWNED + SWINGSHOT) != 0
-		&& c.mem.rd32(HELD) != SWINGSHOT
-		&& c.mem.rd8(HERO_OFF) == 0
-		&& c.mem.rd8(STOWED) == 0
+		&& c.mem.rd8(va(OWNED) + SWINGSHOT) != 0
+		&& c.mem.rd32(va(HELD)) != SWINGSHOT
+		&& c.mem.rd8(va(HERO_OFF)) == 0
+		&& c.mem.rd8(va(STOWED)) == 0
 		&& (matches!(group, 0 | 1 | 2 | 4 | 5 | 0xf) || state == 0x1e)
 }
 
@@ -428,7 +445,7 @@ fn refill(dst: &mut Vec<u8>, src: &[u8]) {
 impl Keep {
 	fn take(&mut self, c: &mut Cpu, level: u32) {
 		let at = |a: u32| (a & 0x01ff_ffff) as usize;
-		let (cache, sp) = (at(CACHE), at(c.r[29] as u32));
+		let (cache, sp) = (at(va(CACHE)), at(c.r[29] as u32));
 		let low = sp.saturating_sub(STACK_BELOW as usize);
 		self.seg_ok = self.seg.save(c, level);
 		(self.r, self.hilo, self.pc, self.f) = (c.r, (c.hi, c.lo, c.sa), (c.pc, c.npc), (c.f, c.facc, c.fcr31));
@@ -449,7 +466,7 @@ impl Keep {
 		if self.seg_ok {
 			self.seg.put_back(c);
 		}
-		let cache = (CACHE & 0x01ff_ffff) as usize;
+		let cache = (va(CACHE) & 0x01ff_ffff) as usize;
 		let m = &mut c.mem;
 		m.ram[cache..cache + self.cache.len()].copy_from_slice(&self.cache);
 		m.ram[self.stack.0..self.stack.0 + self.stack.1.len()].copy_from_slice(&self.stack.1);
@@ -491,11 +508,11 @@ fn bad(returned: Option<bool>, spent: u64, stop: bool, fault: bool) -> Option<&'
 /// Retail's two Versa-Target selectors of this level (code checked against the specs), with the whole machine put back. Not on a
 /// level whose probe went wrong (`PROBE_OFF`), nor while the CPU has a stop or a memory fault pending.
 fn probe(c: &mut Cpu) -> bool {
-	let level = c.mem.rd8(LEVEL_BYTE) as u32;
+	let level = c.mem.rd8(va(LEVEL_BYTE)) as u32;
 	if PROBE_OFF.load(Ordering::Relaxed) == level || c.stop.is_some() || c.mem.fault.is_some() {
 		return false;
 	}
-	let (Some(&sw), Some(&pl)) = (pick(&SWING, &SWING_USA).get(level as usize), pick(&PULL, &PULL_USA).get(level as usize)) else { return false };
+	let (Some(&sw), Some(&pl)) = (pick3(&SWING, &SWING_USA, &SWING_JP).get(level as usize), pick3(&PULL, &PULL_USA, &PULL_JP).get(level as usize)) else { return false };
 	if sw == 0 || !spec(0).matches(&c.mem, sw) || !spec(1).matches(&c.mem, pl) {
 		return false;
 	}
@@ -510,7 +527,7 @@ fn probe_with(c: &mut Cpu, level: u32, sel: [u32; 2], keep: &mut Keep) -> bool {
 	let t0 = before.is_some().then(std::time::Instant::now);
 	keep.take(c, level);
 	// [C] Aridia FUN_0022aff0 (overlay.elf.c:31550) writes the pull answer only on some paths: no older answer may count.
-	c.mem.wr32(PULL_OK, 0);
+	c.mem.wr32(va(PULL_OK), 0);
 	let (start, sp) = (c.icount, c.r[29] as u32);
 	let quiet = crate::omni::bridge::quiet();
 	let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -521,7 +538,7 @@ fn probe_with(c: &mut Cpu, level: u32, sel: [u32; 2], keep: &mut Keep) -> bool {
 	}));
 	drop(quiet);
 	let spent = c.icount.wrapping_sub(start);
-	let (swing, pull, no) = (c.mem.rd16(SWING_OK), c.mem.rd32(PULL_OK), c.mem.rd16(NO_SWING));
+	let (swing, pull, no) = (c.mem.rd16(va(SWING_OK)), c.mem.rd32(va(PULL_OK)), c.mem.rd16(va(NO_SWING)));
 	let why = bad(run.as_ref().ok().copied(), spent, c.stop.is_some(), c.mem.fault.is_some());
 	keep.put_back(c);
 	// Both were None when the probe began (`probe`).

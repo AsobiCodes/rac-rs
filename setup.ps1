@@ -1,4 +1,4 @@
-# setup.ps1 - builds the PC port of Ratchet & Clank (PAL / Europe or USA, v1.00) from YOUR OWN disc image. Windows PowerShell 5.1.
+# setup.ps1 - builds the PC port of Ratchet & Clank (PAL / Europe or USA v1.00, or Japan v1.02) from YOUR OWN disc image. Windows PowerShell 5.1.
 #
 #   Double-click Setup.cmd: a small window opens (pick the .iso, Install, Play); no console window is shown.
 #   For troubleshooting, the old console mode: Setup.cmd -Console, or
@@ -8,7 +8,7 @@
 # What it does, in order:
 #   (a) downloads a private, pinned copy of Rust (GNU host, linker included), Python (embeddable) and the GNU assembler into .\toolchain
 #       (once; nothing is installed on the PC, no admin rights, no PATH or registry change)
-#   (b) checks that the disc image is Ratchet & Clank PAL / Europe v1.00 (SCES-50916) or USA v1.00 (SCUS-97199) (size and SHA-1)
+#   (b) checks that the disc image is Ratchet & Clank PAL / Europe v1.00 (SCES-50916) or USA v1.00 (SCUS-97199) or Japan v1.02 (SCPS-15037) (size and SHA-1)
 #   (c) generates the game code from the disc image with tools\recgen_iso.py (boot code + 19 levels + the front end) into .\oracle\rec and .\oracle\game
 #   (c2) generates the VU microcode translations (graphics code) from the disc image with tools\vugen_iso.py into
 #        .\oracle\src\vu0_prog0.rs, vu0_prog1.rs, vu0_prog9hi.rs, skinff_ee.rs, skinff_vu.rs (the skinning fast path: tools\skinff_ee.py,
@@ -72,10 +72,12 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
 
 # The supported discs (v1.00 of each): Ratchet & Clank (Europe) (En,Fr,De,Es,It) (v1.00), serial SCES-50916, and
-# Ratchet & Clank (USA) (En,Fr,De,Es,It), serial SCUS-97199. They have different sizes; the SHA-1 then proves the copy.
+# Ratchet & Clank (USA) (En,Fr,De,Es,It), serial SCUS-97199, and [JP] Ratchet & Clank (Japan) v1.02, serial SCPS-15037.
+# They have different sizes; the SHA-1 then proves the copy.
 $Discs = @(
     @{ Size = [long]4213997568; Sha1 = 'B0DFBD8EAC0D84F173B6FC25D8A02A5FF22C652F'; Name = 'PAL / Europe v1.00 (SCES-50916)'; Serial = 'SCES-50916' },
-    @{ Size = [long]4214095872; Sha1 = 'AEE9275384F739C9B24CD5DE6F7E200292DB7B01'; Name = 'USA v1.00 (SCUS-97199)'; Serial = 'SCUS-97199' }
+    @{ Size = [long]4214095872; Sha1 = 'AEE9275384F739C9B24CD5DE6F7E200292DB7B01'; Name = 'USA v1.00 (SCUS-97199)'; Serial = 'SCUS-97199' },
+    @{ Size = [long]1807187968; Sha1 = '70485D9E9617CFB9C21F999C176F45144AA97289'; Name = 'Japan v1.02 (SCPS-15037)'; Serial = 'SCPS-15037' }
 )
 # The PAL values until a disc is picked; (b) sets them from the disc found.
 $ExpectedSize = $Discs[0].Size
@@ -635,7 +637,7 @@ function Test-ProtectedPath([string]$rel) {
     $r = $rel.Replace('\', '/').TrimStart('/').ToLowerInvariant()
     foreach ($p in @('toolchain/', 'build/', 'generated/', 'player/', 'oracle/rec/', 'oracle/game/', 'test_shots/', 'mods/', 'profiles/')) { if ($r.StartsWith($p)) { return $true } }
     if ($r -in @('launcher.cfg', 'library.json', 'portable.txt', 'rac-rs launcher.exe', 'rac-rs launcher.exe.old')) { return $true }
-    if ($r -in @('play.cmd', 'oracle/src/vu0_prog0.rs', 'oracle/src/vu0_prog1.rs', 'oracle/src/vu0_prog9hi.rs', 'oracle/src/skinff_ee.rs', 'oracle/src/skinff_ee_rc2.rs', 'oracle/src/skinff_vu.rs', 'rac-rs/src/engine/gsfull/vu1aot_gen.rs', 'rac-rs/src/rac1/particles/orb_tables.rs')) { return $true }
+    if ($r -in @('play.cmd', 'oracle/src/vu0_prog0.rs', 'oracle/src/vu0_prog1.rs', 'oracle/src/vu0_prog1b.rs', 'oracle/src/vu0_prog9hi.rs', 'oracle/src/skinff_ee.rs', 'oracle/src/skinff_ee_rc2.rs', 'oracle/src/skinff_vu.rs', 'rac-rs/src/engine/gsfull/vu1aot_gen.rs', 'rac-rs/src/rac1/particles/orb_tables.rs')) { return $true }
     if ($r -match '^rac-rs/src/engine/gsfull/vu1_prog\d+\.rs$') { return $true }
     return $r.EndsWith('.iso')
 }
@@ -1018,7 +1020,7 @@ if (-not $Console) {
     # --- view: pick the disc image
     $pPick = New-Panel; $UI.pPick = $pPick
     $pPick.Controls.Add((New-Label 'Set up Ratchet & Clank' 28 22 520 36 $fTitle $cText))
-    $UI.lblPickText = New-Label 'Pick the .iso image of your own Ratchet & Clank disc (PAL / Europe or USA, v1.00)' 28 68 520 54 $fN $cText      # 3 lines (the repair text) need 54
+    $UI.lblPickText = New-Label 'Pick the .iso image of your own Ratchet & Clank disc (PAL / Europe or USA v1.00, or Japan v1.02)' 28 68 520 54 $fN $cText      # 3 lines (the repair text) need 54
     $pPick.Controls.Add($UI.lblPickText)
     $UI.txtIso = New-Object System.Windows.Forms.TextBox
     $UI.txtIso.Location = New-Object System.Drawing.Point(28, 124); $UI.txtIso.Size = New-Object System.Drawing.Size(404, 26); $UI.txtIso.Font = $fN
@@ -1200,13 +1202,13 @@ if (-not $Console) {
         $lm = Test-LauncherMode
         $UI.txtIso.Enabled = (-not $lm); $UI.btnBrowse.Enabled = (-not $lm); $UI.lblDisc.Visible = (-not $lm)
         if ($lm) {
-            $UI.lblPickText.Text = 'Continue gets the RAC-RS Launcher (a small download). It asks for your disc image (PAL / Europe or USA, v1.00) and does the whole set-up.'
+            $UI.lblPickText.Text = 'Continue gets the RAC-RS Launcher (a small download). It asks for your disc image (PAL / Europe or USA v1.00, or Japan v1.02) and does the whole set-up.'
             $UI.btnInstall.Text = 'Continue'; $UI.pbCheck.Visible = $false
         } elseif ($S.repair) {
-            $UI.lblPickText.Text = 'Repair / rebuild: this makes the game code again from your disc and rebuilds the game (about 15 minutes). Pick the .iso image of your Ratchet & Clank disc (PAL / Europe or USA, v1.00).'
+            $UI.lblPickText.Text = 'Repair / rebuild: this makes the game code again from your disc and rebuilds the game (about 15 minutes). Pick the .iso image of your Ratchet & Clank disc (PAL / Europe or USA v1.00, or Japan v1.02).'
             $UI.btnInstall.Text = 'Repair'; $UI.pbCheck.Visible = [bool]$S.check
         } else {
-            $UI.lblPickText.Text = 'Pick the .iso image of your own Ratchet & Clank disc (PAL / Europe or USA, v1.00)'
+            $UI.lblPickText.Text = 'Pick the .iso image of your own Ratchet & Clank disc (PAL / Europe or USA v1.00, or Japan v1.02)'
             $UI.btnInstall.Text = 'Install'; $UI.pbCheck.Visible = [bool]$S.check
         }
         Set-InstallEnabled $(if ($lm) { $true } else { $S.discOk })
@@ -1333,7 +1335,7 @@ if (-not $Console) {
             $disc = $discs | Where-Object { $_.Size -eq $len } | Select-Object -First 1
             if (-not $disc) {
                 $sz = $(if ($len -ge 1GB) { ('{0:N1} GB' -f ($len / 1GB)) } elseif ($len -ge 1MB) { ('{0:N0} MB' -f ($len / 1MB)) } else { ('{0:N0} KB' -f [math]::Ceiling($len / 1KB)) })
-                $sync.msg = "This is not the right disc image. It must be Ratchet & Clank PAL / Europe v1.00 or USA v1.00, one .iso file of about 3.9 GB. This file is $sz. Other regions, other versions and Platinum / Greatest Hits re-releases do not work."
+                $sync.msg = "This is not the right disc image. It must be Ratchet & Clank PAL / Europe v1.00, USA v1.00 or Japan v1.02, one .iso file of about 3.9 GB (Japan: 1.7 GB). This file is $sz. Other regions, other versions and Platinum / Greatest Hits re-releases do not work."
                 $sync.state = 'bad'; return
             }
             $sync.total = $len
@@ -1610,7 +1612,7 @@ if (-not $Console) {
         $noCompile = (($all -split "`r?`n") | Where-Object { $_ -notmatch '^\s+Compiling ' }) -join "`n"
         $net = ($S.step -eq 0) -or ($noCompile -match '(?i)could not download|failed to download|download of .* failed|couldn.t resolve|could not resolve|resolve host|timed out|unable to connect|spurious network|network failure|failed to get ')
         $disk = ($all -match '(?i)no space left|not enough space|os error 112|there is not enough space')
-        if ($S.step -eq 1) { $m = "The disc image was not accepted.`r`n`r`nIt must be Ratchet & Clank PAL / Europe v1.00 or USA v1.00 as one .iso file. Click Try again and pick the right file." }
+        if ($S.step -eq 1) { $m = "The disc image was not accepted.`r`n`r`nIt must be Ratchet & Clank PAL / Europe v1.00, USA v1.00 or Japan v1.02 as one .iso file. Click Try again and pick the right file." }
         elseif ($disk) { $m += "`r`n`r`nThere may not be enough free disk space (about 5 GB are needed). Free some space and click Try again." }
         elseif ($net) { $m += "`r`n`r`nPlease check your internet connection, then click Try again. Setup continues where it stopped." }
         else {
@@ -1762,7 +1764,7 @@ if (-not $Console) {
     })
     $UI.btnBrowse.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = 'Pick your Ratchet & Clank (Europe or USA, v1.00) disc image'
+        $dlg.Title = 'Pick your Ratchet & Clank (Europe or USA v1.00, or Japan v1.02) disc image'
         $dlg.Filter = 'Disc image (*.iso)|*.iso|All files (*.*)|*.*'
         if ($UI.txtIso.Text -and (Test-Path -LiteralPath (Split-Path -Parent $UI.txtIso.Text) -ErrorAction SilentlyContinue)) { $dlg.InitialDirectory = Split-Path -Parent $UI.txtIso.Text }
         if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { Set-IsoPath $dlg.FileName }
@@ -2035,7 +2037,7 @@ if (-not $Console) {
                 $S.repair = $false; $UI.chkLauncher.Checked = $true; $UI.chkSteam.Checked = $true
                 Show-DpiView '01_pick_launcher_ticked' 'pick'
                 $UI.chkLauncher.Checked = $false
-                Set-DiscStatus 'bad' 'This is not the right disc image. It must be Ratchet & Clank PAL / Europe v1.00 or USA v1.00, one .iso file of about 3.9 GB. This file is 4.0 KB. Other regions, other versions and Platinum / Greatest Hits re-releases do not work.'
+                Set-DiscStatus 'bad' 'This is not the right disc image. It must be Ratchet & Clank PAL / Europe v1.00, USA v1.00 or Japan v1.02, one .iso file of about 3.9 GB (Japan: 1.7 GB). This file is 4.0 KB. Other regions, other versions and Platinum / Greatest Hits re-releases do not work.'
                 $UI.txtIso.Text = 'C:\Users\Someone\Games\Ratchet & Clank (Europe) (En,Fr,De,Es,It) (v1.00).iso'
                 Show-DpiView '02_pick_unticked_bad_disc' 'pick'
                 $S.repair = $true
@@ -2491,7 +2493,7 @@ function Install-Dxc([string]$exeDir) {
 # version is installed. A mod that is installed with the same or a higher version (the launcher's mod update, or the player's own copy) is
 # never touched or downgraded; an older one is first moved whole to <root>\mod_backups\<folder>-<version> (outside mods\, where the game
 # would load it as a second copy). Nothing is switched on here: a mod runs only when the player turns it on (launcher Mods page or
-# title-screen Options > Mods, which write mods\active.txt); mods\active.txt, mods\settings.json and the mods' save data (player\omni) are
+# title-screen Options > Mods, which write mods\active.txt); Only active.txt may migrate a selected legacy Mastery entry with a backup. mods\settings.json and the mods' save data (player\omni) are
 # never touched. Runs at the end of every setup/update/repair build. A problem is a warning, never a failed setup.
 
 # Mod and loader versions: MAJOR.MINOR.PATCH with an optional -suffix (letters, digits, dashes, dot parts that are not empty), a leading
@@ -2792,6 +2794,33 @@ function Install-VendorDlls([string]$exeDir) {
     else { Write-Host "  upscalers (FSR, DLSS): $($VendorDlls.Count) DLLs next to rac-rs.exe ($n copied)" }
 }
 
+function Switch-ExistingMastery {
+    $modsDir = Join-Path $root 'mods'
+    $list = Join-Path $modsDir 'active.txt'
+    $target = Join-Path $modsDir 'arsenal-mastery-2016'
+    if (!(Test-Path -LiteralPath $list -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $modsDir 'plugins.json'))) { return }
+    foreach ($item in @($modsDir,$target,$list)) {
+        if (!(Test-Path -LiteralPath $item) -or ((Get-Item -LiteralPath $item -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    }
+    $installed = Read-ModManifest $target
+    if (!$installed -or $installed.Id -ne 'arsenal-mastery-2016' -or [version]$installed.Version -lt [version]'0.8.1') { return }
+    $lines = @([IO.File]::ReadAllLines($list))
+    $off = [bool]($lines -match '^\s*#\s*Load mods:\s*off\s*$')
+    $prefix = if ($off) { '^\s*#\s*' } else { '^\s*' }
+    if (!($lines -match ($prefix+'arsenal-mastery\s*(#.*)?$'))) { return }
+    $seen = $false
+    $next = foreach ($line in $lines) {
+        if ($line -match ($prefix+'arsenal-mastery(?:-2016)?\s*(#.*)?$')) {
+            if (!$seen) { if ($off) { '# arsenal-mastery-2016' } else { 'arsenal-mastery-2016' } }
+            $seen = $true
+        } else { $line }
+    }
+    $tmp = "$list.$([guid]::NewGuid().ToString('N'))"
+    [IO.File]::WriteAllLines($tmp,[string[]]$next,[Text.UTF8Encoding]::new($false))
+    [IO.File]::Replace($tmp,$list,"$tmp.before-mastery")
+    Write-Host 'Arsenal Mastery upgraded. Previous mod list saved next to active.txt.'
+}
+
 function Install-Bundled([string]$exeDir) {
     $b = Join-Path $root 'bundled'
     try {
@@ -2803,6 +2832,7 @@ function Install-Bundled([string]$exeDir) {
                 try { Install-BundledMod $m } catch { Write-Host "  bundled mod $($m.Name): $($_.Exception.Message); the game still runs, without that mod" -ForegroundColor Yellow }
             }
         }
+        Switch-ExistingMastery
     } catch {
         Write-Host "  bundled files: $($_.Exception.Message); the game still runs, without that mod support" -ForegroundColor Yellow
     }
@@ -3036,12 +3066,12 @@ if (-not $Iso) {
     try {
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = 'Pick your Ratchet & Clank (Europe or USA, v1.00) disc image'
+        $dlg.Title = 'Pick your Ratchet & Clank (Europe or USA v1.00, or Japan v1.02) disc image'
         $dlg.Filter = 'Disc image (*.iso)|*.iso|All files (*.*)|*.*'
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $Iso = $dlg.FileName }
     } catch { }
 }
-if (-not $Iso) { $Iso = Read-Host 'Path to your Ratchet & Clank (Europe or USA, v1.00) .iso file' }
+if (-not $Iso) { $Iso = Read-Host 'Path to your Ratchet & Clank (Europe or USA v1.00, or Japan v1.02) .iso file' }
 $Iso = $Iso.Trim().Trim('"')
 if (-not (Test-Path -LiteralPath $Iso -PathType Leaf)) { Fail "disc image not found: $Iso" }
 $Iso = (Resolve-Path -LiteralPath $Iso).ProviderPath
@@ -3049,7 +3079,7 @@ $len = (Get-Item -LiteralPath $Iso).Length
 Write-Host "  $Iso ($len bytes)"
 $disc = $Discs | Where-Object { $_.Size -eq $len } | Select-Object -First 1
 if (-not $disc) {
-    Fail "wrong size: expected $($Discs[0].Size) bytes (Ratchet & Clank PAL/EU v1.00, serial SCES-50916) or $($Discs[1].Size) bytes (USA v1.00, serial SCUS-97199), both En/Fr/De/Es/It. Other regions and versions are not supported."
+    Fail "wrong size: expected $($Discs[0].Size) bytes (Ratchet & Clank PAL/EU v1.00, serial SCES-50916) or $($Discs[1].Size) bytes (USA v1.00, serial SCUS-97199), both En/Fr/De/Es/It, or $($Discs[2].Size) bytes (Japan v1.02, serial SCPS-15037). Other regions and versions are not supported."
 }
 $ExpectedSize = $disc.Size
 $ExpectedSha1 = $disc.Sha1
@@ -3076,6 +3106,7 @@ $stamp = Join-Path $gen 'done.txt'
 $wantBase = "$ExpectedSha1 $ExpectedSize flags=$($GenFlags -join ' ')"
 $genFiles = @('tools/recgen_iso.py', 'tools/share_iso.py', 'tools/fn_bounds.tsv', 'oracle/stubs.txt')
 if ($ExpectedSha1 -eq 'AEE9275384F739C9B24CD5DE6F7E200292DB7B01') { $genFiles += 'tools/fn_bounds_usa.tsv' }
+if ($ExpectedSha1 -eq '70485D9E9617CFB9C21F999C176F45144AA97289') { $genFiles += @('tools/fn_bounds_jp.tsv', 'oracle/stubs_jp.txt') }      # [JP] its function list and core stubs (recgen_iso.py picks both by the disc)
 $genHash = Get-FilesHash $genFiles
 # Earlier generator revisions (the first is v0.1.0, whose stamp has no gen= part) that make byte-identical output: an install made by one of them
 # is still current, so an update that only changed HOW the files are written does not regenerate. Add the old hash here when a generator
@@ -3175,7 +3206,7 @@ $VuCompatible = @('5b49455da24a986799cd727bb9a4563a70609ab5759df4c060f5df0b00bec
 $vuWant = "$vuBase gen=$(Get-FilesHash (Get-VuGenFiles))"
 $vuHave = ''
 if (Test-Path -LiteralPath $vuStamp) { $vuHave = (Get-Content -LiteralPath $vuStamp -Raw).Trim() }
-if (-not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog0.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog1.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog9hi.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_ee.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_ee_rc2.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_vu.rs')) -or -not (Test-Path -LiteralPath (Join-Path $root 'rac-rs\src\engine\gsfull\vu1aot_gen.rs')) -or -not (Test-Path -LiteralPath (Join-Path $root 'rac-rs\src\rac1\particles\orb_tables.rs'))) { $vuHave = '' }
+if (-not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog0.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog1.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog1b.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\vu0_prog9hi.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_ee.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_ee_rc2.rs')) -or -not (Test-Path -LiteralPath (Join-Path $orc 'src\skinff_vu.rs')) -or -not (Test-Path -LiteralPath (Join-Path $root 'rac-rs\src\engine\gsfull\vu1aot_gen.rs')) -or -not (Test-Path -LiteralPath (Join-Path $root 'rac-rs\src\rac1\particles\orb_tables.rs'))) { $vuHave = '' }
 if ($vuHave -and $vuHave -ne $vuWant) {
     $oldGen = ''
     if ($vuHave -eq $vuBase) { $oldGen = $VuCompatible[0] } elseif ($vuHave.StartsWith($vuBase + ' gen=')) { $oldGen = $vuHave.Substring($vuBase.Length + 5) }

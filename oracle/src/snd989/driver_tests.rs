@@ -513,8 +513,8 @@ fn load_bank_iop_registers_its_own_kind_and_the_kind_survives_a_snapshot() {
 #[test]
 fn zero_table_is_reseeded_from_the_disc_on_the_first_command() {
     for p in [
-        "E:/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso",
-        "dev-only/rac2/usa/disc/Ratchet & Clank - Going Commando (USA) (v2.00).iso",
+        "./Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso",
+        "./rac2/usa/disc/Ratchet & Clank - Going Commando (USA) (v2.00).iso",
     ] {
         let Ok(f) = std::fs::File::open(p) else {
             eprintln!("skip: no disc {p}");

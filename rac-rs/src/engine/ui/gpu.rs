@@ -87,6 +87,7 @@ impl UiGpu {
 	/// The draw list of the next frame (design units, from `Ui::frame()`); drawn by the next `draw` only.
 	pub fn set_scene(&mut self, prims: Vec<Prim>) {
 		self.scene = Some(prims);
+		crate::overlay::ui_text::note_scene(true); // [b25 P n1] queued for THIS frame: the HUD producers after it see the page
 	}
 
 	/// The draw list set for the next frame (None once drawn): a page that must stay up through a short gap keeps a copy.
@@ -118,14 +119,16 @@ impl UiGpu {
 	/// Frees everything, the pipelines included.
 	pub fn release(&mut self) {
 		self.scene = None;
+		crate::overlay::ui_text::note_scene(false);
 		self.demo = None;
 		self.pipes = None;
 		self.live = None;
 	}
 
 	/// A frame without a scene: drops the scene and what scales with the window or the page; the pipelines and the glyph cache stay.
-	fn sleep(&mut self) {
+	pub(super) fn sleep(&mut self) {
 		self.scene = None;
+		crate::overlay::ui_text::note_scene(false); // a zero-size window drops the queued scene without `take_prims`
 		self.demo = None;
 		if let Some(l) = self.live.as_mut() {
 			l.sleep();
@@ -155,9 +158,17 @@ impl UiGpu {
 		}
 	}
 
-	fn take_prims(&mut self, win: (u32, u32)) -> Option<Vec<Prim>> {
-		if let Some(p) = self.scene.take() {
+	pub(super) fn take_prims(&mut self, win: (u32, u32)) -> Option<Vec<Prim>> {
+		// JP disc: the achievement toast / F6 list / split-view words drawn in the UI font (overlay_ui.rs); off = untouched.
+		// [b23 T1] Also on PAL / USA: the hint badge goes through it while a page is up (the HUD pass lies under the page's chrome).
+		let extra = crate::overlay::ui_text::take(win);
+		crate::overlay::ui_text::note_scene(false); // [b25 P n1] the queue is drained: the flag was this frame's since `set_scene`
+		if let Some(mut p) = self.scene.take() {
+			p.extend(extra);
 			return Some(p);
+		}
+		if !extra.is_empty() {
+			return Some(extra);
 		}
 		let spec = demo::enabled()?;
 		let ui = self.demo.get_or_insert_with(|| demo::new_ui(spec, Box::new(FontMeasure)));

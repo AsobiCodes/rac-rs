@@ -48,7 +48,7 @@ fn shell_page(rows: usize) -> PageScreen {
 		menu: menu(1),
 		panel: Panel::Rows { caption: String::new(), rows: rs },
 		hints: hints(),
-		shell: Some(Shell { label: "Paused".into(), site_label: "Planet".into(), site: "Aranos".into(), bolts: "12345".into() }),
+		shell: Some(Shell { label: "Paused".into(), site_label: "Planet".into(), site: "Aranos".into(), bolts: "12345".into(), ..Default::default() }),
 		..Default::default()
 	}
 }
@@ -268,4 +268,44 @@ fn v2_selected_wins_over_dim_in_text_as_in_the_box() {
 	assert_eq!(super::skin2::row_colours(true, true), super::skin2::row_colours(true, false));
 	assert_eq!(super::skin2::row_colours(true, true).0, col::GOLD_LIGHT);
 	assert_ne!(super::skin2::row_colours(false, true), super::skin2::row_colours(false, false));
+}
+
+/// [JP b21 K] A pause-shell page with no side panel (Save / Load slots, the Options list, Achievements: a `Panel` under the shell)
+/// is placed by one rule: at 16:9, 16:10 and 4:3 it keeps today's rectangle (x 107, width 611); on a window wider than 16:9 it
+/// moves toward the window's middle by the extra half width (at most to the centre). Layout, draw and hit share it.
+#[test]
+fn a_shell_panel_moves_toward_the_middle_only_on_wider_than_16_9() {
+	use super::scale::Scale;
+	use super::skin2::{scoped_window, window_rect};
+	let shell = Shell { label: "Paused".into(), site_label: "Site".into(), site: "Veldin".into(), bolts: "10".into(), ..Default::default() };
+	let rows: Vec<PageRow> = (0..5).map(|i| row(&format!("Row {i}"), i == 0)).collect();
+	let screens = [
+		PageScreen { menu: menu(0), shell: Some(shell.clone()), panel: Panel::Rows { caption: "Options".into(), rows: rows.clone() }, hints: hints(), ..Default::default() },
+		PageScreen { menu: menu(0), shell: Some(shell), panel: Panel::Cards { caption: "Save".into(), side: String::new(), cards: (1..=5).map(|n| card(n, n == 1)).collect(), extra: None }, hints: hints(), ..Default::default() },
+	];
+	let x_of = |s: &PageScreen, w: u32, h: u32| {
+		let win = window_rect(&Scale::fit(w, h));
+		scoped_window(win, || {
+			let l = scoped(Skin::V2, || super::page2::layout(s, &M));
+			let p = l.panel.as_ref().expect("panel");
+			// Hits share the layout: the first item is hit where it is placed.
+			let r = p.items[0].rect;
+			assert_eq!(l.hit(s, r.cx(), r.cy()), PageHit::Item(0), "{w}x{h}");
+			(p.rect.x, p.rect.w)
+		})
+	};
+	for s in &screens {
+		// 16:9, 16:10, 4:3, Steam Deck: today's numbers.
+		for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (1920, 1200), (1280, 800), (1024, 768)] {
+			assert_eq!(x_of(s, w, h), (107.0, 611.0), "{w}x{h}");
+		}
+		// 21:9: the extra half width (design units: 1280 x (2560 / 1920) = 1706.7 wide).
+		let (x, w) = x_of(s, 2560, 1080);
+		assert!((x - (107.0 + 213.33)).abs() < 0.1 && w == 611.0, "21:9 x {x}");
+		let (x, _) = x_of(s, 3440, 1440);
+		assert!((x - (107.0 + 220.0)).abs() < 0.1, "3440x1440 x {x}");
+		// 32:9: centred on the design middle (and never past it).
+		let (x, w) = x_of(s, 5120, 1440);
+		assert!((x + w * 0.5 - 640.0).abs() < 0.1, "32:9 centre {}", x + w * 0.5);
+	}
 }

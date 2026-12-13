@@ -139,7 +139,9 @@ pub(super) fn lava_layer(b: [f32; 6], eye: [f32; 3]) -> Option<[[f32; 4]; 2]> {
 	if x1 <= x0 || y1 <= y0 || box_dist(eye, [x0, y0, top - 0.05], [x1, y1, top + LAVA_H]) > FADE_FAR {
 		return None;
 	}
-	Some([[x0, y0, x1, y1], [top, LAVA_H, LAVA_PATH, 1.0]])
+	// [b133 H] a negative gain tells the shader the box is surface-bound (haze_lava::surface_bound)
+	let gain = if super::haze_lava::is_surface_bound(&b) { -1.0 } else { 1.0 };
+	Some([[x0, y0, x1, y1], [top, LAVA_H, LAVA_PATH, gain]])
 }
 
 fn lava_box(row: &[[f32; 4]; 2]) -> ([f32; 3], [f32; 3]) {

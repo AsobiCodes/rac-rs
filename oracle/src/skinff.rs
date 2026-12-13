@@ -57,8 +57,20 @@ pub const MODE_DIFF: u8 = 2;
 // [PC] prog0 holds one copy of the vertex code per vertex group (vi03, vi04, vi05 count the groups' vertices,
 // vi11 the drain copy's); the loop head finds VU0 parked at one of the copies' vi02 waits (skinff_vu::VI02_WAITS).
 
-type LogEnt = (usize, u8, [u8; 16]);
+/// Store log entry (b118 K1): the host pointer with the byte count in bits 56..63 (`log_tag`), the old bytes (only the
+/// first `n` are written and read). One 8-byte store less per logged store than (pointer, count, zeroed old bytes).
+type LogEnt = (usize, [u8; 16]);
 const LOG_CAP: usize = 4096;
+const LOG_PTR: usize = (1 << 56) - 1;
+#[inline(always)]
+fn log_tag(p: *mut u8, n: usize) -> usize {
+    debug_assert!(p as usize <= LOG_PTR);
+    p as usize | n << 56
+}
+/// The RAM and scratchpad sizes `St::at` relies on (constants, so the bound checks need no loads; `skin_ok` refuses
+/// a call when the Mem vectors have other lengths).
+const RAM_N: usize = ee_core::mem::RAM;
+const SPR_N: usize = 0x4000;
 
 pub struct SkinFf {
     pub mode: u8,
@@ -87,6 +99,28 @@ pub struct SkinFf {
     pred: Option<Box<Pred>>,
     pub diff_runs: u64,
     pub diff_bad: u64,
+    /// SKINFF_DUMP=dir (find-out tool, build 117): the whole input and output state of a few calls that ran, for the
+    /// offline bench (`tests::bench_dumps`); calls `dump_at`, `dump_at + 7919`, ... until 24 files.
+    dump_dir: Option<std::path::PathBuf>,
+    dump_at: u64,
+    dumped: u32,
+    /// Build 117: run mode through the AVX2 copy of `skin_ff_mode` (the CPU has every feature of that copy, `avx2_copy_ok`, and
+    /// SKINFF_AVX2 is not 0).
+    pub avx2: bool,
+}
+
+/// b118 F (review RV117 m1): the CPU has EVERY feature `skin_ff_avx2` is compiled with (keep the two lists the same). A CPU or
+/// hypervisor may report AVX2 but mask BMI2 / LZCNT: running the copy there would be undefined (an invalid opcode at best).
+fn avx2_copy_ok() -> bool {
+    std::is_x86_feature_detected!("avx")
+        && std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("bmi1")
+        && std::is_x86_feature_detected!("bmi2")
+        && std::is_x86_feature_detected!("lzcnt")
+        && std::is_x86_feature_detected!("popcnt")
+        && std::is_x86_feature_detected!("sse4.1")
+        && std::is_x86_feature_detected!("sse4.2")
+        && std::is_x86_feature_detected!("ssse3")
 }
 
 impl Default for SkinFf {
@@ -108,12 +142,16 @@ impl Default for SkinFf {
             comp_ns: 0,
             comp_passes: 0,
             last_head: None,
-            log: vec![(0, 0, [0; 16]); LOG_CAP],
+            log: vec![(0, [0; 16]); LOG_CAP],
             nlog: 0,
             dsave: Vec::with_capacity(0x1000),
             pred: None,
             diff_runs: 0,
             diff_bad: 0,
+            dump_dir: std::env::var_os("SKINFF_DUMP").map(std::path::PathBuf::from),
+            dump_at: std::env::var("SKINFF_DUMP_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(20000),
+            dumped: 0,
+            avx2: std::env::var("SKINFF_AVX2").as_deref() != Ok("0") && avx2_copy_ok(),
         }
     }
 }
@@ -211,13 +249,15 @@ pub struct St<R = ee::Regs> {
     pub vi: [u32; 32],
     pub acc: V,
     ram: *mut u8,
-    ram_len: usize,
-    spr: *mut u8,
-    spr_len: usize,
+    /// The scratchpad's host pointer minus 0x7000_0000 (wrapping): `sprx + a` is the byte of scratchpad address `a`.
+    sprx: *mut u8,
     dm: *mut u8,
     mem: *mut ee_core::mem::Mem,
-    logp: *mut LogEnt,
-    nlog: usize,
+    /// Store log (b118 K1c): the next free entry, the first entry, and the last cursor a pass may start at (one pass of
+    /// stores still fits). A running cursor needs one register and no index arithmetic per logged store.
+    logq: *mut LogEnt,
+    log0: *mut LogEnt,
+    loglim: *mut LogEnt,
     pub bad: bool,
     /// Resumes a (vi02 kick) and b (vi01 kick); the pc the last one parked at.
     na: u64,
@@ -229,89 +269,129 @@ pub struct St<R = ee::Regs> {
 
 /// Any other address (scratchpad aliases, hardware registers, VU memory): Mem::fbuf's answer. A free function on the
 /// pointer so `St` itself never escapes and can live in registers.
-#[inline(never)]
+#[inline(always)]
 fn at_slow(mem: *mut ee_core::mem::Mem, a: u32, n: usize) -> Option<*mut u8> {
+    #[cfg(test)]
+    tests::slow_note(a);
     unsafe { (*mem).fbuf(a, n).map(|b| b.as_mut_ptr()) }
 }
 
+/// The load of an address that is not plain RAM / scratchpad (`at_slow`): its `n` bytes (little-endian, zero above), or
+/// None (the run is bad). Out of line and on plain arguments (b118 K1c), so the fast path neither merges an `Option`
+/// nor lets `St` escape.
+#[cold]
+#[inline(never)]
+fn rd_slow(mem: *mut ee_core::mem::Mem, a: u32, n: usize) -> Option<u128> {
+    let p = at_slow(mem, a, n)?;
+    let mut b = [0u8; 16];
+    unsafe { std::ptr::copy_nonoverlapping(p as *const u8, b.as_mut_ptr(), n) };
+    Some(u128::from_le_bytes(b))
+}
+
+/// The store of an address that is not plain RAM / scratchpad: the log entry at `logq` (old bytes, tag), then the `n`
+/// low bytes of `v`; the next log cursor, or null (not memory: no store, the run is bad).
+#[cold]
+#[inline(never)]
+fn wr_slow(mem: *mut ee_core::mem::Mem, a: u32, n: usize, v: u128, logq: *mut LogEnt) -> *mut LogEnt {
+    let Some(p) = at_slow(mem, a, n) else { return std::ptr::null_mut() };
+    unsafe {
+        std::ptr::copy_nonoverlapping(p as *const u8, (*logq).1.as_mut_ptr(), n);
+        (*logq).0 = log_tag(p, n);
+        std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), p, n);
+        logq.add(1)
+    }
+}
+
 impl<R> St<R> {
+    /// The host pointer of `n` bytes at `a` when they are plain RAM or scratchpad, else None (the caller's cold path).
     #[inline(always)]
-    fn at(&mut self, a: u32, n: usize) -> Option<*mut u8> {
-        // RAM and scratchpad alternate in the loop, so choose the base with selects (cmov) instead of two branches that
-        // mispredict; only the rare other address (hardware registers) branches away.
+    fn plain(&self, a: u32, n: usize) -> Option<*mut u8> {
+        // RAM and scratchpad alternate in the loop, so choose the base with a select (cmov) instead of two branches that
+        // mispredict; only the rare other address (hardware registers) branches away. (A bound / base table by a >> 28
+        // was tried: +25 %, St no longer fits in registers.) `sprx + a == spr + (a - 0x7000_0000)` for the scratchpad.
         let i = a as usize;
-        let s = a.wrapping_sub(0x7000_0000) as usize;
-        let in_ram = i + n <= self.ram_len;
-        let in_spr = s + n <= self.spr_len;
+        let in_ram = i + n <= RAM_N;
+        let in_spr = a.wrapping_sub(0x7000_0000) as usize + n <= SPR_N;
         if in_ram | in_spr {
-            let (base, off) = if in_ram { (self.ram, i) } else { (self.spr, s) };
-            return Some(unsafe { base.add(off) });
+            return Some((if in_ram { self.ram } else { self.sprx }).wrapping_add(i));
         }
-        at_slow(self.mem, a, n)
+        None
+    }
+    #[cold]
+    #[inline(always)]
+    fn rd_other(&mut self, a: u32, n: usize) -> u128 {
+        let x = rd_slow(self.mem, a, n);
+        self.bad |= x.is_none();
+        x.unwrap_or(0)
+    }
+    #[cold]
+    #[inline(always)]
+    fn wr_other(&mut self, a: u32, n: usize, v: u128) {
+        let q = wr_slow(self.mem, a, n, v, self.logq);
+        self.bad |= q.is_null();
+        self.logq = if q.is_null() { self.logq } else { q };
     }
     #[inline(always)]
     pub fn rd128(&mut self, a: u32) -> V {
-        match self.at(a, 16) {
+        match self.plain(a, 16) {
             Some(p) => unsafe { _mm_loadu_si128(p as *const __m128i) },
-            None => {
-                self.bad = true;
-                unsafe { _mm_setzero_si128() }
-            }
+            None => m(self.rd_other(a, 16)),
         }
     }
     #[inline(always)]
     pub fn rd64(&mut self, a: u32) -> u64 {
-        match self.at(a, 8) {
+        match self.plain(a, 8) {
             Some(p) => unsafe { (p as *const u64).read_unaligned() },
-            None => {
-                self.bad = true;
-                0
-            }
+            None => self.rd_other(a, 8) as u64,
         }
     }
     #[inline(always)]
     pub fn wr128(&mut self, a: u32, v: V) {
-        match self.at(a, 16) {
+        match self.plain(a, 16) {
             Some(p) => unsafe {
-                let e = self.logp.add(self.nlog);
-                (*e).0 = p as usize;
-                (*e).1 = 16;
-                _mm_storeu_si128((*e).2.as_mut_ptr() as *mut __m128i, _mm_loadu_si128(p as *const __m128i));
-                self.nlog += 1;
+                // The old bytes first (a read-modify-write's own load serves), then the entry.
+                let old = _mm_loadu_si128(p as *const __m128i);
+                let e = self.logq;
+                (*e).0 = log_tag(p, 16);
+                _mm_storeu_si128((*e).1.as_mut_ptr() as *mut __m128i, old);
+                self.logq = e.add(1);
                 _mm_storeu_si128(p as *mut __m128i, v);
             },
-            None => self.bad = true,
+            None => self.wr_other(a, 16, u(v)),
         }
     }
     #[inline(always)]
     pub fn wr64(&mut self, a: u32, v: u64) {
-        match self.at(a, 8) {
+        match self.plain(a, 8) {
             Some(p) => unsafe {
-                let e = self.logp.add(self.nlog);
-                (*e).0 = p as usize;
-                (*e).1 = 8;
-                (*e).2 = [0; 16];
-                ((*e).2.as_mut_ptr() as *mut u64).write_unaligned((p as *const u64).read_unaligned());
-                self.nlog += 1;
+                let old = (p as *const u64).read_unaligned();
+                let e = self.logq;
+                (*e).0 = log_tag(p, 8);
+                ((*e).1.as_mut_ptr() as *mut u64).write_unaligned(old);
+                self.logq = e.add(1);
                 (p as *mut u64).write_unaligned(v);
             },
-            None => self.bad = true,
+            None => self.wr_other(a, 8, v as u128),
         }
     }
     #[inline(always)]
     pub fn wr32(&mut self, a: u32, v: u32) {
-        match self.at(a, 4) {
+        match self.plain(a, 4) {
             Some(p) => unsafe {
-                let e = self.logp.add(self.nlog);
-                (*e).0 = p as usize;
-                (*e).1 = 4;
-                (*e).2 = [0; 16];
-                ((*e).2.as_mut_ptr() as *mut u32).write_unaligned((p as *const u32).read_unaligned());
-                self.nlog += 1;
+                let old = (p as *const u32).read_unaligned();
+                let e = self.logq;
+                (*e).0 = log_tag(p, 4);
+                ((*e).1.as_mut_ptr() as *mut u32).write_unaligned(old);
+                self.logq = e.add(1);
                 (p as *mut u32).write_unaligned(v);
             },
-            None => self.bad = true,
+            None => self.wr_other(a, 4, v as u128),
         }
+    }
+    /// Log entries in use.
+    #[inline(always)]
+    fn nlog(&self) -> usize {
+        unsafe { self.logq.offset_from(self.log0) as usize }
     }
     #[inline(always)]
     pub fn vget(&self, n: usize) -> V {
@@ -497,6 +577,19 @@ impl Cpu {
         if self.skinff.stats {
             return self.skin_ff_timed::<L>(pc);
         }
+        if self.skinff.avx2 {
+            // SAFETY: `avx2` is set only when the CPU has every feature `skin_ff_avx2` enables (`avx2_copy_ok`).
+            return unsafe { self.skin_ff_avx2::<L>(pc) };
+        }
+        self.skin_ff_mode::<L>(pc)
+    }
+
+    /// `skin_ff_mode` compiled for AVX2 (build 117): the same operations in VEX encodings (three-operand forms, fewer
+    /// register copies). Bit-exact: the float ops are the same single-precision instructions (vu0aot's asm or their VEX
+    /// forms under the same MXCSR); no FMA (not enabled, and Rust never contracts a multiply-add).
+    // The feature list must equal the one `avx2_copy_ok` detects.
+    #[target_feature(enable = "avx,avx2,bmi1,bmi2,lzcnt,popcnt,sse4.1,sse4.2,ssse3")]
+    unsafe fn skin_ff_avx2<L: Loop>(&mut self, pc: u32) -> bool {
         self.skin_ff_mode::<L>(pc)
     }
 
@@ -535,6 +628,7 @@ impl Cpu {
             self.skin_diff::<L>(pc);
             return false;
         }
+        let dump = if self.skinff.dump_dir.is_some() { self.skin_dump_pre(pc) } else { None };
         let _chop = crate::fpu::ChopGuard::new();
         let mut st = self.skin_st::<L>();
         self.skin_begin();
@@ -553,7 +647,66 @@ impl Cpu {
             return false;
         }
         self.skin_commit::<L>(&st, &e, pc);
+        if let Some(d) = dump {
+            self.skin_dump_post(d);
+        }
         true
+    }
+
+    /// SKINFF_DUMP: the call's input state (registers, RAM, scratchpad, VU0 data memory) when this call is one to dump.
+    #[cold]
+    #[inline(never)]
+    fn skin_dump_pre(&mut self, pc: u32) -> Option<Vec<u8>> {
+        let s = &self.skinff;
+        if s.dumped >= 24 || s.calls < s.dump_at || (s.calls - s.dump_at) % 7919 != 0 {
+            return None;
+        }
+        let mut d = Vec::with_capacity(self.mem.ram.len() + 0x10000);
+        d.extend_from_slice(b"SKD1");
+        d.extend_from_slice(&[crate::ver::disc() as u8, 0, 0, 0]);
+        d.extend_from_slice(&pc.to_le_bytes());
+        d.extend_from_slice(&self.icount.to_le_bytes());
+        d.extend_from_slice(&self.mem.due.to_le_bytes());
+        self.skin_dump_regs(&mut d);
+        for b in [&self.mem.ram, &self.mem.spr, &self.mem.vu0d] {
+            d.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            d.extend_from_slice(b);
+        }
+        Some(d)
+    }
+
+    fn skin_dump_regs(&self, d: &mut Vec<u8>) {
+        for x in self.r.iter().chain([&self.lo, &self.hi]) {
+            d.extend_from_slice(&x.to_le_bytes());
+        }
+        for x in self.vf.iter().flatten().chain(self.vacc.iter()).chain(self.vi.iter()) {
+            d.extend_from_slice(&x.to_le_bytes());
+        }
+        for x in self.vu0_stats.iter().chain([&self.vu0_aot.n_native]) {
+            d.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+
+    /// SKINFF_DUMP: the output state (pc, npc, icount, registers, a hash of RAM + scratchpad + VU0 data memory), then
+    /// the file `d_NN.bin`.
+    #[cold]
+    #[inline(never)]
+    fn skin_dump_post(&mut self, mut d: Vec<u8>) {
+        d.extend_from_slice(&self.pc.to_le_bytes());
+        d.extend_from_slice(&self.npc.to_le_bytes());
+        d.extend_from_slice(&self.icount.to_le_bytes());
+        self.skin_dump_regs(&mut d);
+        d.extend_from_slice(&mem_hash(&self.mem.ram, &self.mem.spr, &self.mem.vu0d).to_le_bytes());
+        let k = self.skinff.dumped;
+        self.skinff.dumped += 1;
+        if let Some(dir) = &self.skinff.dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let f = dir.join(format!("d_{k:02}.bin"));
+            match std::fs::write(&f, &d) {
+                Ok(()) => eprintln!("skinff dump {} (call {})", f.display(), self.skinff.calls),
+                Err(e) => eprintln!("skinff dump {}: {e}", f.display()),
+            }
+        }
     }
 
     /// Redo after an undone bad run: the first `k` (good) passes. Out of line, so the hot `skin_ff` holds only one
@@ -573,6 +726,8 @@ impl Cpu {
         let a = &self.vu0_aot;
         // A stub module (PASS_INSNS 1: that game's generator did not run) never runs: its blocks are empty.
         L::PASS_INSNS > 1
+            && self.mem.ram.len() == RAM_N
+            && self.mem.spr.len() == SPR_N
             && !self.mem.irq_dirty
             && a.mode == MODE_ON
             && a.checked
@@ -593,7 +748,7 @@ impl Cpu {
     #[inline(always)]
     fn skin_st<L: Loop>(&mut self) -> St<L::R> {
         let mem: *mut ee_core::mem::Mem = &mut self.core_mut().mem;
-        let logp: *mut LogEnt = self.skinff.log.as_mut_ptr();
+        let log0: *mut LogEnt = self.skinff.log.as_mut_ptr();
         St {
             vf: unsafe { std::mem::transmute(self.vf) },
             e: L::R::load(&self.r),
@@ -602,13 +757,12 @@ impl Cpu {
             vi: self.vi,
             acc: unsafe { crate::vu0aot::ldv(self.vacc.as_ptr()) },
             ram: self.mem.ram.as_mut_ptr(),
-            ram_len: self.mem.ram.len(),
-            spr: self.mem.spr.as_mut_ptr(),
-            spr_len: self.mem.spr.len(),
+            sprx: self.mem.spr.as_mut_ptr().wrapping_sub(0x7000_0000),
             dm: self.mem.vu0d.as_mut_ptr(),
             mem,
-            logp,
-            nlog: 0,
+            logq: log0,
+            log0,
+            loglim: log0.wrapping_add(LOG_CAP - L::PASS_STORES),
             bad: false,
             na: 0,
             nb: 0,
@@ -624,8 +778,8 @@ impl Cpu {
     }
 
     fn skin_undo(&mut self) {
-        for &(p, n, old) in self.skinff.log[..self.skinff.nlog].iter().rev() {
-            unsafe { std::ptr::copy_nonoverlapping(old.as_ptr(), p as *mut u8, n as usize) };
+        for &(t, old) in self.skinff.log[..self.skinff.nlog].iter().rev() {
+            unsafe { std::ptr::copy_nonoverlapping(old.as_ptr(), (t & LOG_PTR) as *mut u8, t >> 56) };
         }
         self.skinff.nlog = 0;
         self.mem.vu0d.copy_from_slice(&self.skinff.dsave);
@@ -642,7 +796,7 @@ impl Cpu {
                 e.icount += n;
                 e.blocks += 1;
                 if st.bad {
-                    self.skinff.nlog = st.nlog;
+                    self.skinff.nlog = st.nlog();
                     let k = e.passes;
                     return (e, Some(k));
                 }
@@ -650,31 +804,31 @@ impl Cpu {
             }};
         }
         while e.passes < max && e.icount + L::PASS_INSNS <= due
-            && st.nlog + L::PASS_STORES <= LOG_CAP
+            && st.logq <= st.loglim
             && left(st.park, &st.vi) >= 4
         {
             let (tk, tg) = blk!(L::b0);
             if tk {
                 e.off = tg;
-                self.skinff.nlog = st.nlog;
+                self.skinff.nlog = st.nlog();
                 return (e, None);
             }
             let (tk, tg) = blk!(L::b1);
             if tk {
                 e.off = tg;
-                self.skinff.nlog = st.nlog;
+                self.skinff.nlog = st.nlog();
                 return (e, None);
             }
             let (tk, tg) = blk!(L::b2);
             if tk {
                 e.off = tg;
-                self.skinff.nlog = st.nlog;
+                self.skinff.nlog = st.nlog();
                 return (e, None);
             }
             let (tk, tg) = blk!(L::b3);
             if tk {
                 e.off = tg;
-                self.skinff.nlog = st.nlog;
+                self.skinff.nlog = st.nlog();
                 return (e, None);
             }
             let (tk, _) = blk!(L::b4);
@@ -682,12 +836,12 @@ impl Cpu {
             if !tk {
                 // The loop's bne fell through: the code after it.
                 e.off = L::LOOP_END;
-                self.skinff.nlog = st.nlog;
+                self.skinff.nlog = st.nlog();
                 return (e, None);
             }
         }
         e.off = L::HEAD;
-        self.skinff.nlog = st.nlog;
+        self.skinff.nlog = st.nlog();
         (e, None)
     }
 
@@ -817,7 +971,8 @@ impl Cpu {
             .skinff
             .log[..self.skinff.nlog]
             .iter()
-            .map(|&(q, n, _)| {
+            .map(|&(t, _)| {
+                let (q, n) = (t & LOG_PTR, (t >> 56) as u8);
                 let mut b = [0u8; 16];
                 unsafe { std::ptr::copy_nonoverlapping(q as *const u8, b.as_mut_ptr(), n as usize) };
                 (q, n, b)
@@ -845,9 +1000,25 @@ impl Cpu {
     }
 }
 
+/// FNV-1a over 8-byte words of RAM, scratchpad and VU0 data memory (SKINFF_DUMP and its bench).
+fn mem_hash(ram: &[u8], spr: &[u8], dm: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in [ram, spr, dm] {
+        for c in b.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            h = (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Review b118 A m5: `skin_ok` needs `ram.len() == RAM_N` and `spr.len() == SPR_N`; they must hold for a fresh `Mem`.
+    #[test]
+    fn skin_ok_length_terms_hold_for_mem_new() { let m = crate::mem::Mem::new(); assert_eq!((m.ram.len(), m.spr.len()), (RAM_N, SPR_N)); }
     use ee_core::cpu::{h8, mapw, maph, ssh, uh8, uw4, w4, LO64};
 
     fn rnd(s: &mut u64) -> u128 {
@@ -859,6 +1030,243 @@ mod tests {
             x = x << 64 | *s as u128;
         }
         x
+    }
+
+    /// SKINFF_PROF=file: a sampling thread reads the bench thread's RIP (SuspendThread / GetThreadContext) every
+    /// ~100 us during the timing loops and writes "rva count" lines (build 117 profiling; Windows only).
+    mod prof {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        #[cfg(windows)]
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThreadId() -> u32;
+            fn OpenThread(a: u32, i: i32, id: u32) -> isize;
+            fn SuspendThread(h: isize) -> u32;
+            fn ResumeThread(h: isize) -> u32;
+            fn GetThreadContext(h: isize, c: *mut u8) -> i32;
+            fn GetModuleHandleW(n: *const u16) -> usize;
+        }
+        pub static ON: AtomicBool = AtomicBool::new(false);
+        pub static DONE: AtomicBool = AtomicBool::new(false);
+        #[cfg(windows)]
+        #[repr(C, align(16))]
+        struct Ctx([u8; 1232]);
+        #[cfg(not(windows))]
+        pub fn start() -> Option<std::thread::JoinHandle<()>> {
+            None
+        }
+        #[cfg(windows)]
+        pub fn start() -> Option<std::thread::JoinHandle<()>> {
+            let f = std::env::var("SKINFF_PROF").ok()?;
+            let tid = unsafe { GetCurrentThreadId() };
+            Some(std::thread::spawn(move || {
+                let h = unsafe { OpenThread(0x005a, 0, tid) };
+                let base = unsafe { GetModuleHandleW(std::ptr::null()) };
+                let mut hist = std::collections::HashMap::<usize, u64>::new();
+                let mut c = Box::new(Ctx([0; 1232]));
+                while !DONE.load(Ordering::Relaxed) {
+                    if !ON.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    unsafe {
+                        SuspendThread(h);
+                        (c.0.as_mut_ptr().add(0x30) as *mut u32).write(0x0010_0001);
+                        if GetThreadContext(h, c.0.as_mut_ptr()) != 0 {
+                            let rip = (c.0.as_ptr().add(0xf8) as *const u64).read() as usize;
+                            *hist.entry(rip.wrapping_sub(base)).or_default() += 1;
+                        }
+                        ResumeThread(h);
+                    }
+                    let t = std::time::Instant::now();
+                    while t.elapsed().as_micros() < 100 {
+                        std::hint::spin_loop();
+                    }
+                }
+                let mut v: Vec<_> = hist.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+                let s: String = v.iter().map(|(a, n)| format!("{a:x} {n}
+")).collect();
+                std::fs::write(f, s).unwrap();
+            }))
+        }
+    }
+    pub static SLOW_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    pub static SLOW_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    pub fn slow_note(a: u32) {
+        SLOW_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SLOW_LAST.store(a, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The registers a dump holds (SKINFF_DUMP order).
+    #[derive(PartialEq, Debug, Clone)]
+    struct Regs0 {
+        r: [u128; 32],
+        lo: u128,
+        hi: u128,
+        vf: [[u32; 4]; 32],
+        vacc: [u32; 4],
+        vi: [u32; 32],
+        stats: [u64; 6],
+        nn: u64,
+    }
+
+    struct Rd<'a>(&'a [u8], usize);
+    impl<'a> Rd<'a> {
+        fn take(&mut self, n: usize) -> &'a [u8] {
+            let s = &self.0[self.1..self.1 + n];
+            self.1 += n;
+            s
+        }
+        fn u32(&mut self) -> u32 {
+            u32::from_le_bytes(self.take(4).try_into().unwrap())
+        }
+        fn u64(&mut self) -> u64 {
+            u64::from_le_bytes(self.take(8).try_into().unwrap())
+        }
+        fn u128(&mut self) -> u128 {
+            u128::from_le_bytes(self.take(16).try_into().unwrap())
+        }
+        fn regs(&mut self) -> Regs0 {
+            let mut g = Regs0 { r: [0; 32], lo: 0, hi: 0, vf: [[0; 4]; 32], vacc: [0; 4], vi: [0; 32], stats: [0; 6], nn: 0 };
+            for i in 0..32 {
+                g.r[i] = self.u128();
+            }
+            g.lo = self.u128();
+            g.hi = self.u128();
+            for i in 0..128 {
+                g.vf[i / 4][i % 4] = self.u32();
+            }
+            for i in 0..4 {
+                g.vacc[i] = self.u32();
+            }
+            for i in 0..32 {
+                g.vi[i] = self.u32();
+            }
+            for i in 0..6 {
+                g.stats[i] = self.u64();
+            }
+            g.nn = self.u64();
+            g
+        }
+    }
+
+    fn set_regs(c: &mut Cpu, g: &Regs0) {
+        (c.r, c.lo, c.hi, c.vf, c.vacc, c.vi, c.vu0_stats) = (g.r, g.lo, g.hi, g.vf, g.vacc, g.vi, g.stats);
+        c.vu0_aot.n_native = g.nn;
+    }
+    fn get_regs(c: &Cpu) -> Regs0 {
+        Regs0 { r: c.r, lo: c.lo, hi: c.hi, vf: c.vf, vacc: c.vacc, vi: c.vi, stats: c.vu0_stats, nn: c.vu0_aot.n_native }
+    }
+
+    /// Offline bench (build 117): SKINFF_BENCH = a folder of SKINFF_DUMP files. Each dumped call is replayed from its
+    /// input state and checked against the dumped output (pc, npc, icount, registers, memory hash; then the undo must
+    /// give back the input memory), then timed: (registers in + skin_ff + undo) minus (registers in + undo).
+    /// `cargo test --release --lib skinff::tests::bench_dumps -- --ignored --nocapture` (SKINFF_BENCH_ITERS, default 20000).
+    #[test]
+    #[ignore]
+    fn bench_dumps() {
+        let Some(dir) = std::env::var_os("SKINFF_BENCH") else { return };
+        let iters: u32 = std::env::var("SKINFF_BENCH_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(20000);
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("d_")))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no d_*.bin in {dir:?}");
+        let prof_t = prof::start();
+        let mut c = Cpu::new(crate::mem::Mem::new());
+        let (mut all_ns, mut all_passes, mut all_calls) = (0f64, 0u64, 0u64);
+        for f in &files {
+            let b = std::fs::read(f).unwrap();
+            let mut rd = Rd(&b, 0);
+            assert_eq!(rd.take(4), b"SKD1");
+            let disc = rd.take(4)[0];
+            use crate::ver::Disc::{Jp, Pal, Rc2, Rc2Jp, Rc2Usa, Usa};
+            crate::ver::set_disc([Pal, Usa, Rc2, Rc2Usa, Jp, Rc2Jp].get(disc as usize).copied().unwrap_or(Pal));
+            let pc = rd.u32();
+            let icount = rd.u64();
+            let due = rd.u64();
+            let gin = rd.regs();
+            let n = rd.u32() as usize;
+            c.mem.ram.copy_from_slice(rd.take(n));
+            let n = rd.u32() as usize;
+            c.mem.spr.copy_from_slice(rd.take(n));
+            let n = rd.u32() as usize;
+            c.mem.vu0d.copy_from_slice(rd.take(n));
+            let (opc, onpc, oic) = (rd.u32(), rd.u32(), rd.u64());
+            let gout = rd.regs();
+            let ohash = rd.u64();
+            let h0 = mem_hash(&c.mem.ram, &c.mem.spr, &c.mem.vu0d);
+            c.mem.due = due;
+            c.mem.irq_dirty = false;
+            let gen = c.mem.vu0m_gen;
+            let a = &mut c.vu0_aot;
+            (a.mode, a.checked, a.ok, a.prog1, a.prog1b, a.ok_gen, a.cov_on, a.prof) = (MODE_ON, true, true, false, false, gen, false, false);
+            c.skinff.mode = MODE_RUN;
+            c.skinff.stats = false;
+            c.skinff.dump_dir = None;
+            // Check run.
+            set_regs(&mut c, &gin);
+            c.icount = icount;
+            c.skinff.resume_at = 0;
+            let p0 = c.skinff.passes;
+            let s0 = SLOW_N.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(c.skin_ff(pc), "{f:?}: the fast path refused the call");
+            let passes = c.skinff.passes - p0;
+            let r32 = |i: usize| gin.r[i] as u32;
+            eprintln!(
+                "  regs r1 {:08x} r3 {:08x} r4 {:08x} r5 {:08x} r6 {:08x} r7 {:08x}; slow {} (last {:08x})",
+                r32(1), r32(3), r32(4), r32(5), r32(6), r32(7),
+                SLOW_N.load(std::sync::atomic::Ordering::Relaxed) - s0,
+                SLOW_LAST.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            // SKINFF_BENCH_NOCHECK=1 (b118 K1 ablation runs only): time a deliberately inexact variant.
+            if std::env::var_os("SKINFF_BENCH_NOCHECK").is_none() {
+                assert_eq!((c.pc, c.npc, c.icount), (opc, onpc, oic), "{f:?}: pc / npc / icount");
+                assert_eq!(get_regs(&c), gout, "{f:?}: registers");
+                assert_eq!(mem_hash(&c.mem.ram, &c.mem.spr, &c.mem.vu0d), ohash, "{f:?}: memory");
+            }
+            c.skin_undo();
+            if std::env::var_os("SKINFF_BENCH_NOCHECK").is_none() {
+                assert_eq!(mem_hash(&c.mem.ram, &c.mem.spr, &c.mem.vu0d), h0, "{f:?}: undo");
+            }
+            // Timing.
+            prof::ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            let t = std::time::Instant::now();
+            for _ in 0..iters {
+                set_regs(&mut c, &gin);
+                c.icount = icount;
+                std::hint::black_box(c.skin_ff(std::hint::black_box(pc)));
+                c.skin_undo();
+            }
+            let run = t.elapsed().as_nanos() as f64;
+            prof::ON.store(false, std::sync::atomic::Ordering::Relaxed);
+
+            // Rerun the call once so the log holds its stores, then the baseline loop (registers in + undo).
+            set_regs(&mut c, &gin);
+            c.icount = icount;
+            c.skin_ff(pc);
+            let t = std::time::Instant::now();
+            for _ in 0..iters {
+                set_regs(&mut c, std::hint::black_box(&gin));
+                c.icount = icount;
+                c.skin_undo();
+            }
+            let base = t.elapsed().as_nanos() as f64;
+            c.skin_undo();
+            let ns = (run - base) / iters as f64;
+            eprintln!("{}: {passes} passes, {:.0} ns/call, {:.1} ns/pass (undo loop {:.0} ns)", f.file_name().unwrap().to_string_lossy(), ns, ns / passes as f64, base / iters as f64);
+            all_ns += ns;
+            all_passes += passes;
+            all_calls += 1;
+        }
+        if let Some(j) = prof_t {
+            prof::DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+            j.join().unwrap();
+        }
+        eprintln!("ALL: {} calls, {:.1} passes/call, {:.0} ns/call, {:.1} ns/pass", all_calls, all_passes as f64 / all_calls as f64, all_ns / all_calls as f64, all_ns / all_passes as f64);
     }
 
     /// The vector helpers against ee-core's scalar MMI definitions.
@@ -937,6 +1345,93 @@ mod tests {
         }
     }
 
+    /// b118 K1c: `St`'s memory helpers (bound table, scratchpad base, out-of-line other-address path, log cursor) against
+    /// Mem::fbuf at the edges of RAM, scratchpad, the RAM mirrors, VU0 data memory and a hardware register; undo restores.
+    #[test]
+    fn st_memory_helpers_match_fbuf() {
+        let mut c = Cpu::new(crate::mem::Mem::new());
+        let (r, top) = (RAM_N as u32, [0u32, 0x1000_0000, 0x2000_0000, 0x3000_0000, 0x7000_0000, 0x8000_0000, 0xf000_0000]);
+        for t in top {
+            for o in [0u32, 1, 2, 8, 0x3ff0, 0x3ffc, 0x3ffe, 0x4000, r - 16, r - 9, r - 4, r, 0x0fff_fff0] {
+                for n in [4usize, 8, 16] {
+                    let a = t.wrapping_add(o);
+                    let old = (a as usize + n <= RAM_N) || (a.wrapping_sub(0x7000_0000) as usize + n <= SPR_N);
+                    let st = c.skin_st::<Rc2>();
+                    let want = old.then(|| c.core_mut().mem.fbuf(a, n).unwrap().as_mut_ptr());
+                    assert_eq!(st.plain(a, n), want, "{a:08x} {n}");
+                }
+            }
+        }
+        c.mem.ram.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 7 + 3) as u8);
+        let h0 = mem_hash(&c.mem.ram, &c.mem.spr, &c.mem.vu0d);
+        c.skin_begin();
+        let mut st = c.skin_st::<Rc2>();
+        let addrs = [0u32, 8, r - 16, r - 8, r - 4, r - 2, 0x2000_0010, 0x3000_0020, 0x8000_0040, 0x7000_0000, 0x7000_3ff0, 0x7000_3ffc];
+        for (k, &a) in addrs.iter().chain(&[0x7000_4000, 0x1100_4010, 0x1000_2000, 0x7000_3ff8]).enumerate() {
+            for n in [4usize, 8, 16] {
+                let v = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210u128.rotate_left(k as u32 * 8 + n as u32);
+                let want = c.core_mut().mem.fbuf(a, n).is_some();
+                st.bad = false;
+                match n {
+                    4 => st.wr32(a, v as u32),
+                    8 => st.wr64(a, v as u64),
+                    _ => st.wr128(a, m(v)),
+                }
+                assert_eq!(st.bad, !want, "{a:08x} {n}");
+                if want {
+                    let got = c.core_mut().mem.fbuf(a, n).unwrap().to_vec();
+                    assert_eq!(got[..], v.to_le_bytes()[..n], "{a:08x} {n}");
+                    assert!(n < 8 || st.rd64(a) == v as u64, "{a:08x} {n}");
+                    assert!(n < 16 || u(st.rd128(a)) == v, "{a:08x}");
+                    assert!(!st.bad);
+                }
+            }
+        }
+        assert!(st.nlog() > 0);
+        c.skinff.nlog = st.nlog();
+        c.skin_undo();
+        assert_eq!(mem_hash(&c.mem.ram, &c.mem.spr, &c.mem.vu0d), h0);
+    }
+
+    /// b118 K1: skinff_gen.py moves each operand clamp out of the op and inside the lane broadcast
+    /// (`op::<true>(bc::<k>(v))` -> `op::<false>(bc::<k>(clamp4(v)))`); exact because `clamp4` is lane-wise: checked for
+    /// every lane on the special values (zeros, denormals, the largest finite, Inf, NaNs, sign bits) and random words.
+    /// The op with the flag set equals the op on the clamped operand (`cl::<true>` is `clamp4`).
+    #[test]
+    fn clamp_inside_broadcast_is_exact() {
+        use crate::vu0aot::{bc, clamp4, mul4};
+        let sp: [u32; 20] = [
+            0, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, 0x807f_ffff, 0x0080_0000, 0x3f80_0000, 0xbf80_0000, 0x7f7f_fffe,
+            0x7f7f_ffff, 0xff7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7f80_0001, 0x7fc0_0000, 0xffc0_0000, 0x7fff_ffff,
+            0xffff_ffff, 0x4000_0000,
+        ];
+        let mut s = 0x1234_5678_9abc_def0u64;
+        let mut words: Vec<u32> = Vec::new();
+        for w in sp.windows(4) {
+            words.extend_from_slice(w);
+        }
+        for i in 0..sp.len() {
+            for j in 0..sp.len() {
+                words.extend_from_slice(&[sp[i], sp[j], sp[(i + j) % 20], sp[(i * 7 + j) % 20]]);
+            }
+        }
+        for _ in 0..100_000 {
+            words.push(rnd(&mut s) as u32);
+        }
+        let _g = crate::fpu::ChopGuard::new();
+        let ld = |c: &[u32]| unsafe { _mm_setr_epi32(c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32) };
+        for c in words.chunks_exact(8) {
+            let (v, w) = (ld(&c[..4]), ld(&c[4..]));
+            macro_rules! lanes {
+                ($($k:literal)*) => {$(
+                    assert_eq!(u(bc::<$k>(clamp4(v))), u(clamp4(bc::<$k>(v))), "{c:08x?}");
+                    assert_eq!(u(mul4::<true, true>(w, bc::<$k>(v))), u(mul4::<false, false>(clamp4(w), bc::<$k>(clamp4(v)))), "{c:08x?}");
+                )*};
+            }
+            lanes!(0 1 2 3);
+        }
+    }
+
     #[test]
     fn itof_ftoi_match_scalar() {
         use crate::fpu::{cvt_w, cvtsi2ss_nc, fin, fout, mulss_nc};
@@ -977,6 +1472,25 @@ mod tests {
             chk!(1, 16.0f32, 0.0625f32);
             chk!(2, 4096.0f32, 1.0f32 / 4096.0);
             chk!(3, 32768.0f32, 1.0f32 / 32768.0);
+        }
+    }
+
+    /// b118 F (RV117 m1): `avx2_copy_ok` detects exactly the features `skin_ff_avx2` is compiled with.
+    #[test]
+    fn avx2_copy_detects_every_enabled_feature() {
+        let src = include_str!("skinff.rs");
+        let key = "#[target_feature(enable = \"";
+        let at = src.find(key).expect("the AVX2 copy");
+        let list = &src[at + key.len()..];
+        let list = &list[..list.find('"').unwrap()];
+        let det = &src[src.find("fn avx2_copy_ok() -> bool {").unwrap()..];
+        let det = &det[..det.find("\n}\n").unwrap()];
+        let want: Vec<&str> = list.split(',').collect();
+        let got: Vec<&str> = det.split("is_x86_feature_detected!(\"").skip(1).map(|x| &x[..x.find('"').unwrap()]).collect();
+        assert_eq!(want, got);
+        assert!(!want.contains(&"fma"), "never FMA in PS2-exact maths");
+        if avx2_copy_ok() {
+            assert!(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2"));
         }
     }
 }

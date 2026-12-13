@@ -232,7 +232,10 @@ local function spot(m, idx)
 				-- refusal): no cast; a floor only when the first cast hit just UNDER its start (not at it = inside a surface) on the same height
 				local hd, fd
 				if fu + 0.1 > f0 - 0.02 then
-					if f0 < z + EYE - 0.002 and math.abs(f0 - fu) <= 0.05 then
+					-- [b114 R / RV113 m3] a 5..12 cm slab / catwalk is a floor too (f0 its top under the start, fu its bottom seen from
+					-- below; build 113 refused only |f0 - fu| <= 5 cm); in this branch fu > f0 - 0.12, so every "f0 just under the start"
+					-- answer is refused; the start-inside answer (f0 >= z + EYE - 0.002) stays not refused (RV112 m2: a box's false refusal)
+					if f0 < z + EYE - 0.002 and f0 - fu <= 0.12 + 0.01 then
 						return nil, string.format("under the floor (%.1f m): not out yet", fu - z)
 					end
 				else
@@ -383,6 +386,16 @@ local function near_enemies()
 	return out, #list
 end
 
+-- Skid's two counters require exactly zero. The owner is a placement index,
+-- so even on older game builds never duplicate the mission's sharks or nests.
+local function quest_member(m, cls)
+	if G ~= GAME.rac1 or level ~= 2 then return false end
+	local off = (cls == 580 and 0x288) or (cls == 668 and 0xe0)
+	if not off then return false end
+	local pvar = rd("u32", m + G.pvar)
+	return not ptr(pvar) or rd("u32", pvar + off) ~= 0xffffffff
+end
+
 local function scan()
 	forget_dead()
 	local list, n_all = near_enemies()
@@ -396,7 +409,9 @@ local function scan()
 			seen[m] = cls
 			local hp = nil
 			if G.boss_hp ~= nil then hp = health(m) end
-			if G.boss_hp ~= nil and (hp == nil or hp <= 0) then
+			if quest_member(m, cls) then
+				refuse("Aridia mission", m, cls, true)
+			elseif G.boss_hp ~= nil and (hp == nil or hp <= 0) then
 				refuse("no health", m, cls, true)
 			elseif G.boss_hp ~= nil and hp > G.boss_hp then
 				refuse(string.format("health %.1f: boss", hp), m, cls, true)
@@ -418,7 +433,7 @@ local function step()
 	if q == nil then return end
 	-- build 106 run r2x4b: an original that died while queued can leave its slot to a copy of the same class (the host then answers
 	-- "is a copy"): a queued address that now holds a copy is dropped
-	if not alive(q.m, q.cls) or q.left <= 0 or copies[q.m] ~= nil or is_copy_uid(q.m) then
+	if not alive(q.m, q.cls) or q.left <= 0 or copies[q.m] ~= nil or is_copy_uid(q.m) or quest_member(q.m, q.cls) then
 		table.remove(queue, 1)
 		return
 	end

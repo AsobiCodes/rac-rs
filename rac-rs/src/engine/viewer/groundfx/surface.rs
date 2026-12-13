@@ -45,7 +45,17 @@ pub struct Surface {
 	pub id: u64,
 	/// [b109 S] The unlisted faces lying on / just over the listed snow that the snow layer leaves uncovered (keep_clear.rs).
 	pub keep: std::sync::Arc<super::keep_clear::Keep>,
+	/// [b132 K] The unlisted up-facing faces (a path decal, a worn patch) lying `OVER_DOWN`..`OVER_UP` m over listed ground (`mark_over`):
+	/// the crater accept treats the ground under one as no diggable ground (`under_open`), so a crater shrinks or is refused at a decal
+	/// instead of showing the ground below it in its bowl.
+	pub over: Vec<[[f32; 3]; 3]>,
+	over_grid: HashMap<(i32, i32), Vec<u32>>,
 }
+
+/// [b132 K] An unlisted face counts as lying over the ground when it is at most this high above it (m) ...
+pub const OVER_UP: f32 = 0.15;
+/// ... and at most this far below it.
+pub const OVER_DOWN: f32 = 0.02;
 
 /// The tile of world point (x, y).
 pub fn tile(x: f32, y: f32) -> (i32, i32) {
@@ -115,6 +125,54 @@ impl Surface {
 
 	pub fn is_empty(&self) -> bool {
 		self.tris.is_empty()
+	}
+
+	/// [b132 K] Takes the faces of `faces` (up-facing, unlisted; the caller's list) that lie over listed sand / dirt: the centre or a
+	/// corner pulled in toward the centre is over it by `-OVER_DOWN`..`OVER_UP`. How many were taken.
+	pub fn mark_over(&mut self, faces: impl Iterator<Item = [[f32; 3]; 3]>) -> usize {
+		let n = self.over.len();
+		for p in faces {
+			if !p.iter().flatten().all(|v| v.is_finite()) {
+				continue;
+			}
+			let c = [0, 1, 2].map(|j| (p[0][j] + p[1][j] + p[2][j]) / 3.0);
+			let pulled = |v: [f32; 3]| [0, 1, 2].map(|j| v[j] + (c[j] - v[j]) * 0.3);
+			if ![c].into_iter().chain(p.iter().map(|&v| pulled(v))).any(|q| self.over_ground(q)) {
+				continue;
+			}
+			let id = self.over.len() as u32;
+			let lo = tile(p.iter().map(|v| v[0]).fold(f32::MAX, f32::min), p.iter().map(|v| v[1]).fold(f32::MAX, f32::min));
+			let hi = tile(p.iter().map(|v| v[0]).fold(f32::MIN, f32::max), p.iter().map(|v| v[1]).fold(f32::MIN, f32::max));
+			if span(lo.0, hi.0) > 64 || span(lo.1, hi.1) > 64 {
+				continue;
+			}
+			self.over.push(p);
+			for ty in lo.1..=hi.1 {
+				for tx in lo.0..=hi.0 {
+					self.over_grid.entry((tx, ty)).or_default().push(id);
+				}
+			}
+		}
+		self.over.len() - n
+	}
+
+	/// Whether test point `q` of an unlisted face lies over listed non-snow ground by `-OVER_DOWN`..`OVER_UP`.
+	fn over_ground(&self, q: [f32; 3]) -> bool {
+		matches!(self.under_tri(q), Some((t, z)) if t.kind != GroundKind::Snow && q[2] - z >= -OVER_DOWN && q[2] - z <= OVER_UP)
+	}
+
+	/// Whether an overlay face covers the ground at (x, y, z): its height at (x, y) within `-OVER_DOWN`..`OVER_UP` of `z`.
+	pub fn covered(&self, x: f32, y: f32, z: f32) -> bool {
+		self.over_grid.get(&tile(x, y)).is_some_and(|v| {
+			v.iter().any(|&i| height_at(&self.over[i as usize], x, y).is_some_and(|h| h - z >= -OVER_DOWN && h - z <= OVER_UP))
+		})
+	}
+
+	/// [b132 K] `under` for the crater accept / fit: the same answer, except that listed sand or dirt under an overlay face
+	/// (`covered`) answers None (a bowl there would show the ground below the decal). Snow is left to `keep`.
+	pub fn under_open(&self, p: [f32; 3]) -> Option<(GroundKind, f32)> {
+		let (k, z) = self.under(p)?;
+		(k == GroundKind::Snow || self.over.is_empty() || !self.covered(p[0], p[1], z)).then_some((k, z))
 	}
 
 	/// The triangles touching tile `t`.
@@ -357,5 +415,24 @@ mod tests {
 		let t = [[0.0, 0.0, 0.0], [2.0, 0.0, 2.0], [0.0, 2.0, 0.0]];
 		assert!((height_at(&t, 1.0, 0.5).unwrap() - 1.0).abs() < 1e-5);
 		assert_eq!(height_at(&t, 2.0, 2.0), None);
+	}
+
+	/// [b132 K] A decal 2 cm over sand: `under` still answers the sand, `under_open` answers None under it and the sand elsewhere.
+	#[test]
+	fn under_open_refuses_ground_under_a_decal_and_keeps_open_ground() {
+		let mut s = Surface::default();
+		s.push(Tri::plain([[0.0, 0.0, 1.0], [8.0, 0.0, 1.0], [8.0, 8.0, 1.0]], GroundKind::Sand, [0.6; 3]));
+		s.push(Tri::plain([[0.0, 0.0, 1.0], [8.0, 8.0, 1.0], [0.0, 8.0, 1.0]], GroundKind::Sand, [0.6; 3]));
+		let decal = [[[1.0, 1.0, 1.02], [3.0, 1.0, 1.02], [3.0, 3.0, 1.02]], [[1.0, 1.0, 1.02], [3.0, 3.0, 1.02], [1.0, 3.0, 1.02]]];
+		let high = [[4.0, 5.0, 2.0], [5.0, 5.0, 2.0], [5.0, 6.0, 2.0]]; // 1 m up: a ceiling, not a decal
+		let n = s.mark_over(decal.iter().copied().chain([high]));
+		assert_eq!(n, 2, "the two decal faces; the high face is no decal");
+		assert_eq!(s.under([2.0, 1.5, 1.0]).map(|g| g.1), Some(1.0));
+		assert!(s.under_open([2.0, 1.5, 1.0]).is_none(), "under the decal: no diggable ground");
+		assert_eq!(s.under_open([5.0, 2.0, 1.0]).map(|g| g.1), Some(1.0), "open sand beside it");
+		assert_eq!(s.under_open([4.5, 5.2, 1.0]).map(|g| g.1), Some(1.0), "under the high face: not covered");
+		let mut e = Surface::default();
+		e.push(Tri::plain([[0.0, 0.0, 1.0], [8.0, 0.0, 1.0], [8.0, 8.0, 1.0]], GroundKind::Sand, [0.6; 3]));
+		assert_eq!(e.under_open([5.0, 2.0, 1.0]), e.under([5.0, 2.0, 1.0]), "no overlay: the same answer");
 	}
 }

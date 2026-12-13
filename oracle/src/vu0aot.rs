@@ -1,5 +1,5 @@
 //! Native (ahead-of-time translated) VU0 microprograms "prog0" (the skinned-vertex program, 2624 bytes =
-//! decomp/vu1/prog0.bin, see `vu0_prog0.rs`) and "prog1" (four straight-line 4-vertex blocks, 1408 bytes =
+//! decomp/vu1/prog0.bin, see `vu0_prog0.rs`) and "prog1" and its R&C2 variant "prog1b" (`vu0_prog1b.rs`, boot ELF vaddr 0x100af0; four straight-line 4-vertex blocks, 1408 bytes =
 //! decomp/vu1/prog1.bin, `vu0_prog1.rs`; resident on Kerwan, Eudora, Novalis, Hoven, Batalia ...), and "prog9hi" (prog9's
 //! 752-byte piece at micro address 0xc80: a sine and a rotation-matrix builder, loaded next to prog0 or prog1 and run
 //! about 2400 times per field on Blarg; `vu0_prog9hi.rs`), all generated from the disc at setup by tools/vu/vu0gen.py
@@ -31,14 +31,25 @@ pub const MODE_DIFF: u8 = 2;
 /// Cap on pairs per run, as in the interpreter.
 pub const PAIR_CAP: u64 = 5_000_000;
 
+/// Which low program the verified micro memory holds. `prog1b` without `prog1` counts as prog0 everywhere (one
+/// selector for entry, park and run, see `Vu0Aot::prog`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Prog {
+    P0,
+    P1,
+    P1b,
+}
+
 #[derive(Default)]
 pub struct Vu0Aot {
     pub mode: u8,
     /// Micro memory generation (Mem::vu0m_gen) at which the code bytes were last verified as prog0 or prog1.
     pub ok_gen: u32,
     pub ok: bool,
-    /// With `ok`: the bytes are prog1 (else prog0).
+    /// With `ok`: the bytes are prog1 or its R&C2 variant prog1b (else prog0).
     pub prog1: bool,
+    /// With `prog1`: the bytes are the variant prog1b (`vu0_prog1b.rs`: R&C2 uploads it in place of prog1).
+    pub prog1b: bool,
     /// Micro memory from `vu0_prog9hi::BASE` holds prog9hi (checked with `ok`, independently of the low program).
     pub hi9: bool,
     /// `ok` / `ok_gen` hold a verdict (`vu0_aot_check` ran once).
@@ -61,9 +72,25 @@ pub struct Vu0Aot {
     pub prof: bool,
     pub ticks: [u64; 4],
     pub calls: [u64; 4],
+    /// VU0AOT_FALLLOG=1 (find-out tool): counts of interpreted runs per (start pc, hash of micro memory, reason).
+    pub falllog: bool,
+    pub fall: std::collections::HashMap<(usize, u64, u8), u64>,
+    pub fall_n: u64,
 }
 
 impl Vu0Aot {
+    /// The one low-program selector for entry, park and run: prog1b counts only together with prog1.
+    #[inline(always)]
+    pub(crate) fn prog(&self) -> Prog {
+        if !self.prog1 {
+            Prog::P0
+        } else if self.prog1b {
+            Prog::P1b
+        } else {
+            Prog::P1
+        }
+    }
+
     pub fn from_env() -> Vu0Aot {
         let mode = match std::env::var("VU0AOT").as_deref() {
             Ok("0") | Ok("off") => MODE_OFF,
@@ -74,9 +101,10 @@ impl Vu0Aot {
         let mode = if std::is_x86_feature_detected!("sse4.1") { mode } else { MODE_OFF };
         let prof = std::env::var("VU0AOT_PROF").is_ok();
         let mut a = Vu0Aot { mode, prof, ..Default::default() };
-        a.cov = vec![0; crate::vu0_prog0::NODES.max(crate::vu0_prog1::NODES).max(crate::vu0_prog9hi::NODES)];
+        a.cov = vec![0; crate::vu0_prog0::NODES.max(crate::vu0_prog1::NODES).max(crate::vu0_prog1b::NODES).max(crate::vu0_prog9hi::NODES)];
         a.cov_on = mode == MODE_DIFF || std::env::var("VU0AOT_COV").is_ok();
         a.noshort = std::env::var("VU0AOT_NOSHORT").is_ok();
+        a.falllog = std::env::var("VU0AOT_FALLLOG").is_ok();
         a
     }
 }
@@ -311,24 +339,68 @@ impl Cpu {
         self.vu0_exec_interp(pc)
     }
 
+    /// VU0AOT_FALLLOG (find-out): counts one interpreted run and prints the table every 600 of them.
+    #[cold]
+    fn vu0_fall_note(&mut self, pc: usize, why: u8) {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in self.mem.vu0m.iter() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        *self.vu0_aot.fall.entry((pc, h, why)).or_insert(0) += 1;
+        self.vu0_aot.fall_n += 1;
+        if self.vu0_aot.fall_n == 1 || self.vu0_aot.fall_n == 6000 {
+            let m = &self.mem.vu0m;
+            let first = |p: &[u8]| (0..p.len().min(m.len())).find(|&k| m[k] != p[k]);
+            let nz = m.iter().rposition(|&b| b != 0).map(|k| k + 1).unwrap_or(0);
+            eprintln!(
+                "VU0AOT FALLLOG first: vu0d {:#x} vu0m {:#x} last nonzero {:#x}; PROG0 len {:#x} first diff {:?}; PROG1 len {:#x} first diff {:?}; PROG1B len {:#x} first diff {:?}; hi9 {} gen {} ok_gen {}",
+                self.mem.vu0d.len(), m.len(), nz, crate::vu0_prog0::PROG0.len(), first(&crate::vu0_prog0::PROG0),
+                crate::vu0_prog1::PROG1.len(), first(&crate::vu0_prog1::PROG1),
+                crate::vu0_prog1b::PROG1B.len(), first(&crate::vu0_prog1b::PROG1B), self.vu0_aot.hi9, self.mem.vu0m_gen, self.vu0_aot.ok_gen
+            );
+            if let Ok(f) = std::env::var("VU0AOT_FALLLOG") {
+                if f.len() > 1 && self.vu0_aot.fall_n == 6000 {
+                    let _ = std::fs::write(&f, m);
+                }
+            }
+        }
+        if self.vu0_aot.fall_n % 600 == 0 {
+            let mut v: Vec<_> = self.vu0_aot.fall.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            let mut m = format!("VU0AOT FALLLOG after {} interpreted runs (why 1 = no/stale verdict or off, 2 = no entry): ", self.vu0_aot.fall_n);
+            for ((pc, h, why), n) in v.iter().take(12) {
+                m += &format!("[pc {pc:04x} mem {h:016x} why {why}: {n}] ");
+            }
+            eprintln!("{m}");
+        }
+    }
+
     fn vu0_exec_dispatch(&mut self, pc: usize) -> Result<u64, String> {
         let a = &self.vu0_aot;
         // A start in the prog9hi piece (its flow stays above BASE, the low programs' below it) needs only that piece.
         let hi = pc >= crate::vu0_prog9hi::BASE;
         if a.mode == MODE_OFF || !a.checked || a.ok_gen != self.mem.vu0m_gen || !(if hi { a.hi9 } else { a.ok }) {
+            if self.vu0_aot.falllog {
+                self.vu0_fall_note(pc, 1);
+            }
             return self.vu0_exec_interp_prof(pc);
         }
         let entry = if hi {
             crate::vu0_prog9hi::entry_node(pc)
-        } else if a.prog1 {
-            crate::vu0_prog1::entry_node(pc)
         } else {
-            crate::vu0_prog0::entry_node(pc)
+            match a.prog() {
+                Prog::P1b => crate::vu0_prog1b::entry_node(pc),
+                Prog::P1 => crate::vu0_prog1::entry_node(pc),
+                Prog::P0 => crate::vu0_prog0::entry_node(pc),
+            }
         };
         let node = match entry {
             Some(n) => n,
             None => {
                 self.vu0_aot.n_fallback += 1;
+                if self.vu0_aot.falllog {
+                    self.vu0_fall_note(pc, 2);
+                }
                 return self.vu0_exec_interp_prof(pc);
             }
         };
@@ -349,10 +421,12 @@ impl Cpu {
         let hi = pc >= crate::vu0_prog9hi::BASE;
         let park = if hi {
             crate::vu0_prog9hi::park_reg(pc)
-        } else if self.vu0_aot.prog1 {
-            crate::vu0_prog1::park_reg(pc)
         } else {
-            crate::vu0_prog0::park_reg(pc)
+            match self.vu0_aot.prog() {
+                Prog::P1b => crate::vu0_prog1b::park_reg(pc),
+                Prog::P1 => crate::vu0_prog1::park_reg(pc),
+                Prog::P0 => crate::vu0_prog0::park_reg(pc),
+            }
         };
         if let Some(r) = park {
             if !self.vu0_aot.noshort && (self.vi[r] as u16 as i16) != (self.vi[0] as u16 as i16) {
@@ -372,13 +446,15 @@ impl Cpu {
         let prof = self.vu0_aot.prof;
         let t0 = if prof { rdtsc() } else { 0 };
         let _chop = crate::fpu::ChopGuard::new();
-        let r = match (hi, self.vu0_aot.prog1, self.vu0_aot.cov_on) {
+        let r = match (hi, self.vu0_aot.prog(), self.vu0_aot.cov_on) {
             (true, _, true) => self.vu0_prog9hi_run::<true>(node),
             (true, _, false) => self.vu0_prog9hi_run::<false>(node),
-            (false, false, true) => self.vu0_prog0_run::<true>(node),
-            (false, false, false) => self.vu0_prog0_run::<false>(node),
-            (false, true, true) => self.vu0_prog1_run::<true>(node),
-            (false, true, false) => self.vu0_prog1_run::<false>(node),
+            (false, Prog::P0, true) => self.vu0_prog0_run::<true>(node),
+            (false, Prog::P0, false) => self.vu0_prog0_run::<false>(node),
+            (false, Prog::P1, true) => self.vu0_prog1_run::<true>(node),
+            (false, Prog::P1, false) => self.vu0_prog1_run::<false>(node),
+            (false, Prog::P1b, true) => self.vu0_prog1b_run::<true>(node),
+            (false, Prog::P1b, false) => self.vu0_prog1b_run::<false>(node),
         };
         if prof {
             self.vu0_aot.ticks[1] += rdtsc().wrapping_sub(t0);
@@ -478,8 +554,10 @@ impl Cpu {
         let holds = |p: &[u8]| !p.is_empty() && self.mem.vu0m.len() >= p.len() && self.mem.vu0m[..p.len()] == p[..];
         let ok0 = self.mem.vu0d.len() == 0x1000 && holds(&crate::vu0_prog0::PROG0);
         let ok1 = !ok0 && self.mem.vu0d.len() == 0x1000 && holds(&crate::vu0_prog1::PROG1);
-        self.vu0_aot.ok = ok0 || ok1;
-        self.vu0_aot.prog1 = ok1;
+        let ok1b = !ok0 && !ok1 && self.mem.vu0d.len() == 0x1000 && holds(&crate::vu0_prog1b::PROG1B);
+        self.vu0_aot.ok = ok0 || ok1 || ok1b;
+        self.vu0_aot.prog1 = ok1 || ok1b;
+        self.vu0_aot.prog1b = ok1b;
         let (b, p9) = (crate::vu0_prog9hi::BASE, &crate::vu0_prog9hi::PROG9HI);
         self.vu0_aot.hi9 = self.mem.vu0d.len() == 0x1000 && !p9.is_empty() && self.mem.vu0m.len() >= b + p9.len()
             && self.mem.vu0m[b..b + p9.len()] == p9[..];
@@ -487,10 +565,76 @@ impl Cpu {
     }
 }
 
+// Build 123 V: the frozen build 122 runs (VI copied in / out) and the old / new proofs + micro bench.
+#[cfg(test)]
+#[path = "vu0_old_prog0.rs"]
+mod old_prog0;
+#[cfg(test)]
+#[path = "vu0_old_prog1b.rs"]
+mod old_prog1b;
+#[cfg(test)]
+#[path = "vu0_old_prog9hi.rs"]
+mod old_prog9hi;
+#[cfg(test)]
+#[path = "vu0_runtest.rs"]
+mod runtest;
+
 pub struct VuState {
     vf: [[u32; 4]; 32],
     vacc: [u32; 4],
     vi: [u32; 32],
     d: Vec<u8>,
     stats: [u64; 6],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(code: &[u8]) -> (bool, bool, bool) {
+        let mut cpu = Cpu::new(crate::mem::Mem::new());
+        cpu.vu0_aot.mode = MODE_ON;
+        cpu.mem.vu0m[..code.len()].copy_from_slice(code);
+        cpu.mem.vu0m_gen = cpu.mem.vu0m_gen.wrapping_add(1);
+        cpu.vu0_aot.checked = false;
+        cpu.vu0_aot_check();
+        (cpu.vu0_aot.ok, cpu.vu0_aot.prog1, cpu.vu0_aot.prog1b)
+    }
+
+    #[test]
+    fn check_tells_prog1_prog1b_and_prog0_apart() {
+        assert_ne!(crate::vu0_prog1::PROG1[..], crate::vu0_prog1b::PROG1B[..]);
+        assert_eq!(verdict(&crate::vu0_prog1::PROG1), (true, true, false));
+        assert_eq!(verdict(&crate::vu0_prog1b::PROG1B), (true, true, true));
+        assert_eq!(verdict(&crate::vu0_prog0::PROG0), (true, false, false));
+        // A near miss of prog1b (one byte) is neither.
+        let mut bad = crate::vu0_prog1b::PROG1B;
+        bad[0x2c0 + 4] ^= 1;
+        assert_eq!(verdict(&bad), (false, false, false));
+    }
+
+    #[test]
+    fn prog_selector_ignores_prog1b_without_prog1() {
+        let mut a = Vu0Aot::default();
+        assert_eq!(a.prog(), Prog::P0);
+        a.prog1b = true;
+        assert_eq!(a.prog(), Prog::P0);
+        a.prog1 = true;
+        assert_eq!(a.prog(), Prog::P1b);
+        a.prog1b = false;
+        assert_eq!(a.prog(), Prog::P1);
+    }
+
+    #[test]
+    fn prog1b_entries_extend_prog1() {
+        for pc in [0x000, 0x160, 0x2c0, 0x420] {
+            assert!(crate::vu0_prog1::entry_node(pc).is_some());
+            assert_eq!(crate::vu0_prog1b::entry_node(pc), crate::vu0_prog1::entry_node(pc));
+        }
+        // Not an entry in either program.
+        assert_eq!((crate::vu0_prog1b::entry_node(0x10), crate::vu0_prog1::entry_node(0x10)), (None, None));
+        // prog1b also holds the fifth block R&C2 keeps behind the four of prog1 (0xc8 bytes, E bit at 0x638).
+        assert!(crate::vu0_prog1b::entry_node(0x580).is_some() && crate::vu0_prog1::entry_node(0x580).is_none());
+        assert_eq!(crate::vu0_prog1b::PROG1B.len(), 0x648);
+    }
 }

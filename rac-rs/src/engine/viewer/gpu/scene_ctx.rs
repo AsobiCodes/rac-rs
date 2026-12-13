@@ -335,16 +335,25 @@ impl SceneCtx {
 		for (mi, m) in meshes.iter().enumerate() {
 			let base = verts.len() as u32;
 			push_mesh_vertices(m, mi, colours, &mut verts, &mut lo, &mut hi);
+			// [P3 b130] Unordered: a run of faces with one key goes into its group with one map lookup, not one per face.
+			let mut pending: (u32, Vec<u32>) = (0, Vec::new());
 			for &(tex, f) in &m.faces {
 				let f = f.map(|i| i + base);
 				if !ordered {
-					by_tex.entry(tex).or_default().extend(f);
+					if tex != pending.0 && !pending.1.is_empty() {
+						by_tex.entry(pending.0).or_default().append(&mut pending.1);
+					}
+					pending.0 = tex;
+					pending.1.extend(f);
 				} else if let Some(r) = runs.last_mut().filter(|r| r.0 == tex && run_mesh == mi) {
 					r.1.extend(f);
 				} else {
 					runs.push((tex, f.to_vec()));
 					run_mesh = mi;
 				}
+			}
+			if !pending.1.is_empty() {
+				by_tex.entry(pending.0).or_default().append(&mut pending.1);
 			}
 		}
 		if spare.0 > 0 { crate::loadlog::say(|| "bs: verts+groups".into()); }

@@ -150,10 +150,13 @@ pub(super) fn replay_faces(meshes: &[&Mesh], slots: &HashMap<u32, usize>) -> Vec
 			*count.entry(key).or_default() += 3;
 		}
 	}
-	let mut next = BTreeMap::new();
+	// [P3 b130] Dense per-key counters (keys ascending) and a last-key cache: no ordered-map lookup per face (the regrow of
+	// every prop slot ran 3 per face over ~100K faces on the render thread).
+	let keys: Vec<u32> = count.keys().copied().collect();
+	let mut next: Vec<u32> = Vec::with_capacity(keys.len());
 	let mut at = 0;
-	for (&key, &n) in &count {
-		next.insert(key, at);
+	for &n in count.values() {
+		next.push(at);
 		at += n;
 	}
 	let mut base = 0u32;
@@ -162,9 +165,13 @@ pub(super) fn replay_faces(meshes: &[&Mesh], slots: &HashMap<u32, usize>) -> Vec
 		.map(|m| {
 			let phased = m.strip_phase.len() == m.faces.len();
 			let mut out = Vec::new();
+			let mut last = 0usize;
 			for (i, &(key, f)) in m.faces.iter().enumerate() {
-				let slot = next[&key];
-				*next.get_mut(&key).unwrap() += 3;
+				if keys[last] != key {
+					last = keys.binary_search(&key).expect("key counted above");
+				}
+				let slot = next[last];
+				next[last] += 3;
 				if phased && m.strip_phase[i] != crate::mesh::NO_PHASE {
 					let tex = slots.get(&(key & crate::mobies::SLOT_MASK)).copied().unwrap_or(0);
 					out.push(PropFace { slot, run: u32::MAX, idx: f.map(|x| x + base), phase: m.strip_phase[i], tex, cull: ((key >> 24) & 3) as u8 });

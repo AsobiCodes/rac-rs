@@ -13,7 +13,7 @@
 use super::efx_draw;
 use super::efx_own::Own;
 use crate::particles::WorldStrip;
-use crate::retail::disc::{usa, va};
+use crate::retail::disc::va;
 use ee_oracle::Machine;
 
 const LEVEL: u32 = 12;
@@ -48,7 +48,7 @@ pub fn active() -> bool {
 fn sig_ok(m: &Machine) -> bool {
 	SIG.iter().all(|&(a, w)| {
 		let x = m.rd32(va(a));
-		if usa() { x >> 16 == w >> 16 } else { x == w }
+		if crate::retail::disc::moved() { x >> 16 == w >> 16 } else { x == w }
 	})
 }
 

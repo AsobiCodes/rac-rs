@@ -9,6 +9,12 @@ fn page(mem: &mut Mem) {
 fn fresh() -> (Mem, PcOptions) {
 	aspect_box::init(&PcOptions::new());
 	upscale_choice::init(&PcOptions::new());
+	rac_engine::viewer::fgen_choice::init(&PcOptions::new()); // a frame-generation choice left by another test changes the value texts
+	// `init` reads which runtimes sit beside the test exe: the same offer on every machine (FSR yes, the DLSS kinds no).
+	rac_engine::viewer::fgen_choice::set_runs(rac_engine::viewer::fgen_choice::FSR_VALUE, true);
+	for v in rac_engine::viewer::fgen_choice::DLSS_VALUES {
+		rac_engine::viewer::fgen_choice::set_runs(v, false);
+	}
 	super::super::qs_pause::init(&PcOptions::new());
 	super::super::fast_travel::init(&PcOptions::new());
 	reset_statics();

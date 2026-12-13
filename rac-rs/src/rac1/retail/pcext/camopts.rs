@@ -1,6 +1,8 @@
 //! Camera Options rows of `pcext.rs`: Lock-on and Camera speed (moved out of pcext.rs 2026-10-23, lane cam: a pure move;
 //! `use super::*` reaches the same private items). Camera speed scales the controller's stick turn only; the Mouse speed row right
 //! below it is `mousespeed.rs` (`camopts_field` / `camopt_text` / `camopts_init` call into it).
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use super::*;
 
 // ---- Camera Options: Lock-on and Camera speed rows ---------------------------------------------------------------------------
@@ -171,9 +173,10 @@ pub(super) fn camopt_string(id: u32, lang: usize, pct: u8) -> Option<Vec<u8>> {
 
 /// Text hook, ids `ID_LOCKON..=ID_LPCT`: the string goes to its pool slot and the lookup returns it.
 pub(super) fn camopt_text(c: &mut Cpu, id: u32) -> bool {
-	let lang = Lang::from_word(c.mem.rd32(LANG_WORD)).map_or(0, |l| l as usize);
+	let lang = Lang::from_word(c.mem.rd32(crate::retail::disc::va(LANG_WORD))).map_or(0, |l| l as usize);
 	let pct = if id == ID_MPCT { mousespeed::shown() } else { CAMSHOW.load(Ordering::Relaxed) };
-	let Some(s) = camopt_string(id, lang, pct) else { return super::super::prompts::lookup(c) };
+	let Some(own) = camopt_string(id, lang, pct) else { return super::super::prompts::lookup(c) };
+	let s = super::jp_text::pick(lang, super::jp_text::SLOT, |l| if l == lang { own.clone() } else { camopt_string(id, l, pct).unwrap_or_default() }); // [JP]
 	let at = if id == ID_LPCT { LPCT_SLOT } else { CO_POOL + 0x40 * (id - ID_LOCKON) };
 	for (i, b) in s.iter().enumerate() {
 		c.mem.wr8(at + i as u32, *b);
@@ -225,7 +228,7 @@ pub(super) fn on_row(mem: &mut Mem, level: u32, row: u32) -> bool {
 	if mem.rd32(crate::retail::disc::va(MENU_MODE)) != super::super::mouse_menu::MODE {
 		return false;
 	}
-	let Some(&t) = (*crate::retail::disc::pick(&TABLES, &TABLES_USA)).get(level as usize) else { return false };
+	let Some(&t) = (*crate::retail::disc::pick3(&TABLES, &TABLES_USA, &TABLES_JP)).get(level as usize) else { return false };
 	let (cp, item) = (t - 0xe0, t + 0x60);
 	let ram = &mem.ram;
 	let rd = |a: u32| -> u32 {
@@ -284,7 +287,7 @@ pub(super) fn step_of(cross: bool, dir: [bool; 2]) -> Step {
 pub(super) fn set_camspeed(mem: &mut Mem, s: &mut St, pct: u8) {
 	CAMSPEED.store(pct, Ordering::Relaxed);
 	CAMSHOW.store(pct, Ordering::Relaxed);
-	mem.wr8(RETAIL_SPEED, preset_byte(pct));
+	mem.wr8(va(RETAIL_SPEED), preset_byte(pct));
 	s.opts.camspeed = Some(pct);
 	s.save();
 	eprintln!("retail: PC options: camera speed {pct}%");
@@ -301,7 +304,7 @@ pub(super) fn camopts_field(mem: &mut Mem, level: u32, buttons: u16, s: &mut St)
 	}
 	// Camera speed: the percent the row shows, then the steps (Cross: retail toggled CAMSEL; Left / Right: the pad bits).
 	let key = CAMSPEED.load(Ordering::Relaxed);
-	let mut shown = if key != 0 { key } else { preset_pct(mem.rd8(RETAIL_SPEED)) };
+	let mut shown = if key != 0 { key } else { preset_pct(mem.rd8(va(RETAIL_SPEED))) };
 	let sel = mem.rd8(CAMSEL);
 	let seen = CAMSEL_SEEN.swap(sel, Ordering::Relaxed);
 	let cross = seen != 0xff && seen != sel;

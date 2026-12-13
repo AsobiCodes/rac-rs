@@ -98,14 +98,14 @@ impl WaterFx {
 		let origin = [((f.eye[0] / SHORE_CELL).floor() - (SHORE_N / 2) as f32) * SHORE_CELL, ((f.eye[1] / SHORE_CELL).floor() - (SHORE_N / 2) as f32) * SHORE_CELL];
 		let u = WaterU {
 			vp: f.vp,
-			eye: [f.eye[0], f.eye[1], f.eye[2], now % 3600.0],
+			eye: [f.eye[0], f.eye[1], f.eye[2], now % 21600.0],
 			sun: [sun[0], sun[1], sun[2], glint],
 			proj: f.proj,
 			size: [w, h, 1.0 / w, 1.0 / h],
 			look: [RIPPLES, REFRACTION, SHEEN, FOAM],
 			fog: [fog[0], fog[1], fog[2], REFLECTION],
 			mirror: [mirrors.first().copied().unwrap_or(0.0), !mirrors.is_empty() as u32 as f32, parts as u32 as f32, CLEAR],
-			flows: std::array::from_fn(|k| if k == OPAQUE_SLOT as usize { [0.0; 4] } else if k == COLD_SLOT as usize { [0.0, 0.0, 0.0, COLD_LOOK] } else if k == FROZEN_SLOT as usize { [0.0, 0.0, 0.0, -1.0] } else if k == FROZEN_CLEAR_SLOT as usize { [0.0, 0.0, 1.0, -1.0] } else if k == LAVA_SLOT as usize { [0.0, 0.0, 0.0, -2.0] } else if k == MUD_SLOT as usize { [0.0, 0.0, 0.0, -4.0] } else if k == SLUDGE_SLOT as usize { [0.0, 0.0, 0.0, -5.0] } else { self.flows.get(k).map_or([0.0, 0.0, 1.0, 0.0], |f| if self.phased && k > 0 { [f[0], f[1], RIVER_CLEAR, -3.0] } else { [f[0], f[1], 1.0, 0.0] }) }),
+			flows: std::array::from_fn(|k| if k == OPAQUE_SLOT as usize { [0.0; 4] } else if k == COLD_SLOT as usize { [0.0, 0.0, 0.0, COLD_LOOK] } else if k == FROZEN_SLOT as usize { [0.0, 0.0, 0.0, -1.0] } else if k == FROZEN_CLEAR_SLOT as usize { [0.0, 0.0, 1.0, -1.0] } else if k == LAVA_SLOT as usize { [0.0, 0.0, 0.0, -2.0] } else if k == MUD_SLOT as usize { [crate::lava_option::enhanced() as u8 as f32, 0.0, 0.0, -4.0] } else if k == SLUDGE_SLOT as usize { [crate::lava_option::enhanced() as u8 as f32, 0.0, 0.0, -5.0] } else { self.flows.get(k).map_or([0.0, 0.0, 1.0, 0.0], |f| if self.phased && k > 0 { [f[0], f[1], RIVER_CLEAR, -3.0] } else { [f[0], f[1], 1.0, 0.0] }) }),
 			rn: [rn as f32, wake.n as f32, wake.cn as f32, march_steps(f.level)],
 			rings,
 			trail: wake.trail,
@@ -119,9 +119,9 @@ impl WaterFx {
 			ggrid: [cols as f32, rows as f32, g.cell, g.band],
 			gridb: [-1.0 - mx, -1.0 - mb, (2.0 + 2.0 * mx) / cols as f32, (2.0 + mb + mt) / rows as f32],
 			wgeo: [g.sig, g.sigq, g.amp, g.len],
-			mirror2: [mirrors.get(1).copied().unwrap_or(0.0), mirrors.get(2).copied().unwrap_or(0.0), mirrors.len() as f32, 0.0], lod: super::bed_min::lod_flags(super::far_lod::params(), !planes.is_empty()),
+			mirror2: [mirrors.get(1).copied().unwrap_or(0.0), mirrors.get(2).copied().unwrap_or(0.0), mirrors.len() as f32, super::cover::on() as u32 as f32 /* [b127 W] the moby cover (rim.rs moby_mark) */], lod: super::bed_min::lod_flags(super::far_lod::params(), !planes.is_empty()),
 		};
-		queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&u));
+		queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&u)); self.scis = super::scissor::rects_for(&f.vp, draws, &u, (w, h), !planes.is_empty()); // [PC] perf C4
 		self.geo_draw = None;
 		if !planes.is_empty() {
 			let top = self.heave.shore.at(f.game, planes.iter().map(|p| p[0]).fold(f32::MIN, f32::max)); // tide-free (`shore_ref.rs`)
@@ -314,8 +314,13 @@ impl WaterFx {
 		});
 		pass.set_pipeline(&self.p_shade);
 		pass.set_bind_group(0, &t.g_shade, &[]);
+		// [PC] perf (build 118 C4): fs_water discards every pixel that is not water, so only the water's rectangle is drawn
+		// (`scissor.rs`); the falls below get the whole target back.
+		let cut = self.shade_scissor(scene);
+		if let Some([x, y, w, h]) = cut { pass.set_scissor_rect(x, y, w, h); }
 		pass.draw(0..3, 0..1);
 		if let Some((vb, ib, n)) = &self.fall {
+			if cut.is_some() { let s = scene.texture().size(); pass.set_scissor_rect(0, 0, s.width, s.height); }
 			pass.set_pipeline(&self.p_fall);
 			pass.set_bind_group(1, fall_tex.unwrap_or(&self.fall_dummy), &[]);
 			pass.set_vertex_buffer(0, vb.slice(..));

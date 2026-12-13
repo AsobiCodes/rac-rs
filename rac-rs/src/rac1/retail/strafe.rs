@@ -131,10 +131,32 @@ static ROWS_USA: [Row; 19] = [
 	Row { entry: 0x2248b0, press: 0x2606f0, set_state: 0x21e530 }, // 17 veldin_orbit
 	Row { entry: 0x22d930, press: 0x268cd0, set_state: 0x227dd0 }, // 18 veldin_finale
 ];
+/// Japan twin of `ROWS` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+static ROWS_JP: [Row; 19] = [
+	Row { entry: 0x22a2f0, press: 0x268b08, set_state: 0x223b28 }, // 0 veldin
+	Row { entry: 0x243058, press: 0x27d608, set_state: 0x23e630 }, // 1 novalis
+	Row { entry: 0x2310d0, press: 0x26a0c8, set_state: 0x22cde8 }, // 2 aridia
+	Row { entry: 0x21cd88, press: 0x256bd8, set_state: 0x217ce0 }, // 3 kerwan
+	Row { entry: 0x21d8d0, press: 0x25b328, set_state: 0x217108 }, // 4 eudora
+	Row { entry: 0x254270, press: 0x292a08, set_state: 0x24e628 }, // 5 rilgar
+	Row { entry: 0x23bb48, press: 0x2777f0, set_state: 0x236d30 }, // 6 nebula
+	Row { entry: 0x2520d8, press: 0x290d30, set_state: 0x24b910 }, // 7 umbris
+	Row { entry: 0x2377f8, press: 0x272998, set_state: 0x2321d0 }, // 8 batalia
+	Row { entry: 0x249f50, press: 0x287448, set_state: 0x243788 }, // 9 gaspar
+	Row { entry: 0x21d8d8, press: 0x25b7f8, set_state: 0x217110 }, // 10 orxon
+	Row { entry: 0x254138, press: 0x28ddf0, set_state: 0x24f1e8 }, // 11 pokitaru
+	Row { entry: 0x246968, press: 0x281188, set_state: 0x2417e8 }, // 12 hoven
+	Row { entry: 0x235d58, press: 0x274420, set_state: 0x22f590 }, // 13 oltanis_orbit
+	Row { entry: 0x235d78, press: 0x270418, set_state: 0x231670 }, // 14 oltanis
+	Row { entry: 0x21d788, press: 0x258030, set_state: 0x2182f0 }, // 15 quartu
+	Row { entry: 0x2259c0, press: 0x263ed8, set_state: 0x21fab0 }, // 16 kalebo
+	Row { entry: 0x2260a0, press: 0x2624c0, set_state: 0x21fce0 }, // 17 veldin_orbit
+	Row { entry: 0x22f038, press: 0x26a9b8, set_state: 0x229488 }, // 18 veldin_finale
+];
 
 /// SetState (hero_set_state) of level `level` on the disc that runs (wrench_throw.rs ends the throw with it).
 pub(crate) fn set_state_of(level: usize) -> Option<u32> {
-	(*crate::retail::disc::pick(&ROWS, &ROWS_USA)).get(level).map(|r| r.set_state)
+	(*crate::retail::disc::pick3(&ROWS, &ROWS_USA, &ROWS_JP)).get(level).map(|r| r.set_state)
 }
 
 // Hashes: rec::hash (FNV-1a over the words) of [entry, end) of each overlay.elf; every function is 39 instructions
@@ -259,7 +281,7 @@ impl Drop for Guard {
 }
 
 fn jump_any(c: &mut Cpu) -> bool {
-	match (*crate::retail::disc::pick(&ROWS, &ROWS_USA)).iter().find(|r| r.entry == c.pc) {
+	match (*crate::retail::disc::pick3(&ROWS, &ROWS_USA, &ROWS_JP)).iter().find(|r| r.entry == c.pc) {
 		Some(r) => jump(c, r),
 		None => false,
 	}
@@ -298,12 +320,12 @@ fn jump(c: &mut Cpu, r: &'static Row) -> bool {
 	let _g = Guard;
 	if enabled() {
 		if let Some(aim) = modcam::aim_yaw() {
-			let state = c.mem.rd32(HERO_STATE);
+			let state = c.mem.rd32(va(HERO_STATE));
 			// (A flip's touchdown with Cross pressed is retail's own landing jump, not a chooser call: chain.rs.)
-			if FLIP_STATES.contains(&state) && c.mem.rd8(BODY_FORM) == 0 && c.mem.rd32(va(GAME_MODE)) == 0 {
+			if FLIP_STATES.contains(&state) && c.mem.rd8(va(BODY_FORM)) == 0 && c.mem.rd32(va(GAME_MODE)) == 0 {
 				let window = c.g(4);
-				let (x, y) = (f32::from_bits(c.mem.rd32(STICK_X)), f32::from_bits(c.mem.rd32(STICK_Y)));
-				let wish = f32::from_bits(c.mem.rd32(HERO_WISH));
+				let (x, y) = (f32::from_bits(c.mem.rd32(va(STICK_X))), f32::from_bits(c.mem.rd32(va(STICK_Y))));
+				let wish = f32::from_bits(c.mem.rd32(va(HERO_WISH)));
 				let d = wrap(wish - aim);
 				let mag = (x * x + y * y).sqrt();
 				let class = stick_class(d);
@@ -347,11 +369,11 @@ fn start_flip(c: &mut Cpu, r: &Row, wish: f32, aim: f32, d: f32, class: u8) {
 	// Retail's variant (HeroClassifyStick: wish yaw against the logic facing) gets the facing that puts the stick
 	// exactly on the chosen flip direction (side +-90, back 180), then the facing is the aim again.
 	let side = if class == 1 { std::f32::consts::FRAC_PI_2.copysign(d) } else { std::f32::consts::PI };
-	c.mem.wr32(HERO_YAW, wrap(wish - side).to_bits());
+	c.mem.wr32(va(HERO_YAW), wrap(wish - side).to_bits());
 	c.s(4, 0xb);
 	c.s(5, 1);
 	c.call(r.set_state);
-	c.mem.wr32(HERO_YAW, wrap(aim).to_bits());
+	c.mem.wr32(va(HERO_YAW), wrap(aim).to_bits());
 	// 360 degree flips: retail's flip runs along the stick (FLIP_HEAD), but the run before it is carried along the
 	// facing of 8 ticks ago (strafing: the old path), which bends a flip across the run toward the old path. The
 	// carry heading on the flip heading makes the carry 0 (sin 0) and turns the logic facing to the flip: the flip
@@ -361,9 +383,9 @@ fn start_flip(c: &mut Cpu, r: &Row, wish: f32, aim: f32, d: f32, class: u8) {
 	// back flip zeroes the run speed, so the run after its landing starts from 0 (38 fields to full speed, b1_fh_180).
 	// R&C2's strafe flip moves at 5 u/s from the press instead, standing flips too, and lands into the run at that
 	// speed: strafe_feel.rs sets the ramp from here on.
-	if c.mem.rd32(HERO_STATE) == 0xb {
-		let head = c.mem.rd32(FLIP_HEAD);
-		c.mem.wr32(FLIP_CARRY, head);
+	if c.mem.rd32(va(HERO_STATE)) == 0xb {
+		let head = c.mem.rd32(va(FLIP_HEAD));
+		c.mem.wr32(va(FLIP_CARRY), head);
 		if let Ok(mut s) = ST.lock() {
 			super::strafe_feel::flip_start(&mut c.mem, &mut s.feel);
 		}
@@ -377,7 +399,7 @@ pub fn pre_field(m: &mut ee_oracle::Machine, fin: &super::FieldIn) {
 		feel_off();
 		return;
 	}
-	let aiming = modcam::aim_yaw().is_some() && m.cpu.mem.rd8(BODY_FORM) == 0 && m.rd32(va(GAME_MODE)) == 0;
+	let aiming = modcam::aim_yaw().is_some() && m.cpu.mem.rd8(va(BODY_FORM)) == 0 && m.rd32(va(GAME_MODE)) == 0;
 	if let Ok(mut s) = ST.lock() {
 		s.field = s.field.wrapping_add(1);
 		if let Some(line) = super::strafe_feel::pre_field(m, (fin.sticks[2], fin.sticks[3]), aiming, &mut s.feel) {
@@ -465,12 +487,12 @@ pub fn post_field(m: &ee_oracle::Machine) {
 		return;
 	}
 	let Ok(mut s) = ST.lock() else { return };
-	let pos = [m.rdf(HERO_POS), m.rdf(HERO_POS + 4)];
+	let pos = [m.rdf(va(HERO_POS)), m.rdf(va(HERO_POS) + 4)];
 	let step = if s.have_pos { [pos[0] - s.pos[0], pos[1] - s.pos[1]] } else { [0.0; 2] };
 	(s.pos, s.have_pos) = (pos, true);
 	// The ground path: retail's move vector of this field (0x13f430, units per field), averaged over the last fields.
-	let raw = [m.rdf(HERO_MOVE), m.rdf(HERO_MOVE + 4)];
-	let state = m.rd32(HERO_STATE);
+	let raw = [m.rdf(va(HERO_MOVE)), m.rdf(va(HERO_MOVE) + 4)];
+	let state = m.rd32(va(HERO_STATE));
 	let aim = modcam::aim_yaw();
 	// The camera turned since the last field (the drawn yaw is the aim): the path direction and the legs keep their world heading
 	// instead of turning with the camera and swinging back at the twist's rate (a fast mouse turn read as a foot jump).
@@ -480,7 +502,7 @@ pub fn post_field(m: &ee_oracle::Machine) {
 		s.twist = (s.twist - dd).clamp(-LIMIT, LIMIT);
 	}
 	let inst = raw[0].fhypot(raw[1]);
-	let ok = aim.is_some() && m.rd8(BODY_FORM) == 0 && m.rd32(va(GAME_MODE)) == 0;
+	let ok = aim.is_some() && m.rd8(va(BODY_FORM)) == 0 && m.rd32(va(GAME_MODE)) == 0;
 	// The press of the strafe button during a walk: the legs keep their world heading and ease to the path (`entry_twist`).
 	if ok && !s.was_aim && !s.have_dir && walking(state) {
 		s.twist = entry_twist(s.twist, dd);
@@ -506,7 +528,7 @@ pub fn post_field(m: &ee_oracle::Machine) {
 	let mut d_log = f32::NAN;
 	let mode;
 	if track {
-		let wish_rel = wrap(m.rdf(HERO_WISH) - drawn);
+		let wish_rel = wrap(m.rdf(va(HERO_WISH)) - drawn);
 		let path = wrap(mv[1].fatan2(mv[0]) - drawn);
 		// The stick against the path: a reversal, which the feel turns round at once (strafe_feel.rs). The legs take the stick's
 		// heading now and the old path stops counting, instead of pointing back for the fields the average takes to turn.
@@ -593,7 +615,7 @@ pub fn post_field(m: &ee_oracle::Machine) {
 		}
 		let line = format!(
 			"field {} state {state:#x} eq {} layers{lay} seq {seq} cur {cur} next {nxt} pos {:.3} {:.3} {:.3} speed {speed:.3} step {:.3} {:.3} vel {:.3} {:.3} logic {:.3} drawn {drawn:.3} wish {:.3} aim {} d {:.1} twist {:.1} upper {:.1} rev {} flips {} dir {:.1} mode {mode} err {err:.1} old {old} p {ph:.3} inst {inst:.4} ramp {:.3} carry {:.3} fh {:.3} fc {:.3} land {} tick {}",
-			s.field, m.rd32(0x140408), pos[0], pos[1], m.rdf(HERO_POS + 8), step[0], step[1], mv[0], mv[1], m.rdf(HERO_YAW), m.rdf(HERO_WISH), aim.map_or("-".to_string(), |a| format!("{a:.3}")), d_log.to_degrees(), s.twist.to_degrees(), s.ex.upper.to_degrees(), s.draw.rev, s.flips, s.dir.to_degrees(), m.rdf(0x13f7a8), m.rdf(0x13f7a4), m.rdf(FLIP_HEAD), m.rdf(FLIP_CARRY), m.rd32(0x13f768), m.rd32(0x13f4e8)
+			s.field, m.rd32(va(0x140408u32)), pos[0], pos[1], m.rdf(va(HERO_POS) + 8), step[0], step[1], mv[0], mv[1], m.rdf(va(HERO_YAW)), m.rdf(va(HERO_WISH)), aim.map_or("-".to_string(), |a| format!("{a:.3}")), d_log.to_degrees(), s.twist.to_degrees(), s.ex.upper.to_degrees(), s.draw.rev, s.flips, s.dir.to_degrees(), m.rdf(va(0x13f7a8u32)), m.rdf(va(0x13f7a4u32)), m.rdf(va(FLIP_HEAD)), m.rdf(va(FLIP_CARRY)), m.rd32(va(0x13f768u32)), m.rd32(va(0x13f4e8u32))
 		);
 		log(&mut s, &line);
 	}
@@ -626,7 +648,7 @@ const ATTACH_REACH: f32 = 1.5;
 
 /// The turn `turn_parts` gives the hero's parts this field (drawn - rows yaw) and the hero's origin; None while not aiming.
 fn part_turn(m: &ee_oracle::Machine) -> Option<(f32, [f32; 3])> {
-	let hero = m.rd32(HERO_MOBY) & 0x01ff_ffff;
+	let hero = m.rd32(va(HERO_MOBY)) & 0x01ff_ffff;
 	if !modcam::enabled() || modcam::aim_yaw().is_none() || hero == 0 {
 		return None;
 	}
@@ -667,7 +689,7 @@ pub fn turn_parts(m: &ee_oracle::Machine, hero: u32, held: u32, mobys: &mut [sup
 	let delta = if aiming { wrap(drawn - rows) } else { 0.0 };
 	let hp = m.rdv3(hero + 0x10);
 	if field % 10 == 0 && logging {
-		let mut l = format!("parts field {field} drawn {drawn:.3} rows {rows:.3} logic {:.3} delta {:.1} near", m.rdf(HERO_YAW), delta.to_degrees());
+		let mut l = format!("parts field {field} drawn {drawn:.3} rows {rows:.3} logic {:.3} delta {:.1} near", m.rdf(va(HERO_YAW)), delta.to_degrees());
 		for mb in mobys.iter() {
 			let (dx, dy, dz) = (mb.pos[0] - hp[0], mb.pos[1] - hp[1], mb.pos[2] - hp[2]);
 			if dx * dx + dy * dy + dz * dz < 6.25 {
@@ -686,7 +708,7 @@ pub fn turn_parts(m: &ee_oracle::Machine, hero: u32, held: u32, mobys: &mut [sup
 			p[1] = hp[1] + sn * x + cs * y;
 		}
 	};
-	let (d0, d4) = (m.rd32(0x1404d0) & 0x01ff_ffff, m.rd32(0x1404d4) & 0x01ff_ffff);
+	let (d0, d4) = (m.rd32(va(0x1404d0u32)) & 0x01ff_ffff, m.rd32(va(0x1404d4u32)) & 0x01ff_ffff);
 	let (pilot, hook_turn) = hook.as_ref().map_or((0, 0.0), |h| (h.pilot, if aiming { wrap(drawn - h.yaw) } else { 0.0 }));
 	let angle = |a: u32| if a == pilot && pilot != 0 { hook_turn } else { delta };
 	let gun_at = (held != 0 && m.rd16(held + 0xa6) as u32 == crate::game::pyro::PYRO_CLASS).then(|| m.rdv3(held + 0x10));

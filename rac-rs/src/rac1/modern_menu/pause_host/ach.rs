@@ -1,6 +1,8 @@
 //! The Achievements page's input and card texts, a child of `pause_host.rs` (lane nach, 2026-11-03). While `Built::ach` is set
 //! (`pause_ach.rs`: the open achievements list as a page of the modern pause menu) the page's keys, pad and mouse land here, never on
-//! the retail menu behind: Up / Down (the wheel; held keys repeat) move the focus, Left / Right / Page Up / Page Down a page, Home /
+//! the retail menu behind: Up / Down (the wheel; held keys repeat) move the focus, Left / Right / Page Up / Page Down a page (L1 / R1,
+//! Q / E, Tab do not page: `child_tabs::bump` takes them first and switches the pause tab, review D n1; `step_of`'s
+//! TabPrev / TabNext arms are only a fallback), Home /
 //! End the ends, a hover focuses the card under the pointer, Back (Esc, Circle, Triangle, a right click, the hint) closes the list so
 //! the page under it is the picture again. A click on a tab closes the list, then is that page's tab click (`child_tabs::after_list`:
 //! another tab is switched to, the page's own tab stays or, from a sub page, goes back to the tab's main page). The focus and the
@@ -67,6 +69,9 @@ fn focus_at(st: &State, x: f32, y: f32) {
 /// takes the focus.
 fn click(st: &mut State, x: f32, y: f32, now: u64) {
 	if let Some(tab) = child_tabs::tab_at(st, x, y) {
+		if st.built.as_ref().and_then(|b| b.extra(tab)) == Some(super::ExtraTab::Achievements) {
+			return;
+		}
 		achievements::close();
 		return child_tabs::after_list(st, tab, now);
 	}

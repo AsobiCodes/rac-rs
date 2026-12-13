@@ -18,7 +18,8 @@
 //!
 //! Test hooks (documented in ENV.md): RAC_SPLIT=0..1 (split on, divider at that fraction), RAC_SPLIT_LABELS=0, RAC_HIDE_HUD=1.
 
-use crate::overlay::{rect, text, text_width, Quad};
+use crate::overlay::ui_text::{self, Slot, Texts};
+use crate::overlay::{rect, Quad};
 use crate::gfx::Graphics;
 use std::cell::Cell;
 use std::sync::{Mutex, Once};
@@ -140,6 +141,15 @@ pub fn menu_off() {
 	(s.split, s.hide, s.auto, s.held) = (false, false, false, [false; 3]);
 }
 
+/// Set the existing F10 divider from an offline capture track. Leave
+/// ordinary play and frames without a split unchanged.
+pub fn capture_divider(position: f32) {
+	let mut s = st();
+	if s.split && position.is_finite() {
+		s.pos = position.clamp(0.0, 1.0);
+	}
+}
+
 /// Hide HUD is on.
 pub fn hidden() -> bool {
 	st().hide
@@ -198,6 +208,10 @@ fn divider(s: &mut St, sw: f32) -> f32 {
 pub fn extras(out: &mut Vec<Quad>, sw: f32, sh: f32, classic_ready: bool) {
 	let mut s = st();
 	if !s.split {
+		drop(s);
+		if ui_text::active() {
+			ui_text::clear(Slot::Split);
+		}
 		return;
 	}
 	let x = divider(&mut s, sw);
@@ -209,19 +223,26 @@ pub fn extras(out: &mut Vec<Quad>, sw: f32, sh: f32, classic_ready: bool) {
 	if x > 1.0 && x < sw - 1.0 {
 		rect(out, [x - 1.0, 0.0, 2.0, sh], [1.0, 1.0, 1.0, 0.85]);
 	}
+	let mut t = Texts::new(sw, sh);
 	if labels && classic_ready {
-		let (k, size) = ((sh / 720.0).max(0.6), (sh / 720.0).max(0.6) * 18.0);
-		for (name, left) in [("CLASSIC", true), ("ENHANCED", false)] {
-			let w = text_width(name, size);
-			let (room, edge) = if left { (x, 14.0 * k) } else { (sw - x, 14.0 * k) };
-			if room < w + 2.0 * edge {
-				continue;
-			}
-			let lx = if left { edge } else { sw - w - edge };
-			let ly = sh - size - 16.0 * k;
-			rect(out, [lx - 6.0 * k, ly - 4.0 * k, w + 12.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, 0.55]);
-			text(out, name, lx, ly, size, [1.0, 1.0, 1.0, 1.0]);
+		labels_into(out, sw, sh, x, &mut t);
+	}
+	t.commit(Slot::Split);
+}
+
+/// The CLASSIC / ENHANCED labels with the divider at `x` (text through `t`: the overlay font, or the UI font on a Japanese disc).
+pub(crate) fn labels_into(out: &mut Vec<Quad>, sw: f32, sh: f32, x: f32, t: &mut Texts) {
+	let (k, size) = ((sh / 720.0).max(0.6), (sh / 720.0).max(0.6) * 18.0);
+	for (name, left) in [("CLASSIC", true), ("ENHANCED", false)] {
+		let w = t.width(name, size);
+		let (room, edge) = if left { (x, 14.0 * k) } else { (sw - x, 14.0 * k) };
+		if room < w + 2.0 * edge {
+			continue;
 		}
+		let lx = if left { edge } else { sw - w - edge };
+		let ly = sh - size - 16.0 * k;
+		rect(out, [lx - 6.0 * k, ly - 4.0 * k, w + 12.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, 0.55]);
+		t.text(out, name, lx, ly, size, [1.0, 1.0, 1.0, 1.0]);
 	}
 }
 
@@ -237,6 +258,8 @@ fn strip(hide: bool, gameplay: bool, hud: &mut Vec<Quad>, hud_split: &mut Option
 		hud.clear();
 		*hud_split = None;
 		*mods_hidden = true;
+		// [JA3a] the pop-up's words in the UI font (`overlay_ui.rs`) go with its panel
+		ui_text::clear(Slot::Ach);
 	}
 }
 
@@ -304,6 +327,7 @@ mod tests {
 	/// Hide HUD in gameplay takes the HUD quads and the mods' layer; in a menu or with it off both stay.
 	#[test]
 	fn hide_hud_also_hides_the_mods_layer() {
+		let _u = crate::overlay::ui_text::test_lock(); // `strip` empties the pop-up's UI text slot
 		let q = || vec![Quad { tex: 0, rect: [0.0; 4], uv: [0.0; 4], colour: [1.0; 4], angle: 0.0, corners: None }];
 		let (mut hud, mut split, mut mods) = (q(), Some(1), false);
 		strip(true, true, &mut hud, &mut split, &mut mods);

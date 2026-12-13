@@ -34,6 +34,7 @@ use rayon::prelude::*;
 mod part_pipes;
 mod setup; pub(crate) use setup::configure_surface; // [PC] fgen/present.rs: wgpu's surface configured as always
 pub mod renderer;
+pub mod arrival;
 mod device_plan; // [PC] v0.5.2 (#98): the device ladder (features / limits that degrade)
 mod dlss_vk; // [PC] DLSS: the window's Vulkan instance / device with NGX's extensions (upscale/dlss.rs)
 mod adapter_report;
@@ -42,10 +43,12 @@ pub(in crate::viewer) mod buffer_fit;
 pub(in crate::viewer) mod repl_upload;
 pub(in crate::viewer) mod split_orig;
 mod scene_build;
+mod menu_model;
 mod props_layout;
 mod props_append;
 mod props_retex;
 mod props_reshape; // [b51 G2]
+mod props_replace; // [b130 P4] a replaced class in place (no regrow of every slot)
 mod props_live;
 pub(in crate::viewer) mod moby_add;
 pub(in crate::viewer) mod moby_fire;

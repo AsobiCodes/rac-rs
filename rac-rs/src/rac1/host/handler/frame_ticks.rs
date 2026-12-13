@@ -22,8 +22,9 @@ pub(super) fn tick_render_state(gpu: &mut Option<Gpu>, game: &mut game::Game, c:
 
 impl App {
 	pub(super) fn frame_ticks(&mut self, f: &mut Frame) {
-		let tick_wait_max = f.tick_wait_max;
+		let tick_wait_max = f.tick_wait_max; if let Some(r) = &mut self.retail { r.fire_ui_keytaps(); } // [b129 T1] RAC_RETAIL_KEYTAP ui+N taps count presented frames
 		if let (Some(game), Some(w)) = (&mut self.game, &self.world) {
+			if crate::upgrade::hold(self.audio.as_mut()) { self.accum = 0.0; }
 			let mut tick_wait = 0.0f32;
 			let mut frame_ticks = 0u32;
 			while self.accum >= crate::retail::disc::field_dt() {
@@ -37,7 +38,6 @@ impl App {
 				frame_ticks += 1;
 				self.accum -= crate::retail::disc::field_dt();
 				self.smooth.begin_tick(&game.props, (game.player.pos, game.player.yaw), game.player.body_tilt);
-				// Retail mode: the interpreter runs this tick and its moby table / camera are mirrored (retail.rs).
 				if let Some(r) = &mut self.retail {
 					// The held keys plus the taps since the last field (Retail::press_key).
 					let keys = &self.keys;
@@ -174,3 +174,4 @@ impl App {
 		}
 	}
 }
+

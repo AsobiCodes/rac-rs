@@ -147,14 +147,14 @@ fn rd8(rd: &dyn Fn(u32) -> u32, a: u32) -> u8 {
 
 /// Is `a` a pointer into the EE's RAM (a byte flag of the toggle rows)?
 fn ram(a: u32) -> bool {
-	(0x10_0000..0x200_0000).contains(&a)
+	(0x10_0000u32..0x200_0000).contains(&a)
 }
 
 /// The five slot summaries.
 pub fn read_slots(rd: &dyn Fn(u32) -> u32) -> Vec<Option<Slot>> {
 	(0..5u32)
 		.map(|i| {
-			let a = SLOTS_AT + i * SLOT_STRIDE;
+			let a = va(SLOTS_AT) + i * SLOT_STRIDE;
 			let level = rd(a);
 			(level < 19).then(|| (level, rd(a + 4), rd(a + 0xc), [rd8(rd, a + 0x15), rd8(rd, a + 0x16), rd8(rd, a + 0x17)]))
 		})
@@ -173,6 +173,8 @@ fn read_toggles(rd: &dyn Fn(u32) -> u32, rows: u32, n: u32) -> Vec<Toggle> {
 		if !ram(flag) || ![text, on_text, off_text].iter().all(|t| TEXT_IDS.contains(t)) {
 			return Vec::new();
 		}
+		// Japan: the record holds the disc's ids; the pack works in PAL ids (text_ids_jp.rs).
+		let [text, on_text, off_text] = [text, on_text, off_text].map(crate::retail::disc::tid_pal);
 		out.push(Toggle { text, on: rd8(rd, flag) != 0, on_text, off_text });
 	}
 	out
@@ -185,7 +187,7 @@ fn read_sound(rd: &dyn Fn(u32) -> u32) -> Option<Sound> {
 
 /// The ship map's planet flags and the gold bolts found per planet (19 planets, one word of 4 collection bytes each).
 pub fn read_ship(rd: &dyn Fn(u32) -> u32) -> ShipFacts {
-	let gold = (0..19u32).map(|p| rd(GOLD_AT + 4 * p).to_le_bytes().iter().filter(|&&b| b != 0).count() as u32).collect();
+	let gold = (0..19u32).map(|p| rd(va(GOLD_AT) + 4 * p).to_le_bytes().iter().filter(|&&b| b != 0).count() as u32).collect();
 	ShipFacts { flags: planet_flags(rd), gold }
 }
 
@@ -227,7 +229,7 @@ fn grid_items(m: &MenuSnap, page: Page) -> Vec<&crate::retail::mouse_menu::Item>
 fn read_ring(m: &MenuSnap, level: u32, rd: &dyn Fn(u32) -> u32) -> Option<RingFacts> {
 	let (addr, cursor) = m.items.iter().find_map(|i| if let Kind::Ring { cursor } = i.kind { Some((i.addr, cursor)) } else { None })?;
 	let entered = crate::retail::mouse_menu::page_ptr(level).is_none_or(|pp| rd(pp) == m.page);
-	let from = if entered { addr + RING_IDS } else { QUICK_AT };
+	let from = if entered { addr + RING_IDS } else { va(QUICK_AT) };
 	let mut ids = [0u8; 8];
 	for (i, id) in ids.iter_mut().enumerate() {
 		*id = rd(from + 4 * i as u32) as u8;
@@ -257,10 +259,10 @@ fn read_grids(m: &MenuSnap, page: Page, level: u32, rd: &dyn Fn(u32) -> u32) -> 
 			let a = cells + 10 * k;
 			let (kind, id) = (rd16(rd, a + 4), rd16(rd, a + 6));
 			let valid = id < ITEM_IDS;
-			let at = if page == Page::Items && kind == 1 { COLLECT_AT } else { OWNED_AT };
+			let at = if page == Page::Items && kind == 1 { va(COLLECT_AT) } else { va(OWNED_AT) };
 			let owned = valid && rd8(rd, at + id) != 0;
 			let max = p0.filter(|_| owned && page == Page::Weapons).map_or(0, |p| rd16(rd, p + id * 0x18 + 0xe));
-			let ammo = (max > 0).then(|| (rd(AMMO_AT + 4 * id), max));
+			let ammo = (max > 0).then(|| (rd(va(AMMO_AT) + 4 * id), max));
 			GridCell { id: id as u8, kind: kind as u8, owned, ammo }
 		};
 		out.push(GridFacts { addr: it.addr, rows, cols, cells: (0..rows * cols).map(cell).collect() });

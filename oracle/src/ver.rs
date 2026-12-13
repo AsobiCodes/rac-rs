@@ -17,6 +17,12 @@ pub enum Disc {
     /// Ratchet & Clank 2 USA v2.00 (SCUS-97268, "Going Commando"): the same program as `Rc2` at other addresses
     /// (rac2/notes_usa.md); NTSC from its SYSTEM.CNF. `rc2()` is true for both R&C2 discs, `rc2_usa()` only for this one.
     Rc2Usa,
+    /// Ratchet & Clank 1 Japan v1.02 (SCPS-15037): unlike USA its CORE moves too (library code +0x144..+0x300, core data
+    /// +0x100, overlay start 0x15f000; scratch_jp/rc1/NOTES_JP.md); NTSC. `jp()` only for this one.
+    Jp,
+    /// Ratchet & Clank 2 Japan v1.00 (SCPS-15056): USA's build line (boot ELF byte-equal to USA below 0x131db0, the same
+    /// core hooks), level overlays moved again (scratch_jp/rc2/NOTES_JP.md); NTSC. `rc2()` true, `rc2_jp()` only for this one.
+    Rc2Jp,
 }
 
 static DISC: AtomicU8 = AtomicU8::new(0);
@@ -30,6 +36,8 @@ impl Disc {
             Disc::Usa => "SCUS_971.99",
             Disc::Rc2 => "SCES_516.07",
             Disc::Rc2Usa => "SCUS_972.68",
+            Disc::Jp => "SCPS_150.37",
+            Disc::Rc2Jp => "SCPS_150.56",
         }
     }
     /// The serial as the memory card directory and the setup check name it.
@@ -39,6 +47,8 @@ impl Disc {
             Disc::Usa => "SCUS-97199",
             Disc::Rc2 => "SCES-51607",
             Disc::Rc2Usa => "SCUS-97268",
+            Disc::Jp => "SCPS-15037",
+            Disc::Rc2Jp => "SCPS-15056",
         }
     }
     /// Short tag for logs and file names.
@@ -48,6 +58,8 @@ impl Disc {
             Disc::Usa => "usa",
             Disc::Rc2 => "rc2",
             Disc::Rc2Usa => "rc2usa",
+            Disc::Jp => "jp",
+            Disc::Rc2Jp => "rc2jp",
         }
     }
 }
@@ -58,6 +70,8 @@ pub fn disc() -> Disc {
         1 => Disc::Usa,
         2 => Disc::Rc2,
         3 => Disc::Rc2Usa,
+        4 => Disc::Jp,
+        5 => Disc::Rc2Jp,
         _ => Disc::Pal,
     }
 }
@@ -66,10 +80,22 @@ pub fn set_disc(d: Disc) {
     DISC.store(d as u8, Ordering::Relaxed);
 }
 
-/// True while an R&C2 disc runs, PAL or USA (every R&C2-only path checks this).
+/// True while an R&C2 disc runs, PAL, USA or Japan (every R&C2-only path checks this).
 #[inline]
 pub fn rc2() -> bool {
-    matches!(DISC.load(Ordering::Relaxed), 2 | 3)
+    matches!(DISC.load(Ordering::Relaxed), 2 | 3 | 5)
+}
+
+/// True while the R&C2 Japan disc (SCPS-15056) runs.
+#[inline]
+pub fn rc2_jp() -> bool {
+    DISC.load(Ordering::Relaxed) == 5
+}
+
+/// True while the R&C1 Japan disc (SCPS-15037) runs.
+#[inline]
+pub fn jp() -> bool {
+    DISC.load(Ordering::Relaxed) == 4
 }
 
 /// True while the R&C2 USA disc (SCUS-97268) runs; the R&C2 pack picks its USA addresses with this.
@@ -95,10 +121,19 @@ pub struct Addrs {
 /// R&C1, PAL and USA (the boot ELF code is the same on both).
 pub const RC1_ADDRS: Addrs = Addrs { vblank_wait: 0x118cb0, poll_head: 0x118c10, pad_read: 0x124bd8, sif_call_rpc: 0x11b1c8, sif_bind_rpc: 0x11aff8 };
 
+/// R&C1 Japan v1.02: the core library sits higher (scratch_jp/rc1/NOTES_JP.md, [C] the JP boot ELF).
+pub const RC1_ADDRS_JP: Addrs = Addrs { vblank_wait: 0x118fb0, poll_head: 0x118f10, pad_read: 0x124d18, sif_call_rpc: 0x11b4c8, sif_bind_rpc: 0x11b2f8 };
+
 /// The addresses of the disc of this process.
 #[inline]
 pub fn addrs() -> &'static Addrs {
-    if rc2() { crate::rc2::addrs() } else { &RC1_ADDRS }
+    if rc2() {
+        crate::rc2::addrs()
+    } else if jp() {
+        &RC1_ADDRS_JP
+    } else {
+        &RC1_ADDRS
+    }
 }
 
 /// True while the game runs in NTSC mode (60 fields a second).
@@ -142,7 +177,7 @@ pub(crate) fn rebuilt(ram: &[u8]) {
 /// The disc in an image: whichever boot ELF its root directory holds (None: neither, or unreadable).
 pub fn detect(iso: &str) -> Option<Disc> {
     let mut f = std::fs::File::open(iso).ok()?;
-    for d in [Disc::Pal, Disc::Usa, Disc::Rc2, Disc::Rc2Usa] {
+    for d in [Disc::Pal, Disc::Usa, Disc::Rc2, Disc::Rc2Usa, Disc::Jp, Disc::Rc2Jp] {
         if crate::cold::iso_find(&mut f, &format!("{};1", d.boot_file())).is_some() {
             return Some(d);
         }
@@ -202,7 +237,7 @@ pub fn from_iso(iso: &str) {
     }
     // R&C2's SYSTEM.CNF sits elsewhere (PAL: LBA 0x3e8) and says VMODE = PAL (rac2/NOTES.md "Disc"); the USA disc's says
     // NTSC: read through the root directory (rac2/notes_usa.md "Disc").
-    if rc2_usa() {
+    if rc2_usa() || rc2_jp() {
         set_ntsc(vmode_ntsc_cnf(iso).unwrap_or(true));
     } else if rc2() {
         set_ntsc(false);

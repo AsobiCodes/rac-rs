@@ -10,7 +10,7 @@ impl Gpu {
 		let sp_pre = super::profile::span("e_pre");
 		let fire_want = dfx.part_on && dc.post_on && !scene.warp_shown && self.post.scene().is_some() && self.post.glow().is_some();
 		self.firefx.gather(self.level, &self.fx_quads, cam, fire_want); // [PC] Fire (firefx.rs)
-		self.firefx.settle(&mut self.part_verts); // [PC] Fire: the sprites it took over go back to the particle pass when it does not draw (post off, warp, Classic half)
+		self.firefx.settle(&mut self.part_verts); self.wfx.settle(&mut self.part_verts, fire_want); // [PC] Fire (and b126 B0 weapon effects, wfx/): the sprites it took over go back to the particle pass when it does not draw (post off, warp, Classic half)
 		let (aspect, wfar, post_on, gfx) = (dc.aspect, dc.wfar, dc.post_on, dc.gfx);
 		// [PC] Brightness / Contrast (grade_pass.rs), read once; own pass only in Classic without the slot (else slot copy / composite grade).
 		let grade = self.grade_begin() && !post_on && self.upscale.hud_targets().is_none();
@@ -75,10 +75,10 @@ impl Gpu {
 			self.pass_sky(&mut pass, scene, warp, self.volclouds.sky.skip(), true);
 			// [PC] Volumetric clouds over the sky, under every world draw, effect and particle
 			if self.volclouds.apply(&mut pass) { pass.set_bind_group(0, &self.ubind, &[]); }
-			self.pass_world(&mut pass, scene, warp, dc, db, water_on, wrec);
+			let order = self.ground_order(scene, warp); let rest = self.pass_world(&mut pass, scene, warp, dc, db, water_on, wrec, order.defer()); self.ground_first(&mut pass, scene, cam, u, warp, dc.post_on, order, rest.as_ref()); // [PC] b127 GX / b128 X: the blended moby texels and the Snow & sand ground (pass_world/order.rs)
 			self.pass_oceans(&mut pass, scene, warp, water_on, wrec);
 			self.pass_world_quads(&mut pass, cam, warp, water_on, wrec, river, river_groups, strips_water, strip_flows);
-			self.pass_art(&mut pass, warp); self.pass_ground(&mut pass, scene, cam, u, warp); // [PC] Snow & sand (groundfx/gpu.rs) // [PC] the pack's world art (R&C1: the Ko-fi drawings on the garage wall, kofi.rs; draw/pass_art.rs); R&C2's replace-blend layers draw in pass_world (layer_fx.rs)
+			self.pass_art(&mut pass, warp); if self.partfx.pre.wanted() { super::levelstats::close(&mut pass); drop(pass); pass = self.level_tail(enc, self.upscale.scene_view().unwrap_or(view), post_on); } self.ground_late(&mut pass, scene, cam, u, warp, dc.post_on, order, rest.as_ref()); // [PC] Snow & sand (groundfx/gpu.rs; order: pass_world/order.rs) // [PC] the pack's world art (R&C1: the Ko-fi drawings on the garage wall, kofi.rs; draw/pass_art.rs); R&C2's replace-blend layers draw in pass_world (layer_fx.rs)
 			self.pass_shop_models(&mut pass, scene, cam, eye, aspect, wfar, warp); super::levelstats::close(&mut pass); // [probe] RAC_LEVEL_STATS (levelstats.rs)
 			drop(sp_lvl);
 			let sp_part = super::profile::span("e_part");
@@ -91,9 +91,9 @@ impl Gpu {
 				let (sim_env, size) = (super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj }, resolve.texture().size());
 				self.firefx.simulate(&sim_env, &mut enc, cam, &super::firesim::StepIn { depth: &self.depth, key: (size.width, size.height, generation), near_far: [RETAIL_NEAR, wfar], aspect, particles_q: gfx.particles_q, level: crate::fire_option::level() }); // [PC] Fire simulated (firesim.rs)
 				pass = self.partfx.begin(&self.device, &self.queue, &mut enc, &self.msaa, &self.depth, resolve, glow, generation, &fx_lights, wfar);
-				pass.set_bind_group(0, &self.ubind, &[]);
+				pass.set_bind_group(0, &self.ubind, &[]); let menv = super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj }; self.wfx.draw_marks(&mut pass, &menv, cam, (self.config.width, self.config.height)); // [b135 W1] RV134 B M1: the weapon kit's ground marks (wfx/) before the retail particle runs and the fire, so those blend over a mark instead of being darkened by it
 			}
-			let (all, lall, runs, mut covered) = self.particle_runs(warp);
+			let (all, lall, runs, mut covered) = self.particle_runs(warp); if !part_on && self.partfx.pre.made() && !runs.is_empty() { drop(pass); crate::viewer::scene_msaa::flush(enc); pass = self.pre_particles(enc, self.upscale.scene_view().unwrap_or(view), (post_on, water_on, rs || self.upscale.active() || grade)); } // [PC] b126 Q8e: with Particles Original the pool over the depth before the snow layer (level_pass.rs, partfx/pre_depth.rs)
 			if !runs.is_empty() {
 				let (tris, lvb, any_tex) = self.particle_buffers(&all, &lall);
 				for &(line, additive, key, first, count) in &runs {
@@ -129,9 +129,9 @@ impl Gpu {
 				}
 			}
 			Self::particle_scratch_back(all, lall, runs); // [b107 RVY1-S4] kept for the next frame (pass_particles.rs)
-			self.firefx.draw(&mut pass, &super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj }, cam); // [PC] Fire (firefx.rs)
-			self.pass_pool_lines(&mut pass, warp, part_on || covered);
-			drop(sp_part);
+			let fenv = super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj: u.view_proj }; self.firefx.draw(&mut pass, &fenv, cam); self.wfx.draw(&mut pass, &fenv, cam, (self.config.width, self.config.height)); crate::viewer::shieldfx::draw(&mut pass, &fenv, cam, fire_want); // [PC] Fire (firefx.rs), weapon effects (wfx/); [b137 S] the Enhanced shield (shieldfx.rs); [b138 coord] RV138 B1: restored (LG's revert of its rain move had dropped these three)
+			crate::viewer::rainfx::draw(&mut pass, &fenv, cam, gfx.particles_q, fire_want, self.level, crate::viewer::rainfx::water_of(wrec.iter().filter_map(|w| w.plane), cam.pos), post_on); // [b139 RW] post frames defer to pass_post.rs rain_late; [b137 R] the Enhanced rain + splashes (rainfx/), after the weapon effects
+			self.pass_pool_lines(&mut pass, warp, part_on || covered); drop(sp_part);
 			let sp_post = super::profile::span("e_post");
 			// [PC] Enhanced image (post.rs): the level pass ends here; the post passes grade the picture into the MSAA target, and the
 			// HUD pass loads it and draws everything below (HUD, retail overlay, prompt model, item previews) as the level pass would.
@@ -151,7 +151,6 @@ impl Gpu {
 			let _sp_hud = super::profile::span("e_hud");
 			let scene = self.scene.as_ref()?; // (borrowed again: post_frame took &mut self)
 			self.pass_hud(&mut pass, scene, warp, db);
-			self.pass_previews_omni(&mut pass, scene, sw, sh);
 		}
 		Some(())
 	}
@@ -192,7 +191,10 @@ impl Gpu {
 			true => super::partfx::lights(self.part_verts.iter().filter(|((run, additive, key), _)| *run > 0 && *additive && *key != LINE_KEY).map(|((_, _, key), v)| (*key, &v[..])).chain(lit), tints, eye, super::partfx::light_count(particles_q)),
 			false => super::partfx::FxLights::default(),
 		};
-		crate::viewer::shotlight::merge(self.firefx.merge_lights(retail, gi_q, maps), on, eye, particles_q) // [PC] weapon lights ranked in (shotlight.rs)
+		// [b126] the weapon-effect kit's short lights (wfx/) into the free slots, then the weapon lights ranked in (shotlight.rs)
+		let base = self.firefx.merge_lights(retail, gi_q, maps);
+		let kit = self.wfx.with_lights(on, crate::viewer::shieldfx::kit_light_count(), |kl| crate::viewer::wfx::look_meteor::with_kit_lights(base, crate::viewer::shieldfx::kit_lights().chain(kl.iter().copied()).take(super::partfx::light_count(particles_q)), eye)); // [b137 S2] + the Enhanced shield's own light; [b128 K] none under the warp / Particles off; [b133 WL] ranked for the eye; [b134 F1] no Vec per redraw
+		crate::viewer::shotlight::merge(kit, on, eye, particles_q) // [PC] weapon lights ranked in (shotlight.rs)
 	}
 
 	/// KER-92: the pool lines (untextured; any texture bind group satisfies the layout). `covered` = the lines draw with the
@@ -233,3 +235,4 @@ impl Gpu {
 		eprintln!("water: level {} draws {} ({:?}) mirrors {:?} planes (rays of 81, height) {:?} eye {:?} boxes {:?} unflat {:?} held {:?}", self.level, wrec.len(), wrec.iter().map(|w| (w.kind, w.n, w.plane.map(|b| b[0]), w.flow)).collect::<Vec<_>>(), mirrors, planes, eye, wrec.iter().filter_map(|w| w.plane).collect::<Vec<_>>(), super::mirror::hold::unflat(wrec), mirror_held());
 	}
 }
+

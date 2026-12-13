@@ -73,10 +73,12 @@ mod instance_tests {
 		assert_eq!(ranges, vec![(0..0, 0..0), (0..1, 0..3)]);
 	}
 	/// The shrub fragment alpha rule as the shader computes it: As = (texel alpha x A) >> 7 with the texel in PS2 units
-	/// (`floor(c.a * 128 + 0.5)`), A decoded from the carrier. Returns As and which Z split of `lim` it falls on.
+	/// (`floor(c.a * 128 + 0.5)`), A decoded from the carrier. Returns As and whether the mesh writes depth.
 	fn shrub_alpha(texel_ps2: u32, carrier: f32) -> (u32, bool) {
 		let a = ((-2.0 - carrier) * 256.0).round() as u32;
-		(texel_ps2 * a / 128, true)
+		let alpha = texel_ps2 * a / 128;
+		let test = crate::gs_state::GsState::decode(&crate::gs_state::GsRegs { test: Some(crate::gs_state::TEST_SHRUB), ..Default::default() }).test;
+		(alpha, alpha >= u32::from(test.aref))
 	}
 
 	/// BRIDGE-27 test (1): the alpha carrier round-trips.
@@ -91,18 +93,20 @@ mod instance_tests {
 	/// Test (2): fragment alpha and Z split (the shader's As rule, entries ge12 / lt12 and ge96 / lt96).
 	#[test]
 	fn shrub_fragment_alpha_split() {
-		let (as_, _) = shrub_alpha(0x80, shrub_carrier(74));
-		assert_eq!(as_, 74);
-		assert!(as_ >= 12);
-		assert_eq!(shrub_alpha(0x80, shrub_carrier(5)).0, 5);
-		assert!(shrub_alpha(0x80, shrub_carrier(5)).0 < 12);
+		assert_eq!(shrub_alpha(0x80, shrub_carrier(74)), (74, true));
+		assert_eq!(shrub_alpha(0x80, shrub_carrier(5)), (5, false));
+		// Web and other translucent meshes still blend at 12..31. They must not punch holes in a later caster.
+		for a in [12, 20, 31, 32, 33] {
+			assert_eq!(shrub_alpha(a, shrub_carrier(0x80)), (a, a >= 32));
+			assert_eq!(shrub_alpha(2 * a, shrub_carrier(0x40)), (a, a >= 32));
+		}
 		assert_eq!(shrub_alpha(0x14, shrub_carrier(74)).0, 11);
 		assert_eq!(shrub_alpha(96, shrub_carrier(0x80)).0, 96);
 		assert!(shrub_alpha(95, shrub_carrier(0x80)).0 < 96);
 		// The shader text carries the same constants.
 		assert!(super::super::SHADER.contains("floor(ta * a / 128.0)"));
 		// (the entries test `ra`, the alpha of `shrub_alpha`, before the colour is computed: lane scene speed cut)
-		assert!(super::super::SHADER.contains("ra * 128.0 < 12.0") && super::super::SHADER.contains("ra * 128.0 < 96.0"));
+		assert!(super::super::SHADER.contains("ra * 128.0 < SHRUB_AREF") && super::super::SHADER.contains("ra * 128.0 < 96.0"));
 	}
 
 	#[test]

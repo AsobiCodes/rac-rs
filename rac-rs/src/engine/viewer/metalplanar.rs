@@ -16,6 +16,9 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "metalplanar_scissor.rs"]
+pub(super) mod scissor; // [PC] build 118 C5: the planar passes scissored to what the level pass can read (RAC_C5=0 = off)
+
 /// Floor cell size (world units).
 const CELL: f32 = 2.0;
 /// Up-facing: the face normal's z at least cos 5 degrees.
@@ -153,6 +156,8 @@ pub(super) struct Planar {
 	contact: super::contact::Contact,
 	/// The reflection source size it was made for and its Metal reflection detail (metal_detail.rs).
 	made_for: ((u32, u32), crate::viewer::metal_detail::Detail),
+	/// [PC] build 118 C5: every level's size, level 0 first (scissor.rs `level_rects`).
+	dims: Vec<(u32, u32)>,
 }
 
 impl Planar {
@@ -166,7 +171,14 @@ impl Planar {
 		let (depth, contact) = (dt.create_view(&Default::default()), super::contact::Contact::new(device, &dt, &real.contact));
 		let t = make_tex(device, "metal planar", (w, h, 1), pl_mips, 1, format, ra | wgpu::TextureUsages::TEXTURE_BINDING | crate::viewer::scene_msaa::copy_usage());
 		let mips = (1..pl_mips).map(|m| mip_step(device, &real.mip_layout, samp, &t, 0, m)).collect();
-		Planar { ms, depth, all: t.create_view(&Default::default()), l0: layer(&t, 0, 0), mips, contact, made_for: (src, d) }
+		let dims = (0..pl_mips).map(|m| ((w >> m).max(1), (h >> m).max(1))).collect();
+		Planar { ms, depth, all: t.create_view(&Default::default()), l0: layer(&t, 0, 0), mips, contact, made_for: (src, d), dims }
+	}
+
+	/// [PC] build 118 C5: this frame's texel rect per level (level 0 = the mirror draw and the contact pass, level m = mip pass m)
+	/// for the mirror about `h` seen through the level pass's `vp`; None = whole targets (RAC_C5=0, or no sure box).
+	pub(super) fn rects(&self, vp: &[[f32; 4]; 4], h: f32) -> Option<Vec<[u32; 4]>> {
+		scissor::rects(vp, h, &self.dims)
 	}
 
 	/// The shader's mip pick goes down this many levels (u.metal[13].w, metalfx.wgsl `metal_planar`): 0 at Full, the v0.5 uniforms.
@@ -246,10 +258,13 @@ impl Gpu {
 		// The clip plane sits `metal_planar_clip` above the mirror plane: the floor's own faces a little above the picked height (the
 		// height is a bin's mean) were mirrored just under it and covered the whole reflection (black floor, no hero; agent 14).
 		let clip = h + knob("metal_planar_clip", 0.15);
-		self.draw_mirror_with(enc, scene, u, (h, clip), with, (&pl.ms, &pl.l0, &pl.depth), ties, super::mirror::METAL_PLANAR);
+		// [PC] build 118 C5 (scissor.rs): the texels each level must hold for the level pass's reads. Level 0's rect is for the mirror
+		// draw (mirror.rs `draw_copy`, owned by C4c: wiring in b118\handoff_C5.md) and the contact pass; the mip passes use theirs below.
+		let rects = pl.rects(&u.view_proj, h);
+		self.draw_mirror_with(enc, scene, u, (h, clip), with, (&pl.ms, &pl.l0, &pl.depth), ties, (super::mirror::METAL_PLANAR, rects.as_ref().and_then(|r| r.first()).copied()));
 		// Contact reflections: each mirrored point's weight by its reflection distance, into the colour's alpha (mipped with it below).
 		pl.contact.draw(&self.queue, enc, &pl.l0, &super::mirror::mirrored_clip(&u.view_proj, h, clip), h, [u.metal[13][0], u.metal[13][1], 0.0, 0.0]);
-		for (from, target) in &pl.mips {
+		for (m, (from, target)) in pl.mips.iter().enumerate() {
 			let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("metal planar mip"),
 				color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
@@ -259,6 +274,10 @@ impl Gpu {
 				multiview_mask: None,
 			});
 			pass.set_pipeline(&re.mip);
+			// The clear above covers the whole level (never scissored); only the texels inside the rect are ever read.
+			if let Some([x, y, w, h]) = rects.as_ref().and_then(|r| r.get(m + 1)).copied() {
+				pass.set_scissor_rect(x, y, w, h);
+			}
 			pass.set_bind_group(0, from, &[]);
 			pass.draw(0..3, 0..1);
 		}

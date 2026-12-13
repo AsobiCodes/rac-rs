@@ -303,11 +303,89 @@ fn a_view_carries_the_keys_hints_and_bodies_of_its_items() {
 #[test]
 fn save_slots_show_level_time_and_date() {
 	let f = crate::retail::FrontRam { slots: vec![None, Some((1, 1234, 216_000 + 61 * 3600, [0x02, 0x11, 0x25]))], ..Default::default() };
-	let s = slot_views(&f);
+	let s = slot_views(&f, true, &game_names);
 	assert_eq!(s[0], None);
 	let s1 = s[1].as_ref().unwrap();
 	assert_eq!((s1.level, s1.name, s1.bolts, s1.hours, s1.minutes, s1.date.as_str()), (1, crate::toc::LEVEL_NAMES[1], 1234, 2, 1, "11/02/25"), "bytes day 02, month 11, year 25 print as retail's list does: month/day/year");
-	assert_eq!(slot_views(&crate::retail::FrontRam { slots: vec![Some((99, 0, 0, [0; 3]))], ..Default::default() })[0].as_ref().unwrap().name, "?");
+	for english in [true, false] {
+		assert_eq!(slot_views(&crate::retail::FrontRam { slots: vec![Some((99, 0, 0, [0; 3]))], ..Default::default() }, english, &game_names)[0].as_ref().unwrap().name, "?");
+	}
+}
+
+/// A non-English text bank: "N<id>" for every id (the game's planet names are 0x4ecc + planet, 0x4ede for Veldin's two levels).
+fn game_names(id: u32) -> String {
+	format!("N{id:x}")
+}
+
+/// F6: the pause Save / Load slots and the title Load page name the planet with the game's own text in the player's language
+/// (they showed the English table, "Veldin (return)", in every language); the pause header reads the same text.
+#[test]
+fn slot_names_are_the_games_own_planet_text_outside_english() {
+	use super::view::{game_planet_name, slot_planet_name, slot_views_of};
+	let slots: Vec<Option<super::extra::Slot>> = (0..19).map(|l| Some((l, 0, 0, [0; 3]))).collect();
+	let named = slot_views_of(&slots, false, &game_names);
+	for (level, s) in named.iter().enumerate() {
+		let id = if level == 0 || level == 18 { 0x4ede } else { 0x4ecc + level as u32 };
+		assert_eq!(s.as_ref().unwrap().name, format!("N{id:x}"), "level {level}");
+		// The header and the slots: one lookup.
+		assert_eq!(crate::modern_menu::pause::shell_for(level as u32, 0, 1, &game_names).site, slot_planet_name(level as u32, false, &game_names));
+		assert_eq!(game_planet_name(level as u32, &game_names), Some(format!("N{id:x}")));
+	}
+	// English (PAL, USA) keeps the table: the game's English texts differ (0x4ede "Veldin", 0x4ed2 "Nebula G34", ...).
+	let asked = std::cell::Cell::new(0);
+	let counted = |id: u32| {
+		asked.set(asked.get() + 1);
+		game_names(id)
+	};
+	let english = slot_views_of(&slots, true, &counted);
+	assert!(english.iter().zip(crate::toc::LEVEL_NAMES).all(|(s, t)| s.as_ref().unwrap().name == t), "English unchanged");
+	assert_eq!(asked.get(), 0, "English never asks the bank");
+	assert!(!super::view::english_names(1) && !super::view::english_names(4), "French .. Italian read the game's text");
+}
+
+/// The bank cannot give a name (not loaded yet, or blank): the English table, never an empty slot name; an unknown level "?".
+#[test]
+fn slot_names_fall_back_to_the_table_without_a_text() {
+	use super::view::{slot_planet_name, slot_views_of};
+	for blank in [String::new(), "  ".to_string()] {
+		let none = |_: u32| blank.clone();
+		for level in 0..19u32 {
+			assert_eq!(slot_planet_name(level, false, &none), crate::toc::LEVEL_NAMES[level as usize]);
+		}
+		assert_eq!(slot_views_of(&[Some((18, 0, 0, [0; 3]))], false, &none)[0].as_ref().unwrap().name, "Veldin (return)");
+	}
+	assert_eq!(slot_planet_name(99, false, &game_names), "?");
+}
+
+/// Japan: the pack's text bank is in PAL id space (`Text::parse` stores each JP string under `to_pal`), and the planet name ids
+/// are the same number on both discs, so the same lookup reads the JP disc's names.
+#[test]
+fn slot_names_read_the_japanese_names_through_the_pal_id_space() {
+	use crate::retail::text_ids_jp::{to_jp, to_pal};
+	let jp: std::collections::HashMap<u32, String> = (0x4ecc..=0x4ede).map(|jp| (to_pal(jp), format!("JP{jp:x}"))).collect();
+	let bank = |id: u32| jp.get(&id).cloned().unwrap_or_default();
+	for level in 0..19u32 {
+		let id = crate::modern_menu::ship_marks::name_text(level).unwrap();
+		assert_eq!((to_jp(id), to_pal(id)), (Some(id), id), "level {level}");
+		assert_eq!(super::view::slot_planet_name(level, false, &bank), format!("JP{id:x}"), "level {level}");
+	}
+}
+
+/// The classic front end's slot rows (`frontend::Menu::slot_rows`, title Load / New Game / Save) use the same names.
+#[test]
+fn classic_slot_rows_name_the_planet_in_the_menus_language() {
+	use crate::frontend::{Menu, Page, Text};
+	let mut text = Text::default();
+	text.insert(0x4ede, "Veldin FR".to_string());
+	let mut m = Menu::new(1);
+	m.page = Page::LoadGame;
+	m.slots[0] = Some(crate::save::Summary { level: 18, bolts: 5, play_frames: 0, date: [0; 3] });
+	m.slots[1] = Some(crate::save::Summary { level: 3, bolts: 5, play_frames: 0, date: [0; 3] });
+	let rows = m.items(&text);
+	assert!(rows[0].0.starts_with("Veldin FR  "), "{:?}", rows[0]);
+	assert!(rows[1].0.starts_with("Kerwan  "), "no text for Kerwan in the bank: the table, {:?}", rows[1]);
+	m.lang = 0;
+	assert_eq!(m.items(&text)[0].0.starts_with("Veldin (return)  "), !crate::retail::disc::jp(), "English keeps the table");
 }
 
 // ---- commands -----------------------------------------------------------------------------------------------------------
@@ -666,4 +744,35 @@ fn a_shop_cross_request_and_a_cross_pulse_spend_the_same_screen() {
 	}
 	cmd::stamp(None);
 	let _ = cmd::take_request();
+}
+
+/// [JP b19 N, review B18 B n3] Legends as `hint_lines` reads them: PAL's Weapons legend (0x4eec + 0x4ee0) gives Cross + Triangle
+/// lines; JP's own "[CIRCLE]/[CROSS] Select" legend (0x4f28 = `JP_ONLY + 0x28`, with 0x4ee0) names two buttons, so it gives none.
+#[test]
+fn a_legend_of_two_buttons_is_no_cross_line() {
+	use super::view::{hint_lines, ItemView, RowView};
+	let t = Text::default();
+	let mut v = view(&snap(3, 0x1b0000, 2, false, vec![item(0x60, Kind::Grid { rows: 3, cols: 4, cursor: 5 }, &[])]), &Strings(&t)).unwrap();
+	let legend = |ids: [u16; 2]| ItemView {
+		addr: 0x1b31d0,
+		slot: 8,
+		rect: [0; 4],
+		body: Body::Rows { rows: ids.iter().map(|&text_id| RowView { text_id, text: Default::default(), name: None, enabled: true }).collect(), cursor: 0 },
+	};
+	v.items = vec![legend([0x4eec, 0x4ee0])];
+	assert_eq!(hint_lines(&v).iter().map(|l| l.0).collect::<Vec<_>>(), vec![Btn::Cross, Btn::Triangle]);
+	v.items = vec![legend([(crate::retail::text_ids_jp::JP_ONLY + 0x28) as u16, 0x4ee0])];
+	assert!(hint_lines(&v).is_empty());
+}
+
+/// [b20 P1, review B19 B n2] A ONE-record item of JP's two-button legend text 0x4f28 (`JP_ONLY + 0x28`) is no Cross hint either.
+#[test]
+fn a_one_record_two_button_legend_is_no_cross_line() {
+	use super::view::hint_lines;
+	let t = Text::default();
+	let one = |id: u16| view(&snap(3, 0x1b0000, 2, false, vec![item(0x60, Kind::Hint(CROSS), &[id])]), &Strings(&t)).unwrap();
+	let jp_two = (crate::retail::text_ids_jp::JP_ONLY + 0x28) as u16;
+	assert_eq!(one(jp_two).items[0].body, Body::Other);
+	assert!(hint_lines(&one(jp_two)).is_empty());
+	assert_eq!(hint_lines(&one(0x4eec)).iter().map(|l| l.0).collect::<Vec<_>>(), vec![Btn::Cross]);
 }

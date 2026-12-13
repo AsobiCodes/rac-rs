@@ -23,6 +23,12 @@ impl Worker {
 			m.cpu.mem.wr32(va(0x15f5b8), 1);
 			m.cpu.mem.wr32(va(0x15f550), 1);
 		}
+		// [PC] TEST ONLY: RAC_RETAIL_HEROPOS (hero_pos_feed.rs): the hero at a given position at a given field.
+		crate::retail::hero_pos_feed::pre_field(&mut m, field);
+		// [PC] TEST ONLY: the dev tools' feed  (RAC_DEV_TOOLS=1): retail's enter-ship word = 1, as a Triangle at the ship (devtools_board.rs).
+		if let Some(a) = crate::retail::devtools_board::take(front, booting) {
+			m.cpu.mem.wr32(a, 1);
+		}
 		// Ship fights: the mouse counts of the field become a virtual stick on top of the keyboard / pad sticks (shipmouse.rs);
 		// the recording keeps the raw sticks + counts, so a replay re-derives the same bytes.
 		let ship = !front && !booting && !disc::extras_off() && shipmouse::in_ship_fight(&m);
@@ -123,7 +129,16 @@ impl Worker {
 		}
 		let ic0 = m.cpu.icount;
 		crate::omni::pad(&mut m.cpu);
+		let gold = (!front && !booting).then(|| crate::upgrade::gold::sample(&m.cpu.mem.ram));
 		let r = m.frame();
+		// b116 F3 (RV115 m2): the game thread kept `cpu` (it never answered the stop): nothing here may read or write it.
+		if m.is_lost() {
+			wperf.lap(2);
+			return (r, t_frame.elapsed().as_nanos() as u64);
+		}
+		if let Some(before) = gold {
+			crate::upgrade::gold::observe(before, &m.cpu.mem.ram);
+		}
 		crate::omni::tick(&mut m.cpu);
 		disc::rescope(&m.cpu.mem.ram);
 		wperf.icd = m.cpu.icount.wrapping_sub(ic0);

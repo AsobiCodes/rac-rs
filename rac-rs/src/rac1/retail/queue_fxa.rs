@@ -12,10 +12,17 @@ use crate::retail::disc::va;
 const SPARK_FN: [(u32, u32); 2] = [(8, 0x2d3a38), (14, 0x2da8b8)];
 /// `SPARK_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const SPARK_FN_USA: [(u32, u32); 2] = [(8, 0x2d4108), (14, 0x2daf08)];
+/// Japan twin of `SPARK_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const SPARK_FN_JP: [(u32, u32); 2] = [(8, 0x2d5fc0), (14, 0x2dce48)];
 /// First instruction of the callback: `addiu sp, sp, -0x170`.
 const SPARK_HEAD: u32 = 0x27bd_fe90;
 /// The gp the callbacks run with (queue_q2::gp).
 const GP: u32 = 0x166c00;
+
+/// The gp of the running disc's code (JP core data moved +0x100: 0x166d00 [C rc1/NOTES_JP.md]): only for gp-relative offsets read from code.
+fn run_gp() -> u32 {
+	GP + if crate::retail::disc::jp() { 0x100 } else { 0 }
+}
 
 /// OFF (2026-10-12, lane fxa): the quad is decoded from the code, but the retail GS picture (fg1/8_0328, shots fxa1 gsf / fxa4o gsf) shows no
 /// glow on the three queued class-252 mobys (hex nuts, 9-18 m ahead of the hero) and neither does the mirror with the port on (fxa3 / fxa4n):
@@ -24,7 +31,7 @@ const SPARK_ENABLED: bool = false;
 
 /// Hook (`queue_b::fill`, queue B loop): draw `f(arg)` when it is a callback of this module.
 pub fn fill_b(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
-	if SPARK_ENABLED && (*crate::retail::disc::pick(&SPARK_FN, &SPARK_FN_USA)).contains(&(level, f)) {
+	if SPARK_ENABLED && (*crate::retail::disc::pick3(&SPARK_FN, &SPARK_FN_USA, &SPARK_FN_JP)).contains(&(level, f)) {
 		spark(m, f, arg, out);
 	} else if level == BOLT_LEVEL && f == va(BOLT_FN) {
 		bolt(m, out);
@@ -56,7 +63,7 @@ fn lui_pairs(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
 		let rt = w >> 16 & 31;
 		if let Some(x) = (1..=8).map(|j| m.rd32(f + 4 * (k + j))).find(|x| x >> 26 == 9 && (x >> 21 & 31) == rt) {
 			let v = ((w & 0xffff) << 16).wrapping_add(x as i16 as i32 as u32);
-			if (0x15_ef00..0x40_0000).contains(&v) {
+			if (va(0x15_ef00u32)..0x40_0000).contains(&v) {
 				out.push(v);
 			}
 		}
@@ -66,7 +73,7 @@ fn lui_pairs(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
 
 /// The gp-relative `lwc1` addresses of the function in order of appearance.
 fn gp_floats(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
-	(0..insns).map(|k| m.rd32(f + 4 * k)).filter(|x| x >> 26 == 0x31 && (x >> 21 & 31) == 28).map(|x| GP.wrapping_add(x as i16 as i32 as u32)).collect()
+	(0..insns).map(|k| m.rd32(f + 4 * k)).filter(|x| x >> 26 == 0x31 && (x >> 21 & 31) == 28).map(|x| run_gp().wrapping_add(x as i16 as i32 as u32)).collect()
 }
 
 /// One additive glow quad per queued class-252 moby (Batalia / Oltanis) [C: code]. pvar = moby +0x78; P = pvar +0x220 (vec4);
@@ -299,6 +306,19 @@ pub(super) const WATER_FN_USA: [WaterFn; 4] = [
 	WaterFn { f: 0x2f0948, hash: 0xa7dd_15b0, sets: &[(0x162280, Base::At(0x1dbe20), Base::At(0x1dc250))], words: [0x1622b4, 0x1622b8, 0x1622bc, 0x1622c0, 0x1622c8, 0x1622cc], scroll: 0x1622d0 },
 	WaterFn { f: 0x2f0d08, hash: 0x7bc0_b2b0, sets: &[(0x1622e0, Base::At(0x1dcee0), Base::At(0x1dd100))], words: [0x162314, 0x162318, 0x16231c, 0x162320, 0x162328, 0x16232c], scroll: 0x162330 },
 ];
+/// Japan twin of `WATER_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+pub(super) const WATER_FN_JP: [WaterFn; 4] = [
+	WaterFn {
+		f: 0x2f2b98,
+		hash: 0xb452_b8ea,
+		sets: &[(0x162290, Base::Slot(0x1622b0), Base::Slot(0x1622b8)), (0x162294, Base::Slot(0x1622b4), Base::Slot(0x1622bc))],
+		words: [0x1622c8, 0x1622cc, 0x1622d0, 0x1622d4, 0x1622dc, 0x1622e0],
+		scroll: 0x1622e8,
+	},
+	WaterFn { f: 0x2f3790, hash: 0x1a85_106f, sets: &[(0x1623c0, Base::At(0x1dde30), Base::At(0x1de050))], words: [0x1623f4, 0x1623f8, 0x1623fc, 0x162400, 0x162408, 0x16240c], scroll: 0x162410 },
+	WaterFn { f: 0x2f3010, hash: 0xa7dd_15b0, sets: &[(0x162300, Base::At(0x1dc4f0), Base::At(0x1dc920))], words: [0x162334, 0x162338, 0x16233c, 0x162340, 0x162348, 0x16234c], scroll: 0x162350 },
+	WaterFn { f: 0x2f33d0, hash: 0x7bc0_b2b0, sets: &[(0x162360, Base::At(0x1dd5b0), Base::At(0x1dd7d0))], words: [0x162394, 0x162398, 0x16239c, 0x1623a0, 0x1623a8, 0x1623ac], scroll: 0x1623b0 },
+];
 
 /// FUN_001fce38: `(q - trunc q) * b` with `q = a / b` (VDIV, VFTOI0 / VITOF0).
 fn fmod_vu(a: f32, b: f32) -> f32 {
@@ -338,7 +358,7 @@ pub fn fleet_water(m: &Machine, level: u32, out: &mut Vec<WorldQuad>) {
 		return;
 	}
 	for (f, arg) in super::queue_b::entries(m, level, true) {
-		let Some(w) = (*crate::retail::disc::pick(&WATER_FN, &WATER_FN_USA)).iter().find(|w| w.f == f) else { continue };
+		let Some(w) = (*crate::retail::disc::pick3(&WATER_FN, &WATER_FN_USA, &WATER_FN_JP)).iter().find(|w| w.f == f) else { continue };
 		if super::queue_q1::code_is(m, f, w.hash) && arg != 0 {
 			water(m, w, arg, out);
 		}
@@ -358,7 +378,7 @@ fn water(m: &Machine, w: &WaterFn, moby: u32, out: &mut Vec<WorldQuad>) {
 	let colour = [r / 128.0, g / 128.0, b / 128.0, (alpha.0 & 0xff) as f32 / 128.0];
 	let pos0 = m.rdv3(moby + 0x10);
 	// frames * speed * dt, in that order (the callback's fVar19).
-	let t = (m.rd32(va(0x15f5ac)) as i32 as f32) * speed.1 * m.rdf(0x15ed6c);
+	let t = (m.rd32(va(0x15f5ac)) as i32 as f32) * speed.1 * m.rdf(va(0x15ed6cu32));
 	let s: [f32; 4] = std::array::from_fn(|k| m.rdf(w.scroll + 4 * k as u32));
 	let base = |b: Base| match b {
 		Base::Slot(a) => phys(m.rd32(a)),
@@ -397,5 +417,35 @@ fn water(m: &Machine, w: &WaterFn, moby: u32, out: &mut Vec<WorldQuad>) {
 
 /// Effects layer claimed set (retail/efx_draw.rs): the callbacks `fill_b` / `fleet_water` draw.
 pub fn claims(level: u32, f: u32) -> bool {
-	(SPARK_ENABLED && (*crate::retail::disc::pick(&SPARK_FN, &SPARK_FN_USA)).contains(&(level, f))) || (level == BOLT_LEVEL && f == va(BOLT_FN)) || (level == FLEET_LEVEL && (*crate::retail::disc::pick(&WATER_FN, &WATER_FN_USA)).iter().any(|w| w.f == f))
+	(SPARK_ENABLED && (*crate::retail::disc::pick3(&SPARK_FN, &SPARK_FN_USA, &SPARK_FN_JP)).contains(&(level, f))) || (level == BOLT_LEVEL && f == va(BOLT_FN)) || (level == FLEET_LEVEL && (*crate::retail::disc::pick3(&WATER_FN, &WATER_FN_USA, &WATER_FN_JP)).iter().any(|w| w.f == f))
+}
+
+#[cfg(test)]
+mod jp_tests {
+	use super::*;
+
+	/// Japan: WATER_FN is read on level 17 only (`fleet_water` returns on any other level), so its twin is the level-17 map
+	/// answer of every PAL word; there each slot is PAL + 0x100 (the Kalebo store difference at 0x1621b0 is another level's code).
+	#[test]
+	fn jp_water_twin_is_the_fleet_level_map() {
+		let at = |a: u32| crate::retail::disc::map_kind(crate::retail::disc_map_jp::LEVELS[FLEET_LEVEL as usize], a).0;
+		let slot = |b: &Base| match *b {
+			Base::Slot(a) | Base::At(a) => a,
+		};
+		for (p, j) in WATER_FN.iter().zip(WATER_FN_JP.iter()) {
+			assert_eq!(p.hash, j.hash);
+			assert_eq!(p.sets.len(), j.sets.len());
+			for (ps, js) in p.sets.iter().zip(j.sets.iter()) {
+				assert_eq!(at(ps.0), js.0, "count {:#x}", ps.0);
+				assert_eq!(at(slot(&ps.1)), slot(&js.1), "xyz {:#x}", slot(&ps.1));
+				assert_eq!(at(slot(&ps.2)), slot(&js.2), "uv {:#x}", slot(&ps.2));
+			}
+			for (a, b) in p.words.iter().zip(j.words.iter()) {
+				assert_eq!(at(*a), *b, "word {a:#x}");
+			}
+			assert_eq!(at(p.scroll), j.scroll);
+		}
+		assert_eq!(slot(&WATER_FN_JP[0].sets[0].1), 0x1622b0);
+		assert_eq!(slot(&WATER_FN_JP[0].sets[1].1), 0x1622b4);
+	}
 }

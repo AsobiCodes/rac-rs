@@ -95,11 +95,11 @@ fn a_hidden_entry_keeps_its_secret_and_the_status_reads_right() {
 }
 
 #[test]
-fn the_page_is_inert_and_keeps_the_options_tab() {
+fn the_page_is_inert_and_highlights_achievements() {
 	let b = page(false, 0, 0, 0);
 	assert!(b.items.iter().all(|i| i.is_none()) && b.menu.iter().all(|m| m.is_none()));
 	assert!(!b.root && b.buttons.is_empty() && b.grid.is_none() && b.page == Page::Options);
-	assert_eq!(b.screen.menu.iter().position(|m| m.selected), super::pause::branch(Page::Options));
+	assert_eq!(b.screen.menu.iter().position(|m| m.selected), Some(b.map_tab + 2));
 	assert!(b.screen.menu.iter().all(|m| !m.live));
 	// The kit lays the five cards out above the hint bar.
 	let (l, _) = page_draw::frame(&b.screen, &FontMeasure);

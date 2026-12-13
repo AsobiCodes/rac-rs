@@ -224,6 +224,7 @@ pub(super) fn spots(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &H
 						6 => cs.edge += 1,
 						_ => {}
 					}
+					removed::note(why, tex, p);
 					if why != 0 && !debug_why() {
 						continue;
 					}
@@ -253,6 +254,7 @@ pub(super) fn spots(scene: &TfView, textures: &HashMap<u32, &Texture>, grass: &H
 		all.extend(v);
 		cs = cs.add(c);
 	}
+	removed::flush();
 	(all, cs)
 }
 
@@ -326,6 +328,7 @@ pub(super) fn tie_spots(scene: &TfView, textures: &HashMap<u32, &Texture>, grass
 						6 => cs.edge += 1,
 						_ => {}
 					}
+					removed::note(why, 0x1_0000 | ii, p);
 					if why != 0 && !debug_why() {
 						continue;
 					}

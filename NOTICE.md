@@ -422,3 +422,21 @@ CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
 SOFTWARE.
+
+## Fonts: Barlow and Noto Sans JP
+
+The modern menus draw their text with fonts that are built into the game. Both are licensed under the SIL Open Font License,
+Version 1.1; the licence texts ship next to the font files.
+
+- **Barlow** (Regular, Medium, SemiBold and Barlow Condensed SemiBold): Copyright 2017 The Barlow Project Authors
+  (https://github.com/jpt/barlow). Files and licence: `rac-rs/src/engine/ui/fonts/Barlow-*.ttf`, `BarlowCondensed-SemiBold.ttf`,
+  `rac-rs/src/engine/ui/fonts/OFL.txt`.
+- **Noto Sans JP** (for Japanese text with the Japanese discs): Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font
+  Name 'Source'. Version 2.004 from Google Fonts (https://github.com/google/fonts/tree/main/ofl/notosansjp). The game ships a
+  modified copy: the Medium weight only, cut down to kana, Japanese punctuation, ASCII and the characters the Japanese discs use
+  (`rac-rs/src/engine/ui/fonts/NotoSansJP-Medium-subset.ttf`). Licence: `rac-rs/src/engine/ui/fonts/OFL-NotoSansJP.txt`.
+  "Noto" is a trademark of Google LLC; "Source" is a trademark of Adobe in the United States and/or other countries.
+
+## Sound effects
+
+Upgrade cues use recordings by Bart from [68 Workshop Sounds](https://opengameart.org/content/68-workshop-sounds), released under CC0.

@@ -218,7 +218,8 @@ impl App {
 		// Language of the running game: the Press Start caption and the page strings follow it.
 		// Retail's language code (0 En, 2 Fr, 3 De, 4 Es, 5 It) -> all_text slot and Press Start caption: max(code - 1, 0)
 		// (slots EN, FR, DE, ES, IT; FUN_001eb090 picks the caption the same way).
-		let (lang, press) = { let l = (fr.lang.saturating_sub(1) as usize).min(4); (l, l) };
+		// Japan: one language, slot 0 (PC words English).
+		let (lang, press) = { let l = if crate::retail::disc::jp() { 0 } else { (fr.lang.saturating_sub(1) as usize).min(4) }; (l, l) };
 		fe.menu.press_lang = press;
 		if lang != fe.menu.lang {
 			match iso::Disc::open(std::path::Path::new(&self.iso_path)).map_err(|e| e.to_string()).and_then(|mut d| frontend::Text::load(&mut d, lang)) {

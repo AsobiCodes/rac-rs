@@ -24,6 +24,8 @@ pub static LOOKS: Looks = Looks {
 	strips_are_water: water::strips_are_water,
 	known_tide: water::known_tide,
 	split_water_quads: |_| false,
+	water_quad_retail: |_, _| false, // [b132 V] every R&C1 fogged water quad is water
+	water_before_mobies: |_| false, // [b126 Q4g] R&C1's fogged water (queue A / B) draws after the moby pass
 	sky_sun,
 	sky_key: |l| SKY_KEY.contains(&l),
 	sky_key_lit: |l| SKY_KEY_LIT.contains(&l),
@@ -49,6 +51,14 @@ pub static LOOKS: Looks = Looks {
 	natural_water: |l| SEA_LEVELS.contains(&l),
 	// R&C1's sky paints a known sun (`sky_sun`): the rays follow it, never the key light.
 	rays_from_key: |_| false,
+	rays_sun: |_| None, // [b131 PFA] the rays take `sky_sun`
+	// [b133 LV1] Enhanced lava (engine viewer/lavafx): R&C1's lava (Gaspar, level 9) is its lava ocean (`ocean_liquid` Lava), whose
+	// boxes the engine takes from the ocean draws itself; no water quad is lava; the default look.
+	water_quad_lava: |_, _| false,
+	lava_style: |_| None,
+	// [b137 R2] Batalia (8) rains: thin pale streaks falling nearly straight down over the whole level [C: PCSX2 screenshots
+	// play_runs/fullgame1 0328 / 0334]; the engine's Enhanced rain (viewer/rainfx) on it, the game's streaks found in the pool lines.
+	rain: |l| (l == 8).then_some(crate::viewer::rainfx::RainLook { amount: 0.9, slant: 0.05, rgba: [0.72, 0.75, 0.8, 0.5] }),
 };
 
 /// Drek's fleet: space and ship insides, no sun. Its bright outdoor light row cast Dynamic shadows from the ceilings, and the

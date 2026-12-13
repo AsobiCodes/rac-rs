@@ -1,0 +1,5 @@
+# addr ret name   (R&C1 Japan SCPS-15037 core: oracle/stubs.txt mapped by scratch_jp/rc1/tools/jpmap.py, oracle_core_jp.tsv)
+124ee0 1 pad_get_state
+11b4c8 0 sceSifCallRpc
+11b6b8 0 sceSifCheckStatRpc
+11b2f8 0 sceSifBindRpc

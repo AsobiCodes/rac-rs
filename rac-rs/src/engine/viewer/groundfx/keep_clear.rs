@@ -21,11 +21,16 @@
 //! longer reaches past -`BELOW` (`UNDER_SOFT`, n2).
 //! [b112 K3b] (RV111): `closed_under` drops a face only inside a CLOSED welded part (m2: a hut with a doorway keeps its floor);
 //! the part grid and `SnowOcc` (pieces nowhere near the snow are skipped before their faces are read) cut the keep set's time (m3).
+//! [b113 K6] (K4 / K5 design): the set is built on the "snow keep" thread (keep_job.rs); the scene holds a `Keep::late` whose
+//! `factor_at` / `len` / `near` wait for it, while `set_tie` never blocks (the bits live in the outer Keep). RV112 m3: per piece the
+//! closed / open welded parts and the bottoms the b111 rule would also drop are counted for RAC_SNOW_LOG only (`part_counts`,
+//! `open_bottom`); n4: a part grid whose face boxes cover too many cells falls back to one cell (`Welded::one_cell`).
 use super::surface::{up_facing, Surface};
 use crate::ground_rows::GroundKind;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// [b109 S2] The lookup grid's hasher: `factor` runs once per layer anchor (~100k per build), and the default SipHash lookup made
 /// the layer worker ~65 % slower on Siberius (build 108 14 ms -> S 23 ms per build). Cell keys are small integers: a multiply mix.
@@ -148,20 +153,59 @@ pub fn closed_under(f: &[[f32; 3]; 3], piece: &[([[f32; 3]; 3], bool)], w: &mut 
 	}
 	let c = [0, 1, 2].map(|j| (f[0][j] + f[1][j] + f[2][j]) / 3.0);
 	let mut hs = std::mem::take(&mut w.hs);
+	let odd = odd_over(c, piece, &w.face_part, own, w.cell_faces([c[0], c[1]]).iter().map(|&i| i as usize), &mut hs);
+	w.hs = hs;
+	odd
+}
+
+/// The crossing count of `closed_under` / `open_bottom`: whether the faces `cands` of part `own` give an odd number of distinct
+/// heights (`SAME_Z` apart) over the centre `c`. `hs`: a reused buffer.
+fn odd_over(c: [f32; 3], piece: &[([[f32; 3]; 3], bool)], face_part: &[u32], own: u32, cands: impl Iterator<Item = usize>, hs: &mut Vec<f32>) -> bool {
 	hs.clear();
-	for &i in w.cell_faces([c[0], c[1]]) {
-		if w.face_part[i as usize] != own {
+	for i in cands {
+		if face_part.get(i) != Some(&own) {
 			continue;
 		}
-		if let Some(z) = piece.get(i as usize).and_then(|g| z_at(&g.0, [c[0], c[1]])).filter(|&z| z > c[2] + SAME_Z) {
+		if let Some(z) = piece.get(i).and_then(|g| z_at(&g.0, [c[0], c[1]])).filter(|&z| z > c[2] + SAME_Z) {
 			hs.push(z);
 		}
 	}
 	hs.sort_by(f32::total_cmp);
 	hs.dedup_by(|a, b| *a - *b <= SAME_Z);
-	let odd = hs.len() % 2 == 1;
+	hs.len() % 2 == 1
+}
+
+/// [b113 K6] RV112 m3 (RAC_SNOW_LOG only, never an answer): whether face `f` is a bottom build 111's rule would have dropped and
+/// build 112 keeps: its own welded part is OPEN and the plain scan of that part's covering faces gives an odd crossing count over
+/// its centre. `w` must be built on `piece`.
+pub fn open_bottom(f: &[[f32; 3]; 3], piece: &[([[f32; 3]; 3], bool)], w: &mut Welded) -> bool {
+	let Some(own) = w.part(f) else { return false };
+	if !w.open.get(own as usize).is_some_and(|&o| o) {
+		return false;
+	}
+	let c = [0, 1, 2].map(|j| (f[0][j] + f[1][j] + f[2][j]) / 3.0);
+	let mut hs = std::mem::take(&mut w.hs);
+	let odd = odd_over(c, piece, &w.face_part, own, (0..piece.len()).filter(|&i| piece[i].1), &mut hs);
 	w.hs = hs;
 	odd
+}
+
+/// [b113 K6] RV112 m3: welded parts per closedness and their faces (RAC_SNOW_LOG; summed over the pieces).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartCounts {
+	pub closed: usize,
+	pub open: usize,
+	pub closed_faces: usize,
+	pub open_faces: usize,
+}
+
+impl std::ops::AddAssign for PartCounts {
+	fn add_assign(&mut self, o: PartCounts) {
+		self.closed += o.closed;
+		self.open += o.open;
+		self.closed_faces += o.closed_faces;
+		self.open_faces += o.open_faces;
+	}
 }
 
 /// [b112 K3b] m3: the most cells per axis of a piece's part grid (`Welded::build`).
@@ -288,8 +332,6 @@ impl Welded {
 	/// [b112 K3b] m3: the grid (`g` = ceil(sqrt(m)) per axis, 1..`PART_GRID_MAX`) over the gridded faces' boxes, each padded by
 	/// 1e-3 m + 1e-4 x the grid's extent: a point `z_at` finds inside a face (edge tolerance 1e-5) lies in that face's cells.
 	fn build_grid(&mut self, piece: &[([[f32; 3]; 3], bool)]) {
-		self.start.clear();
-		self.items.clear();
 		let (mut lo, mut hi, mut m) = ([f32::MAX; 2], [f32::MIN; 2], 0usize);
 		for i in 0..piece.len() {
 			if self.gridded(piece, i) {
@@ -300,22 +342,13 @@ impl Welded {
 				m += 1;
 			}
 		}
+		// [b113 K6] RV112 n3: +-inf only: f32::min/max drop NaN (a NaN corner never reaches here).
 		if m == 0 || !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
-			self.g_n = [1, 1];
-			self.g_lo = [0.0; 2];
-			self.g_inv = [0.0; 2];
-			self.start.extend([0, 0]);
-			if m > 0 {
-				// A non-finite corner: one cell holding every gridded face (the plain scan of build 111).
-				for i in 0..piece.len() {
-					if self.gridded(piece, i) {
-						self.items.push(i as u32);
-					}
-				}
-				self.start[1] = self.items.len() as u32;
-			}
+			self.one_cell(piece);
 			return;
 		}
+		self.start.clear();
+		self.items.clear();
 		let pad = 1e-3 + 1e-4 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
 		let g = ((m as f32).sqrt().ceil() as usize).clamp(1, PART_GRID_MAX);
 		self.g_n = [g, g];
@@ -325,6 +358,8 @@ impl Welded {
 			if ext > 0.0 { g as f32 / ext } else { 0.0 }
 		});
 		self.start.resize(g * g + 1, 0);
+		// [b113 K6] RV112 n4: the cells listed over all faces (usize: the u32 offsets below must not overflow).
+		let mut total = 0usize;
 		for pass in 0..2 {
 			for i in 0..piece.len() {
 				if !self.gridded(piece, i) {
@@ -332,6 +367,9 @@ impl Welded {
 				}
 				let (a, b) = box_xy(&piece[i].0);
 				let (c0, c1) = self.cells_of([a[0] - pad, a[1] - pad], [b[0] + pad, b[1] + pad]);
+				if pass == 0 {
+					total += (c1[0] - c0[0] + 1) * (c1[1] - c0[1] + 1);
+				}
 				for y in c0[1]..=c1[1] {
 					for x in c0[0]..=c1[0] {
 						let k = y * g + x;
@@ -343,6 +381,11 @@ impl Welded {
 						}
 					}
 				}
+			}
+			if pass == 0 && total > 8 * m + 4096 {
+				// Big faces over most of the grid: one cell holding every gridded face (the same answers, the plain scan).
+				self.one_cell(piece);
+				return;
 			}
 			if pass == 0 {
 				for k in 0..g * g {
@@ -356,6 +399,46 @@ impl Welded {
 			self.start[k] = self.start[k - 1];
 		}
 		self.start[0] = 0;
+	}
+
+	/// The grid as one cell holding every gridded face (the plain scan of build 111): no gridded face, a non-finite corner
+	/// ([b112 K3b]) or face boxes over too many cells ([b113 K6] RV112 n4).
+	fn one_cell(&mut self, piece: &[([[f32; 3]; 3], bool)]) {
+		self.g_n = [1, 1];
+		self.g_lo = [0.0; 2];
+		self.g_inv = [0.0; 2];
+		self.start.clear();
+		self.items.clear();
+		self.start.extend([0, 0]);
+		for i in 0..piece.len() {
+			if self.gridded(piece, i) {
+				self.items.push(i as u32);
+			}
+		}
+		self.start[1] = self.items.len() as u32;
+	}
+
+	/// [b113 K6] RV112 m3: the built piece's parts (a root has `root[i] == i`: `build` compresses every path) and their faces, per
+	/// closedness (RAC_SNOW_LOG).
+	pub fn part_counts(&self) -> PartCounts {
+		let mut c = PartCounts::default();
+		for (i, &r) in self.root.iter().enumerate() {
+			if r as usize == i {
+				if self.open.get(i).is_none_or(|&o| o) {
+					c.open += 1;
+				} else {
+					c.closed += 1;
+				}
+			}
+		}
+		for &p in &self.face_part {
+			if self.open.get(p as usize).is_none_or(|&o| o) {
+				c.open_faces += 1;
+			} else {
+				c.closed_faces += 1;
+			}
+		}
+		c
 	}
 
 	/// [b112 K3b] m3: the gridded faces of the cell holding `p` (xy; a non-finite coordinate clamps to an edge cell).
@@ -463,6 +546,26 @@ pub struct Keep {
 	ties: Vec<AtomicU8>,
 	/// Bumped whenever a tie's keep faces come or go (the layer is built again).
 	stamp: AtomicU32,
+	/// [b113 K6] A late Keep (`Keep::late`): the faces and cells are in the set the "snow keep" thread fills (keep_job.rs); this
+	/// Keep holds only the tie bits, `stamp`, `live` and `reach`. None: this Keep holds its own faces.
+	late: Option<LateRef>,
+}
+
+/// [b113 K6] The keep set a late Keep waits for and the build's stop flag.
+#[derive(Default)]
+pub(super) struct Late {
+	pub(super) cell: OnceLock<Keep>,
+	pub(super) stop: AtomicBool,
+}
+
+/// [b113 K6] The late Keep's handle on its set: dropping it (the scene is gone) stops the build. The building thread holds a bare
+/// `Arc<Late>`, so only this last handle stops it. (Keep itself has no Drop: `Keep::new` takes `..Keep::default()`.)
+struct LateRef(Arc<Late>);
+
+impl Drop for LateRef {
+	fn drop(&mut self) {
+		self.0.stop.store(true, Ordering::Relaxed);
+	}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -538,6 +641,29 @@ impl Keep {
 		Keep { reach: reach.max(live), live, ..Keep::default() }
 	}
 
+	/// [b113 K6] A late Keep (keep_job.rs `spawn`): `live` / `reach` as `new`, tie bits for `n_ties` ties; its faces come with the
+	/// set the caller fills in the returned `Late` (`factor_at`, `len`, `is_empty` and `near` wait for it; `set_tie` never does).
+	pub(super) fn late(live: f32, reach: f32, n_ties: usize) -> (Keep, Arc<Late>) {
+		let l = Arc::new(Late::default());
+		let mut k = Keep::new(live, reach);
+		k.ties = (0..n_ties).map(|_| AtomicU8::new(0)).collect();
+		k.late = Some(LateRef(l.clone()));
+		(k, l)
+	}
+
+	/// The Keep holding the faces: a late Keep's set (waits until it is filled), else this one.
+	fn body(&self) -> &Keep {
+		match &self.late {
+			Some(l) => l.0.cell.wait(),
+			None => self,
+		}
+	}
+
+	/// [b113 K6] Whether the faces are there (a late Keep's set is filled; always true for a direct Keep).
+	pub fn ready(&self) -> bool {
+		self.late.as_ref().is_none_or(|l| l.0.cell.get().is_some())
+	}
+
 	/// [b109 S2] `find` for one more source: keeps the faces of `faces` that pass `keeps` (at this Keep's `reach`); how many.
 	pub fn add(&mut self, surf: &Surface, faces: impl Iterator<Item = [[f32; 3]; 3]>) -> usize {
 		if surf.is_empty() {
@@ -579,11 +705,24 @@ impl Keep {
 	}
 
 	/// [b110 K] m5: tie `i`'s `bit` (`TIE_MOVED` / `TIE_HIDDEN`) on or off; true when its keep faces came or went (`stamp` bumped:
-	/// the layer is built again). A tie with no keep face costs nothing.
+	/// the layer is built again). A tie with no keep face costs nothing. [b113 K6] Never blocks: a late Keep records the bit always
+	/// (its set may come later). [b114 R] RV113 m2: while the set is not there it answers false and bumps nothing (build 113 bumped
+	/// for every tie: a second layer build per arrival); the layer job asks for no build before the set (layer_job.rs `tick`), so
+	/// the first build reads every bit recorded meanwhile.
 	pub fn set_tie(&self, i: usize, bit: u8, on: bool) -> bool {
 		let bit = bit & !TIE_HAS;
-		let Some(a) = self.ties.get(i).filter(|a| a.load(Ordering::Relaxed) & TIE_HAS != 0) else { return false };
+		let Some(a) = self.ties.get(i) else { return false };
+		let has = match &self.late {
+			None => a.load(Ordering::Relaxed) & TIE_HAS != 0,
+			Some(l) => l.0.cell.get().is_some_and(|b| b.ties.get(i).is_some_and(|t| t.load(Ordering::Relaxed) & TIE_HAS != 0)),
+		};
+		if self.late.is_none() && !has {
+			return false;
+		}
 		let old = (if on { a.fetch_or(bit, Ordering::Relaxed) } else { a.fetch_and(!bit, Ordering::Relaxed) }) & !TIE_HAS;
+		if !has {
+			return false;
+		}
 		let new = if on { old | bit } else { old & !bit };
 		if (old == 0) == (new == 0) {
 			return false;
@@ -628,12 +767,14 @@ impl Keep {
 		}
 	}
 
+	/// The kept faces (waits for a late set).
 	pub fn len(&self) -> usize {
-		self.faces.len()
+		self.body().faces.len()
 	}
 
+	/// Whether no face is kept (waits for a late set).
 	pub fn is_empty(&self) -> bool {
-		self.faces.is_empty()
+		self.body().faces.is_empty()
 	}
 
 	/// The layer's keep factor at ground point `p` for the reach at the scene build (`factor_at`).
@@ -646,11 +787,13 @@ impl Keep {
 	/// outline; 1 away from every kept face. A moved / hidden tie's faces are skipped (`set_tie`). [b111 K2] m3: the height gate is
 	/// soft (`height_weight`): a face whose height near p lies in the `GATE_SOFT` band clears in part, so the taper beside a sloped
 	/// face has no step where its height crosses the gate (build 110: 0 / smoothstep(d) -> 1 in one tessellation cell).
+	/// [b113 K6] Waits for a late set; the faces and cells come from the set, the moved / hidden bits from this Keep.
 	pub fn factor_at(&self, p: [f32; 3], reach: f32) -> f32 {
 		let reach = reach.min(self.reach);
+		let b = self.body();
 		let mut f = 1.0f32;
-		for &i in self.cells.get(&cell(p[0], p[1])).into_iter().flatten() {
-			let t = &self.faces[i as usize];
+		for &i in b.cells.get(&cell(p[0], p[1])).into_iter().flatten() {
+			let t = &b.faces[i as usize];
 			if t.zhi - p[2] < -BELOW || t.zlo - p[2] > reach {
 				continue;
 			}
@@ -670,12 +813,30 @@ impl Keep {
 		f
 	}
 
-	/// The kept faces' centres within `r` m (x, y) of `at` (RAC_SNOW_LOG lines, tests).
+	/// The kept faces' centres within `r` m (x, y) of `at` (RAC_SNOW_LOG lines, tests; waits for a late set).
 	pub fn near(&self, at: [f32; 3], r: f32) -> usize {
-		self.faces.iter().filter(|t| {
+		self.body().faces.iter().filter(|t| {
 			let c = [0, 1].map(|j| (t.p[0][j] + t.p[1][j] + t.p[2][j]) / 3.0);
 			(c[0] - at[0]).hypot(c[1] - at[1]) <= r
 		}).count()
+	}
+
+	/// [b113 K6] The set's content for the keep_job test: per face its corners' bits and tie, the cells sorted, per tie its
+	/// TIE_HAS bit (waits for a late set).
+	#[cfg(test)]
+	pub(super) fn dump(&self) -> (Vec<[u32; 10]>, Vec<((i32, i32), Vec<u32>)>, Vec<u8>) {
+		let b = self.body();
+		let faces = b.faces.iter().map(|t| {
+			let mut r = [t.tie; 10];
+			for (j, v) in t.p.iter().flatten().enumerate() {
+				r[j] = v.to_bits();
+			}
+			r
+		}).collect();
+		let mut cells: Vec<_> = b.cells.iter().map(|(k, v)| (*k, v.clone())).collect();
+		cells.sort_by_key(|e| e.0);
+		let ties = b.ties.iter().map(|a| a.load(Ordering::Relaxed) & TIE_HAS).collect();
+		(faces, cells, ties)
 	}
 }
 
@@ -1008,7 +1169,8 @@ mod tests {
 		let mut sheet = slab.clone();
 		sheet.push(([top[0], top[2], top[1]], true));
 		assert!(bottom(&low, &sheet));
-		// A porch floor under a closed roof slab: two crossings, kept.
+		// A porch floor under a closed roof slab: kept: the roof slab is its own welded part (no lid, b111), and the lone floor is an
+		// open part (b112); neither parity nor the floor part's closedness is tested here ([b113 K6] RV112 n2).
 		let mut porch = piece(plate(2.0, 4.0, 2.0, 4.0, 10.05), true);
 		porch.extend(boxed(1.5, 4.5, 1.5, 4.5, 13.0, 13.3));
 		assert!(!bottom(&porch[0].0, &porch));
@@ -1056,9 +1218,30 @@ mod tests {
 		assert!(bottom(&drift[0].0, &drift), "welded within WELD_M");
 	}
 
-	/// A wall in the plane y = `y` from x `xa`..`xb`, z `za`..`zb` (two faces).
-	fn wall_y(y: f32, xa: f32, xb: f32, za: f32, zb: f32) -> Vec<([[f32; 3]; 3], bool)> {
-		piece(vec![[[xa, y, za], [xb, y, za], [xb, y, zb]], [[xa, y, za], [xb, y, zb], [xa, y, zb]]], true)
+	/// [b113 K6] RV112 n1: a hut on 2..4 x 2..4, floor z 10.05 and roof 12.5 both fans from (2, 4) over the outline points (2, 2)
+	/// (2.8, 2) (3.2, 2) (4, 2) (4, 4) (the floor = the first 4 faces); walls along the outline, each segment two quads (10.05..11.5,
+	/// 11.5..12.5), every vertex shared (no T-junction). `door`: segment (2.8, 2)..(3.2, 2) without its lower quad (a door hole).
+	fn hut_split(door: bool) -> Vec<([[f32; 3]; 3], bool)> {
+		let ring = [[2.0f32, 2.0], [2.8, 2.0], [3.2, 2.0], [4.0, 2.0], [4.0, 4.0]];
+		let apex = [2.0f32, 4.0];
+		let mut f = Vec::new();
+		for z in [10.05f32, 12.5] {
+			for k in 0..4 {
+				f.push([[apex[0], apex[1], z], [ring[k][0], ring[k][1], z], [ring[k + 1][0], ring[k + 1][1], z]]);
+			}
+		}
+		let outline = [ring[0], ring[1], ring[2], ring[3], ring[4], apex, ring[0]];
+		for s in 0..6 {
+			let (a, b) = (outline[s], outline[s + 1]);
+			for (q, (za, zb)) in [(10.05f32, 11.5f32), (11.5, 12.5)].into_iter().enumerate() {
+				if door && s == 1 && q == 0 {
+					continue;
+				}
+				f.push([[a[0], a[1], za], [b[0], b[1], za], [b[0], b[1], zb]]);
+				f.push([[a[0], a[1], za], [b[0], b[1], zb], [a[0], a[1], zb]]);
+			}
+		}
+		piece(f, true)
 	}
 
 	/// Every face of `p` and its back twin (a double-sided piece).
@@ -1075,15 +1258,19 @@ mod tests {
 		// The y = 2 wall (faces 4, 5) gone: a doorway the side wide; the roof is still welded to the walls.
 		let open: Vec<_> = hut.iter().enumerate().filter(|(i, _)| *i != 4 && *i != 5).map(|(_, g)| *g).collect();
 		assert!(!bottom(&floor[0], &open) && !bottom(&floor[1], &open), "welded roof over a doorway: kept (build 111: 1 crossing, dropped)");
-		// A door hole: the y = 2 wall as two strips and a lintel, welded to the floor and the roof at their corners.
-		let mut door = open.clone();
-		door.extend(wall_y(2.0, 2.0, 2.8, 10.05, 12.5));
-		door.extend(wall_y(2.0, 3.2, 4.0, 10.05, 12.5));
-		door.extend(wall_y(2.0, 2.8, 3.2, 11.5, 12.5));
-		assert!(!bottom(&floor[0], &door) && !bottom(&floor[1], &door), "a hut with a door hole keeps its floor");
-		// The same open hut double-sided: still open (a back twin is the same face).
-		let both = two_sided(&door);
-		assert!(!bottom(&floor[0], &both) && !bottom(&floor[1], &both), "double-sided open hut: kept");
+		// [b113 K6] RV112 n1: a hut with a door hole, every vertex shared (no T-junction): an open part, its floor kept; the same
+		// hut with the hole filled is closed and drops its floor (the control).
+		let (doored, filled) = (hut_split(true), hut_split(false));
+		for i in 0..4 {
+			assert!(!bottom(&doored[i].0, &doored), "a hut with a door hole keeps its floor ({i})");
+			assert!(bottom(&filled[i].0, &filled), "the filled hut drops its floor ({i})");
+		}
+		// The same huts double-sided: the open one still open (a back twin is the same face), the filled one still closed.
+		let (both, both_filled) = (two_sided(&doored), two_sided(&filled));
+		for i in 0..4 {
+			assert!(!bottom(&doored[i].0, &both), "double-sided open hut: kept ({i})");
+			assert!(bottom(&filled[i].0, &both_filled), "double-sided closed hut: dropped ({i})");
+		}
 		// Covering leaves welded to a trunk welded to the base plate: an open part, the base is kept (build 111 dropped it).
 		let base = plate(2.0, 4.0, 2.0, 4.0, 10.05);
 		let mut tree = piece(base.clone(), true);
@@ -1185,6 +1372,22 @@ mod tests {
 		}
 		assert!(kept > 100, "the test must reach kept faces: {kept}");
 		assert!(said_no > 10_000, "and skip most of the far ones: {said_no}");
+		// [b113 K6] RV112 n5: hand-placed edge cases over the plain square (cells of 8 m from -0.018: 2 x 2), flat at z 10.02.
+		let (sq, sq_occ) = (snow(), SnowOcc::new(&snow()));
+		let z = 10.02;
+		let (line, end) = (sq_occ.o[0] + sq_occ.s, sq_occ.o[0] + sq_occ.s * sq_occ.n[0] as f32);
+		let cases: [([[f32; 3]; 3], bool, &str); 5] = [
+			([[8.0002, 4.0, z], [8.0006, 4.0, z], [8.0004, 4.0004, z]], true, "a tiny face outside the square by < 1e-4 barycentric"),
+			([[line, 3.0, z], [8.05, 3.0, z], [line, 4.0, z]], true, "box low x exactly on a cell line"),
+			([[end + 0.02, 3.0, z], [end + 1.0, 3.0, z], [end + 1.0, 4.0, z]], false, "past the grid's end"),
+			([[7.9, 3.0, z], [20.0, 3.0, z], [7.9, 5.0, z]], true, "box past the grid (the last cell, clamped)"),
+			([[-5.0, 3.0, z], [0.2, 3.0, z], [0.2, 5.0, z]], true, "box before the origin (cell 0, clamped)"),
+		];
+		for (f, want, what) in cases {
+			let (keeps, may) = (Keep::keeps(&sq, 0.45, &f), sq_occ.may_points(&f, 0.45));
+			assert!(!keeps || may, "{what}: a kept face the prefilter would skip");
+			assert_eq!((keeps, may), (want, want), "{what}");
+		}
 		// Far off, high over, deep under the snow; an empty box; a surface without snow.
 		assert!(!occ.may([100.0, 100.0, 10.0], [101.0, 101.0, 10.0], 0.75));
 		assert!(!occ.may([2.0, 2.0, 12.0], [3.0, 3.0, 12.5], 0.75));

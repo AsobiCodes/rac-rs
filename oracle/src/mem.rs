@@ -20,6 +20,10 @@ pub fn stats() -> bool {
 
 pub use ee_core::mem::RAM;
 
+/// b120 P2: the shared poller of the write-watched RAM's OS write watch (pending check + mirror).
+#[path = "mem_ww.rs"]
+pub mod ww;
+
 /// T1_COUNT counts in one PAL field (BUSCLK / 256 / 50).
 pub const T1_FIELD: u32 = 11520;
 
@@ -57,6 +61,10 @@ pub struct Mem {
     pub pc: u32,
     pub kick_pcs: HashMap<(u32, u32), u64>,
     pub fault: Option<String>,
+    /// b126 Q5b (rac-rs#132): vblanks since the machine started (`Cpu::vblank`), named by the first fault (`note_fault`).
+    pub vblanks: u64,
+    /// b126 Q5b: the owning `Cpu::mark` stack (set by `Cpu::new`), read only by the first fault to name the host call it came from.
+    pub marks: Option<std::sync::Arc<crate::hostmark::Marks>>,
     /// Debug: scratchpad byte range (lo, hi) whose writes (CPU and SPR DMA) are logged into `watch_log` (last 64).
     pub watch: Option<(usize, usize)>,
     pub watch_log: std::collections::VecDeque<String>,
@@ -82,7 +90,21 @@ pub struct Mem {
     pub vif1_words: usize,
     /// [PC] (speed, b106 FPS2) Marks of the last captured VIF1 chain: the next chain's mark Vec starts that large. Only a capacity.
     pub vif1_marks: usize,
+    /// [PC] (speed, b118 K2) The captured VIF1 chain's pieces in stream order: the tag walk records them, `vif1_fill` copies
+    /// them after it. Scratch only (emptied per chain, kept for its capacity), never state.
+    vif1_segs: Vec<Seg>,
 }
+
+/// [PC] (speed, b118 K2) One piece of a captured VIF1 word stream: a tag's upper two words (TTE) or a data block (source, qwords).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seg {
+    Tag(u32, u32),
+    Data(u32, u32),
+}
+
+/// [PC] (speed, b118 K2) `vif1_fill`: pieces whose source is prefetched ahead of the copy, and bytes prefetched per piece (the
+/// hardware prefetcher follows a longer block by itself).
+const SEG_PF_BYTES: usize = 256;
 
 pub const INTC_STAT: u32 = 0x1000_f000;
 pub const INTC_MASK: u32 = 0x1000_f010;
@@ -105,6 +127,36 @@ enum Loc {
 fn spr_at(a: u32, n: usize) -> Option<usize> {
     let i = (a & 0x3fff) as usize;
     (a & 0xffff_c000 == 0x7000_0000 && i + n <= 0x4000).then_some(i)
+}
+
+/// [PC] (speed, b118 K2) The little-endian value of `src` (at most 8 bytes, zero above): what `b[..len].copy_from_slice(src)` into
+/// a zeroed `[u8; 8]` gave, without a memcpy call for the usual sizes (`Mem::rd` takes its size at run time).
+#[inline(always)]
+fn le_get(src: &[u8]) -> u64 {
+    match src.len() {
+        1 => src[0] as u64,
+        2 => u16::from_le_bytes([src[0], src[1]]) as u64,
+        4 => u32::from_le_bytes(src.try_into().unwrap()) as u64,
+        8 => u64::from_le_bytes(src.try_into().unwrap()),
+        n => {
+            let mut b = [0u8; 8];
+            b[..n].copy_from_slice(src);
+            u64::from_le_bytes(b)
+        }
+    }
+}
+
+/// [PC] (speed, b118 K2) `dst.copy_from_slice(&v.to_le_bytes()[..dst.len()])` (at most 8 bytes) without a memcpy call for the
+/// usual sizes.
+#[inline(always)]
+fn le_put(dst: &mut [u8], v: u64) {
+    match dst.len() {
+        1 => dst[0] = v as u8,
+        2 => dst.copy_from_slice(&(v as u16).to_le_bytes()),
+        4 => dst.copy_from_slice(&(v as u32).to_le_bytes()),
+        8 => dst.copy_from_slice(&v.to_le_bytes()),
+        n => dst.copy_from_slice(&v.to_le_bytes()[..n]),
+    }
 }
 
 fn map(a: u32) -> Loc {
@@ -135,25 +187,61 @@ fn map(a: u32) -> Loc {
 ///
 /// `watch_next()` makes the next `Mem::new` allocate its RAM with `VirtualAlloc(MEM_WRITE_WATCH)`; the OS then records which
 /// 4 KB pages any write touched (CPU stores of the recompiled code, `memcpy`, file reads into the buffer), and `Mem::mirror_to`
-/// copies exactly those pages into a second machine. The Vec is built from the VirtualAlloc pointer: it must never be dropped
-/// or grown (the live machine's `Cpu` is leaked in a `ManuallyDrop`, see `Machine`). Without Windows, or when the flag is not
-/// set, RAM is an ordinary Vec and `mirror_to` copies it whole.
+/// copies exactly those pages into a second machine. The Vec is built from the VirtualAlloc pointer: it must never be grown
+/// or dropped as a Vec (b120 P2: `Mem`'s Drop releases it with VirtualFree). Without Windows, or when the flag is not
+/// set, RAM is an ordinary Vec and `mirror_to` copies it whole. b120 P2: R&C2 also uses it for the pending check of
+/// `rec::Table` (`watch_for_stale`); both read the OS write watch through one poller (`ww`).
 pub mod watch {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    static NEXT: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    thread_local! {
+        /// "The next RAM of THIS thread is write-watched": another thread's `Mem::new` (a ghost, a tool) cannot take it.
+        static NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     /// Start address of the write-watched RAM (0: none).
     pub static BASE: AtomicUsize = AtomicUsize::new(0);
 
+    /// Every write-watched allocation still alive (`new_ram`; released by `Mem`'s Drop, never by the Vec).
+    static LIVE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
     /// The next `Mem::new` gets write-watched RAM (consumed by it).
     pub fn watch_next() {
-        NEXT.store(true, Ordering::SeqCst);
+        NEXT.with(|n| n.set(true));
+    }
+
+    /// A cold boot that fails before its `Mem::new` leaves no pending request behind (b122 A3).
+    pub fn clear_next() {
+        NEXT.with(|n| n.set(false));
+    }
+
+    /// b120 P2: the next `Mem::new` gets write-watched RAM for the pending check of `rec::Table` (`rec/stale.rs`), where the
+    /// write watch is cheap (`available`: native Windows) and ORACLE_STALE_WW is not "0". Else nothing changes: the check
+    /// compares every pending byte as before.
+    pub fn watch_for_stale() {
+        if available() && !std::env::var("ORACLE_STALE_WW").is_ok_and(|v| v == "0") {
+            watch_next();
+        }
+    }
+
+    /// Takes the RAM out of a dropped `Mem`: a write-watched allocation is released with VirtualFree (a Vec from VirtualAlloc
+    /// must never reach the heap's free); any other Vec drops normally.
+    pub(super) fn drop_ram(ram: &mut Vec<u8>) {
+        let p = ram.as_ptr() as usize;
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(i) = live.iter().position(|&a| a == p) else { return };
+        live.swap_remove(i);
+        let _ = BASE.compare_exchange(p, 0, Ordering::SeqCst, Ordering::SeqCst);
+        super::ww::forget(p);
+        std::mem::forget(std::mem::take(ram));
+        // SAFETY: `p` came from VirtualAlloc in `new_ram` and its Vec was forgotten above: nothing refers to it any more.
+        #[cfg(windows)]
+        let _ = unsafe { sys::VirtualFree(p as *mut u8, 0, 0x8000) };
     }
 
     #[cfg(windows)]
     mod sys {
         extern "system" {
             pub fn VirtualAlloc(addr: *mut u8, size: usize, ty: u32, prot: u32) -> *mut u8;
-            pub fn GetWriteWatch(flags: u32, base: *mut u8, size: usize, addrs: *mut *mut u8, count: *mut usize, gran: *mut u32) -> u32;
+            pub fn VirtualFree(addr: *mut u8, size: usize, ty: u32) -> i32;
             pub fn GetModuleHandleA(name: *const u8) -> *mut u8;
             pub fn GetProcAddress(module: *mut u8, name: *const u8) -> *mut u8;
         }
@@ -179,10 +267,11 @@ pub mod watch {
 
     pub(super) fn new_ram() -> Vec<u8> {
         #[cfg(windows)]
-        if NEXT.swap(false, Ordering::SeqCst) {
+        if NEXT.with(|n| n.replace(false)) {
             // MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE: zeroed, like `vec![0; RAM]`.
             let p = unsafe { sys::VirtualAlloc(std::ptr::null_mut(), super::RAM, 0x1000 | 0x2000 | 0x20_0000, 4) };
             if !p.is_null() {
+                LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(p as usize);
                 BASE.store(p as usize, Ordering::SeqCst);
                 return unsafe { Vec::from_raw_parts(p, super::RAM, super::RAM) };
             }
@@ -190,28 +279,20 @@ pub mod watch {
         vec![0; super::RAM]
     }
 
-    /// The 4 KB page indexes of `ram` written since the last call (or since `new_ram`), and the write watch is reset.
-    /// None: this RAM is not write-watched (or the call failed): the caller copies everything.
-    #[allow(unused_variables)]
+    /// The 4 KB page indexes of `ram` written since the last call (or since `new_ram`). None: this RAM is not write-watched:
+    /// the caller copies everything. b120 P2: a reader of the shared poller (`ww`), so the pending check and the mirror never
+    /// take written pages from each other (every page of RAM is reset at this call, as before).
     pub fn dirty_pages(ram: &[u8]) -> Option<Vec<u32>> {
-        #[cfg(windows)]
-        {
-            if ram.as_ptr() as usize != BASE.load(Ordering::SeqCst) || ram.len() != super::RAM {
-                return None;
-            }
-            let mut addrs = vec![std::ptr::null_mut::<u8>(); super::RAM / 4096];
-            let mut n = addrs.len();
-            let mut gran = 0u32;
-            // WRITE_WATCH_FLAG_RESET = 1
-            let r = unsafe { sys::GetWriteWatch(1, ram.as_ptr() as *mut u8, ram.len(), addrs.as_mut_ptr(), &mut n, &mut gran) };
-            if r != 0 || gran != 4096 || n > addrs.len() {
-                return None;
-            }
-            let b = ram.as_ptr() as usize;
-            return Some(addrs[..n].iter().map(|&a| ((a as usize - b) / 4096) as u32).collect());
-        }
-        #[allow(unreachable_code)]
-        None
+        static SEEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        super::ww::poll_since(ram, 0, super::RAM / 4096, false, &mut seen, &mut out).then_some(out)
+    }
+}
+
+impl Drop for Mem {
+    fn drop(&mut self) {
+        watch::drop_ram(&mut self.ram);
     }
 }
 
@@ -266,6 +347,8 @@ impl Mem {
             pc: 0,
             kick_pcs: HashMap::new(),
             fault: None,
+            vblanks: 0,
+            marks: None,
             watch: None,
             watch_log: Default::default(),
             watch_vu: false,
@@ -285,6 +368,7 @@ impl Mem {
             gs_field: 0,
             vif1_words: 0,
             vif1_marks: 0,
+            vif1_segs: Vec::new(),
         }
     }
 
@@ -402,10 +486,8 @@ impl Mem {
         // [PC] (speed) Scratchpad first: the same bytes as the `Loc::Spr` arm below, without the address decode.
         if a & 0xffff_c000 == 0x7000_0000 {
             let i = (a & 0x3fff) as usize;
-            let mut b = [0u8; 8];
             let e = (i + n).min(self.spr.len());
-            b[..e - i].copy_from_slice(&self.spr[i..e]);
-            return u64::from_le_bytes(b);
+            return le_get(&self.spr[i..e]);
         }
         let loc = map(a);
         match loc {
@@ -418,16 +500,14 @@ impl Mem {
             Loc::Rom => 0,
             Loc::Bad => {
                 if self.fault.is_none() {
-                    self.fault = Some(format!("read{} from unmapped {:08x}", n * 8, a));
+                    self.note_fault(format!("read{} from unmapped {:08x}", n * 8, a), n);
                 }
                 0
             }
             _ => {
                 let (buf, i) = self.slice(&loc).unwrap();
-                let mut b = [0u8; 8];
                 let e = (i + n).min(buf.len());
-                b[..e - i].copy_from_slice(&buf[i..e]);
-                u64::from_le_bytes(b)
+                le_get(&buf[i..e])
             }
         }
     }
@@ -436,7 +516,7 @@ impl Mem {
         if a & 0xffff_c000 == 0x7000_0000 && self.watch.is_none() {
             let i = (a & 0x3fff) as usize;
             let e = (i + n).min(self.spr.len());
-            self.spr[i..e].copy_from_slice(&v.to_le_bytes()[..e - i]);
+            le_put(&mut self.spr[i..e], v);
             return;
         }
         let loc = map(a);
@@ -445,7 +525,7 @@ impl Mem {
             Loc::Rom => {}
             Loc::Bad => {
                 if self.fault.is_none() {
-                    self.fault = Some(format!("write{} to unmapped {:08x}", n * 8, a));
+                    self.note_fault(format!("write{} to unmapped {:08x}", n * 8, a), n);
                 }
             }
             _ => {
@@ -465,7 +545,7 @@ impl Mem {
                 }
                 let (buf, i) = self.slice(&loc).unwrap();
                 let e = (i + n).min(buf.len());
-                buf[i..e].copy_from_slice(&v.to_le_bytes()[..e - i]);
+                le_put(&mut buf[i..e], v);
             }
         }
     }
@@ -491,10 +571,8 @@ impl Mem {
             | 0x1000_c800 | 0x1000_d000 | 0x1000_d400 => self.hw32(p) & !0x100,
             _ => {
                 let o = (p & 0xffff) as usize;
-                let mut b = [0u8; 8];
                 let e = (o + n).min(0x10000);
-                b[..e - o].copy_from_slice(&self.hw[o..e]);
-                return u64::from_le_bytes(b);
+                return le_get(&self.hw[o..e]);
             }
         };
         v as u64
@@ -563,7 +641,7 @@ impl Mem {
             _ => {
                 let o = (p & 0xffff) as usize;
                 let e = (o + n).min(0x10000);
-                self.hw[o..e].copy_from_slice(&v.to_le_bytes()[..e - o]);
+                le_put(&mut self.hw[o..e], v);
             }
         }
     }
@@ -707,6 +785,7 @@ impl Mem {
     /// VIF1 kick: walk the source chain (no data moves) to the next stop
     /// (end tag, or an IRQ tag with TIE) and schedule it.
     fn vif1_kick(&mut self) {
+        let mut kt = mem_kicktime::start();
         let chcr = self.hw32(VIF1);
         let mode = (chcr >> 2) & 3;
         let qwc = self.hw32(VIF1 + 0x20) & 0xffff;
@@ -739,6 +818,14 @@ impl Mem {
                 self.gsc_vif1(std::mem::take(&mut words), std::mem::take(&mut marks));
             }
         }
+        // [PC] (speed, b118 K2) The walk records the pieces and the stream length they make (`vlen`: a data block is always 4 words
+        // per qword, a TTE tag 2); the marks and block log take their positions from it, `vif1_fill` copies them after the walk.
+        // The walk writes no memory, so the copies read the same bytes as copies made during it.
+        let mut segs = std::mem::take(&mut self.vif1_segs);
+        segs.clear();
+        let mut vlen = words.len();
+        let glog = self.gsc.as_ref().is_some_and(|g| g.log);
+        kt.lap(0);
         if mode == 1 {
             let mut n = 0;
             loop {
@@ -749,7 +836,8 @@ impl Mem {
                 }
                 // The same reader as the capture path and `gif_kick` (RV7-B3): a tag in scratchpad (tadr bit 31) is read there;
                 // a RAM tag gives the same bytes as the old `rd64(tadr & 0x01ff_fff0)`.
-                let tag = self.dma_qw(tadr) as u64;
+                let t128 = self.dma_qw(tadr);
+                let tag = t128 as u64;
                 let q = (tag & 0xffff) as u32;
                 let id = ((tag >> 28) & 7) as u32;
                 let addr = ((tag >> 32) as u32) & 0x7fff_fff0;
@@ -776,25 +864,31 @@ impl Mem {
                     }
                     _ => (tadr + 16, tadr + 16 + q * 16, true),
                 };
+                // [PC] (speed, b124 K) The next tag's cache line is requested now, before the pieces of this one are recorded (a hint, no value).
+                self.prefetch_tag(next);
                 if cap {
                     if chcr & 0x40 != 0 {
-                        marks.push((words.len(), 2));
-                        let t = self.dma_qw(tadr);
-                        words.push((t >> 64) as u32);
-                        words.push((t >> 96) as u32);
+                        marks.push((vlen, 2));
+                        let t = t128;
+                        segs.push(Seg::Tag((t >> 64) as u32, (t >> 96) as u32));
+                        vlen += 2;
                     }
                     // REF data may sit in scratchpad (address bit 31), which the walk above masks off.
                     let src = if id == 3 || id == 4 { (tag >> 32) as u32 & 0xffff_fff0 } else { data };
-                    if let Some(g) = self.gsc.as_mut() {
-                        if g.log {
-                            g.blocks.push((words.len(), src, q, id));
+                    if glog {
+                        if let Some(g) = self.gsc.as_mut() {
+                            g.blocks.push((vlen, src, q, id));
                         }
                     }
-                    marks.push((words.len(), 0));
+                    marks.push((vlen, 0));
                     if let Some(t) = tie.as_mut() {
                         crate::rc2::tiecap::block(self, t, src, q);
                     }
-                    self.dma_words(src, q, &mut words);
+                    // [PC] (speed, b124 K2) The piece's source lines are requested here, while the walk still chases the next tags: the
+                    // two cache misses overlap (the fill used to prefetch SEG_AHEAD pieces on, too late for the first ones).
+                    self.prefetch_seg(Seg::Data(src, q));
+                    segs.push(Seg::Data(src, q));
+                    vlen += q as usize * 4;
                 }
                 madr = data.wrapping_add(q * 16);
                 tadr = next;
@@ -803,11 +897,17 @@ impl Mem {
                 }
             }
         }
+        kt.lap(1);
+        let nsegs = segs.len();
         if cap && mode == 1 {
+            self.vif1_fill(&segs, &mut words, vlen);
+            kt.lap(2);
             self.vif1_words = words.len();
             self.vif1_marks = marks.len();
             self.gsc_vif1(words, marks);
+            kt.lap(3);
         }
+        self.vif1_segs = segs;
         if let Some(t) = tie {
             crate::rc2::tiecap::kick_end(t);
         }
@@ -815,6 +915,25 @@ impl Mem {
         self.vif1_pend = Some([fin, madr, tadr, asr[0], asr[1]]);
         self.dma_due = self.now + self.dma_delay;
         self.set_due(self.dma_due.min(self.tick));
+        kt.done(vlen, nsegs);
+    }
+
+    /// [PC] (speed, b124 K) Cache hint for the tag at `a` (RAM only); reads nothing, changes no value.
+    #[inline(always)]
+    fn prefetch_tag(&self, a: u32) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let o = (a & 0x01ff_fff0) as usize;
+            if a & 0x8000_0000 == 0 && o < RAM {
+                // SAFETY: o < RAM <= self.ram.len(); a prefetch only hints the cache.
+                #[allow(unused_unsafe)]
+                unsafe {
+                    std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(self.ram.as_ptr().add(o) as *const i8)
+                };
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = a;
     }
 
     /// A DMA qword (RAM, or scratchpad when bit 31 is set); no side effects.
@@ -858,6 +977,81 @@ impl Mem {
             let v = self.dma_qw(a.wrapping_add(k * 16));
             out.extend([v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32]);
         }
+    }
+
+    /// [PC] (speed, b118 K2) A captured VIF1 chain's words: the walk's pieces copied in their order (the same words, in the same
+    /// order, as copying each during the walk: `vif1_segs_are_the_old_stream`), with one reserve for the whole stream and the source
+    /// of each piece prefetched by the walk (b124 K2; the REF data a chain points at is mostly not in the cache, and each copy waited for
+    /// its block's first lines). A prefetch changes no value.
+    fn vif1_fill(&self, segs: &[Seg], words: &mut Vec<u32>, vlen: usize) {
+        words.reserve(vlen.saturating_sub(words.len()));
+        // [PC] (speed, b130 V) One reserve covers the whole stream (`vlen`), so the pieces are written through one running pointer:
+        // no per-piece capacity check / `set_len`, and a piece of up to `SMALL_COPY` bytes (the usual 40-word skin-stream block) is
+        // moved by an inline 16-byte loop instead of a `memcpy` call. The same words in the same order as `dma_words` per piece;
+        // scratchpad / wrapping pieces take the `dma_words` path (`vif1_fill_is_the_old_fill`).
+        let mut len = words.len();
+        for s in segs.iter() {
+            match *s {
+                // b131 H2 (review RV130 A1 n5): the room is tested in release builds too (one predictable compare per tag); a
+                // `vlen` short of the walk's real length then takes the checked path (`push`) instead of writing past the buffer.
+                Seg::Tag(a, b) if len + 2 <= vlen => {
+                    // SAFETY: len + 2 <= vlen <= capacity (tested above; vlen was reserved above).
+                    unsafe {
+                        let d = words.as_mut_ptr().add(len);
+                        *d = a;
+                        *d.add(1) = b;
+                    }
+                    len += 2;
+                }
+                Seg::Tag(a, b) => {
+                    // SAFETY: len words are initialised (written above) and len <= capacity.
+                    unsafe { words.set_len(len) };
+                    words.extend([a, b]);
+                    len = words.len();
+                }
+                Seg::Data(src, q) => {
+                    let o = (src & 0x01ff_fff0) as usize;
+                    let n = q as usize * 16;
+                    if src & 0x8000_0000 == 0 && o + n <= RAM && len + n / 4 <= vlen {
+                        // SAFETY: the source is inside the RAM buffer (o + n <= RAM), the destination has room for n / 4 more words
+                        // (len + n / 4 <= vlen <= capacity); the two buffers are disjoint (a Vec and `self.ram`).
+                        unsafe { copy_blocks(self.ram.as_ptr().add(o), words.as_mut_ptr().add(len) as *mut u8, n) };
+                        len += n / 4;
+                    } else {
+                        // SAFETY: len words are initialised (written above) and len <= capacity.
+                        unsafe { words.set_len(len) };
+                        self.dma_words(src, q, words);
+                        len = words.len();
+                    }
+                }
+            }
+        }
+        // SAFETY: words [0, len) were all written above (or by `dma_words`), len <= capacity.
+        unsafe { words.set_len(len) };
+        debug_assert_eq!(words.len(), vlen);
+    }
+
+    /// [PC] (speed, b118 K2) Cache hint for a RAM data piece's first `SEG_PF_BYTES` (scratchpad data is hot); reads nothing.
+    #[inline(always)]
+    fn prefetch_seg(&self, s: Seg) {
+        #[cfg(target_arch = "x86_64")]
+        if let Seg::Data(src, q) = s {
+            let o = (src & 0x01ff_fff0) as usize;
+            if src & 0x8000_0000 == 0 && o < RAM {
+                let end = (o + (q as usize * 16).min(SEG_PF_BYTES)).min(RAM);
+                let mut a = o & !63;
+                while a < end {
+                    // SAFETY: a < RAM <= self.ram.len(), so the pointer stays inside the RAM buffer; a prefetch only hints the cache.
+                    #[allow(unused_unsafe)]
+                    unsafe {
+                        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(self.ram.as_ptr().add(a) as *const i8)
+                    };
+                    a += 64;
+                }
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = s;
     }
 
     /// DISPFB of the displayed read circuit (PMODE EN2 only: circuit 2).
@@ -997,5 +1191,156 @@ impl Mem {
             || (d >> 13) & (d >> 29) & 3 != 0
             || d & 0x8000 != 0;
         (intc, dmac)
+    }
+}
+
+// b126 Q5b (rac-rs#132): the first unmapped access names its reader (`note_fault`).
+#[path = "mem_fault.rs"]
+mod mem_fault;
+
+/// [PC] (speed, b130 V) Pieces up to this size (bytes) are copied by `copy_blocks`' inline loop, bigger ones by `memcpy`.
+const SMALL_COPY: usize = 1024;
+
+/// Copies `n` bytes (a multiple of 16) from `src` to `dst`: an inline 16-byte loop up to `SMALL_COPY`, else `memcpy`.
+///
+/// # Safety
+/// `src..src + n` and `dst..dst + n` must be valid and must not overlap; `n % 16 == 0`.
+#[inline(always)]
+unsafe fn copy_blocks(src: *const u8, dst: *mut u8, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if n <= SMALL_COPY {
+        use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
+        let mut i = 0;
+        while i < n {
+            // SAFETY: i + 16 <= n, so both 16-byte accesses stay inside the caller's ranges (unaligned load / store).
+            unsafe { _mm_storeu_si128(dst.add(i) as *mut __m128i, _mm_loadu_si128(src.add(i) as *const __m128i)) };
+            i += 16;
+        }
+        return;
+    }
+    // SAFETY: the caller's contract (valid, disjoint ranges of n bytes).
+    unsafe { std::ptr::copy_nonoverlapping(src, dst, n) };
+}
+
+// b130 V: find-out timing of the VIF1 kick phases (ORACLE_KICKTIME=1).
+#[path = "mem_kicktime.rs"]
+mod mem_kicktime;
+
+#[cfg(test)]
+#[path = "mem_dma_tests.rs"]
+mod mem_dma_tests;
+
+#[cfg(test)]
+mod vif1_seg_tests {
+    use super::*;
+
+    fn put(m: &mut Mem, a: u32, v: u128) {
+        m.ram[a as usize..a as usize + 16].copy_from_slice(&v.to_le_bytes());
+    }
+    fn tag(q: u32, id: u32, addr: u32, hi: u64) -> u128 {
+        (q as u128 | (id as u128) << 28 | (addr as u128) << 32) | (hi as u128) << 64
+    }
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+    }
+
+    /// b131 H2 (RV130 A1 n5): a `vlen` short of the pieces' real length gives the same words as the right one (the tag and data
+    /// pieces past it take the checked paths; release tests, the debug build's closing assert would name the short count).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn vif1_fill_short_vlen_is_safe_and_the_same() {
+        let mut m = Mem::new();
+        for a in (0x1000u32..0x3000).step_by(16) {
+            put(&mut m, a, (a as u128) * 0x0003_0005_0007_0009_000b_000d_000f_0011 + 7);
+        }
+        let segs = [Seg::Tag(1, 2), Seg::Data(0x1000, 3), Seg::Tag(3, 4), Seg::Data(0x1400, 40), Seg::Tag(5, 6), Seg::Data(0x2000, 1)];
+        let full = 2 + 12 + 2 + 160 + 2 + 4;
+        let mut want = vec![9u32];
+        m.vif1_fill(&segs, &mut want, 1 + full);
+        assert_eq!(want.len(), 1 + full);
+        for short in [0usize, 1, 3, 15, 17, 100, full] {
+            let mut got = vec![9u32];
+            m.vif1_fill(&segs, &mut got, short);
+            assert_eq!(got, want, "vlen {short}");
+        }
+    }
+
+    /// `le_get` / `le_put` are the old zero-padded `copy_from_slice` forms for every length 0..=8.
+    #[test]
+    fn le_get_put_are_the_old_copies() {
+        let src: Vec<u8> = (0..8u8).map(|i| 0x91u8.wrapping_add(i.wrapping_mul(0x17))).collect();
+        let v = 0x0123_4567_89ab_cdefu64;
+        for n in 0..=8 {
+            let mut b = [0u8; 8];
+            b[..n].copy_from_slice(&src[..n]);
+            assert_eq!(le_get(&src[..n]), u64::from_le_bytes(b), "get {n}");
+            let (mut x, mut y) = ([0x5au8; 8], [0x5au8; 8]);
+            x[..n].copy_from_slice(&v.to_le_bytes()[..n]);
+            le_put(&mut y[..n], v);
+            assert_eq!(x, y, "put {n}");
+        }
+    }
+
+    /// One captured chain (normal head, CNT, a long REF, a scratchpad REF, CALL / RET, REFE end): the words and marks are the old
+    /// walk's (each piece copied while it was walked), written out here from the chain; twice on one Mem (the scratch is reused).
+    #[test]
+    fn vif1_segs_are_the_old_stream() {
+        for tte in [false, true] {
+            let mut m = Mem::new();
+            let (tx, rx) = std::sync::mpsc::channel();
+            m.gsq = Some(tx);
+            for a in (0x1000u32..0x8000).step_by(16) {
+                put(&mut m, a, (a as u128) * 0x0001_0003_0005_0007_0009_000b_000d_000f + 1);
+            }
+            for (i, b) in m.spr.iter_mut().enumerate() {
+                *b = (i * 13 + 5) as u8;
+            }
+            let chain = [
+                (0x1000, tag(2, 1, 0, 0x1111_0000_2222_0001)),
+                (0x1030, tag(40, 3, 0x5000, 0x1111_0000_2222_0002)),
+                (0x1040, tag(2, 3, 0x8000_0100, 0x1111_0000_2222_0003)),
+                (0x1050, tag(1, 5, 0x2000, 0x1111_0000_2222_0004)),
+                (0x2000, tag(1, 6, 0, 0x1111_0000_2222_0005)),
+                (0x1070, tag(1, 0, 0x7000, 0x1111_0000_2222_0006)),
+            ];
+            for &(a, t) in &chain {
+                put(&mut m, a, t);
+            }
+            let ram = |m: &Mem, a: usize, q: usize| words(&m.ram[a..a + q * 16]);
+            let mut exp = ram(&m, 0x4000, 2);
+            let mut emk = vec![(0usize, 0u32)];
+            let blocks: [(u32, Vec<u32>); 6] = [
+                (0x1000, ram(&m, 0x1010, 2)),
+                (0x1030, ram(&m, 0x5000, 40)),
+                (0x1040, words(&m.spr[0x100..0x120])),
+                (0x1050, ram(&m, 0x1060, 1)),
+                (0x2000, ram(&m, 0x2010, 1)),
+                (0x1070, ram(&m, 0x7000, 1)),
+            ];
+            for (ta, data) in &blocks {
+                if tte {
+                    emk.push((exp.len(), 2));
+                    let t = chain.iter().find(|c| c.0 == *ta).unwrap().1;
+                    exp.extend([(t >> 64) as u32, (t >> 96) as u32]);
+                }
+                emk.push((exp.len(), 0));
+                exp.extend(data);
+            }
+            for _ in 0..2 {
+                m.set_hw32(VIF1 + 0x10, 0x4000);
+                m.set_hw32(VIF1 + 0x20, 2);
+                m.set_hw32(VIF1 + 0x30, 0x1000);
+                m.wr(VIF1, (0x105 | if tte { 0x40 } else { 0 }) as u64, 4);
+                match rx.try_recv() {
+                    Ok(crate::gs::Job::Vif1(w, mk, _)) => {
+                        assert_eq!(w, exp, "tte {tte}");
+                        assert_eq!(mk, emk, "tte {tte}");
+                    }
+                    _ => panic!("no VIF1 job"),
+                }
+                assert_eq!(m.vif1_pend.map(|p| p[2]), Some(0x1080));
+                m.vif1_pend = None;
+            }
+        }
     }
 }

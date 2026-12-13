@@ -7,6 +7,9 @@
 //! radius and ground plane of each) go to the terrain's hole test only while it is drawn ([b90] K2: `crater_step`, run by
 //! prepare.rs before the level pass, so the holes and the bowl change in the same frame).
 use super::super::*;
+
+/// [b128 X] the replay of the blended moby texels over the layer (RV127_A m1).
+pub(super) mod replay;
 use super::crater_mesh::CraterU;
 use super::gpu::GroundEnv;
 use super::layer_job::{CraterDone, CraterJob, LayerBufs, LayerJob};
@@ -55,6 +58,8 @@ pub(super) struct LayerRes {
 	/// [b90] K2 / K3 (review 89 A-m1, A-m2): this frame's `crater_step` wrote `crows` into the terrain's hole rows, so this frame's
 	/// `draw_layer` draws the crater mesh (taken there: hole and bowl in the same frame, per split-view half).
 	cut: bool,
+	/// [b128 X] the mask / restore pipelines of the blend replay over the layer (replay.rs), made at its first frame.
+	replay: Option<replay::Replay>,
 }
 
 /// The level's texture side the layer samples (D2f): the texture bind group layout (group 1) and the scene's bind groups by slot key.
@@ -99,7 +104,8 @@ impl LayerRes {
 		let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("snow layer"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 		let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("snow layer"), bind_group_layouts: &[Some(&layout), Some(tex_layout)], immediate_size: 0 });
 		let samples = msaa();
-		let depth = Some(wgpu::DepthStencilState { format: depth_format, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() });
+		// [b128 X] both mark the stencil of every sample they draw (replay.rs `MARK`; read only by the blend replay of a snow-layer frame).
+		let depth = Some(wgpu::DepthStencilState { format: depth_format, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: replay::mark(), bias: Default::default() });
 		let vtx = [Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4] })];
 		let make = |label: &str, vs: &str, fs: &str, blend: Option<wgpu::BlendState>| {
 			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -121,7 +127,7 @@ impl LayerRes {
 			alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
 		};
 		let cpipe = make("sand craters", "vs_crater", "fs_crater", Some(over));
-		LayerRes { key: (format, depth_format, samples), pipe, cpipe, layout, ubuf, sampler, bind: None, mesh: LayerBufs::default(), craters: LayerBufs::default(), cjob: None, crows: CraterU::ZERO, crows_next: None, cpending: None, cut: false }
+		LayerRes { key: (format, depth_format, samples), pipe, cpipe, layout, ubuf, sampler, bind: None, mesh: LayerBufs::default(), craters: LayerBufs::default(), cjob: None, crows: CraterU::ZERO, crows_next: None, cpending: None, cut: false, replay: None }
 	}
 
 	/// No crater mesh: nothing drawn, nothing copied, no rows; answers in flight are dropped.
@@ -148,7 +154,7 @@ fn uniform(env: &GroundEnv<'_>, u: &Uniforms, clock: f32, depth: f32, range: f32
 	r.push(u.fog);
 	r.push([l[0], l[1], l[2], t("gfx_lit", 0.7)]);
 	r.push([depth, range, origin[0], origin[1]]);
-	r.push([t("gfx_layer_spark", 0.8), t("gfx_layer_ao", 0.6), t("gfx_layer_rim", 0.08), t("gfx_layer_noise", 0.02)]);
+	r.push([t("gfx_layer_spark", 0.8), t("gfx_layer_ao", 0.6), t("gfx_layer_rim", 0.06), t("gfx_layer_noise", 0.02)]);
 	let mut b: Vec<u8> = bytemuck::cast_slice(&r).to_vec();
 	let n = (super::tiles::RING * super::tiles::RING) as usize;
 	let mut ring = ring.to_vec();
@@ -349,9 +355,92 @@ impl GroundFx {
 	}
 }
 
+impl GroundFx {
+	/// [PC] b126 Q8d/Q8e: the snow layer will draw this frame (the gates of `draw_layer`), so the level pass copies its depth before
+	/// the layer for the particle pass (partfx/pre_depth.rs). `groups` = the level has bind groups (`draw_layer`'s `tex.groups`).
+	/// Sand levels (no layer) and craters alone never copy.
+	pub(in crate::viewer) fn layer_depth_due(&self, surf: &super::Surface, warp: bool, groups: bool) -> bool {
+		let surf_ok = !surf.is_empty() && surf.id == self.surface && groups;
+		let fx_ok = crate::splitview::fx(true) && !super::super::pipe_guard::off(super::super::pipe_guard::Effect::Snow);
+		let mesh = self.layer_gpu.as_ref().is_some_and(|r| r.mesh.shown() || !r.mesh.idle());
+		copy_needed(crate::snow_option::level(), warp, surf_ok, fx_ok, self.has_snow, crate::ground_tune::get().snow_depth_m(), mesh)
+	}
+
+	/// [b127 GX] Whether the level pass draws the blended moby texels after the ground this frame (gpu/draw/pass_world/blend.rs):
+	/// when the snow layer (`layer_depth_due`) or a sand crater mesh draws, both paint the ground over anything blended before them.
+	pub(in crate::viewer) fn blend_after_ground(&self, surf: &super::Surface, warp: bool, groups: bool) -> bool {
+		let craters = self.layer_gpu.as_ref().is_some_and(|r| r.craters.shown());
+		let surf_ok = !surf.is_empty() && surf.id == self.surface && groups;
+		let fx_ok = crate::splitview::fx(true) && !super::super::pipe_guard::off(super::super::pipe_guard::Effect::Snow);
+		self.layer_depth_due(surf, warp, groups) || blend_late(crate::snow_option::level(), warp, surf_ok, fx_ok, craters)
+	}
+}
+
+impl GroundFx {
+	/// [b128 X] The stencil reference the level tail sets before the ground on a snow-layer frame (replay.rs step 1: the layer and the
+	/// crater mesh write it into every sample they draw).
+	pub(in crate::viewer) fn replay_reference(&self) -> u32 {
+		replay::MARK
+	}
+
+	/// [b128 X] Step 2 of the blend replay (replay.rs): depth 0 on every sample the layer / crater mesh did not mark this frame. False =
+	/// no layer resources or the replay's pipelines were refused (`pipe_guard`): the caller replays nothing.
+	pub(in crate::viewer) fn replay_mask(&mut self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>) -> bool {
+		let Some(res) = self.layer_gpu.as_mut() else { return false };
+		if res.replay.is_none() {
+			let (format, depth_format, samples) = res.key;
+			res.replay = super::super::pipe_guard::guard(device, super::super::pipe_guard::Effect::Snow, || replay::Replay::new(device, format, depth_format, samples));
+		}
+		let Some(r) = res.replay.as_ref() else { return false };
+		r.mask(pass);
+		true
+	}
+
+	/// [b128 X] Step 4: the depth copy `copy` back on every unmarked sample (after `replay_mask` answered true).
+	pub(in crate::viewer) fn replay_restore(&mut self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, copy: &wgpu::TextureView) {
+		if let Some(r) = self.layer_gpu.as_mut().and_then(|res| res.replay.as_mut()) {
+			r.restore(device, pass, copy);
+		}
+	}
+}
+
+/// The crater half of `blend_after_ground`: Snow & sand on, no warp, the listed surface, the effect allowed, a crater mesh shown.
+fn blend_late(level: u8, warp: bool, surf_ok: bool, fx_ok: bool, craters: bool) -> bool {
+	level != 0 && !warp && surf_ok && fx_ok && craters
+}
+
+/// The pure decision of `layer_depth_due`: Snow & sand on, no warp, the listed surface, the effect allowed, a snow layer of some
+/// depth and a mesh shown (or being copied in).
+fn copy_needed(level: u8, warp: bool, surf_ok: bool, fx_ok: bool, has_snow: bool, depth_m: f32, mesh: bool) -> bool {
+	level != 0 && !warp && surf_ok && fx_ok && has_snow && depth_m > 0.0 && mesh
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_depth_copy_needs_every_gate() {
+		assert!(copy_needed(2, false, true, true, true, 0.3, true), "all on: copied");
+		assert!(!copy_needed(0, false, true, true, true, 0.3, true), "Snow & sand off");
+		assert!(!copy_needed(2, true, true, true, true, 0.3, true), "warp");
+		assert!(!copy_needed(2, false, false, true, true, 0.3, true), "another surface");
+		assert!(!copy_needed(2, false, true, false, true, 0.3, true), "effect refused / split half");
+		assert!(!copy_needed(2, false, true, true, false, 0.3, true), "sand level: no layer");
+		assert!(!copy_needed(2, false, true, true, true, 0.0, true), "snowdepth 0");
+		assert!(!copy_needed(2, false, true, true, true, 0.3, false), "no mesh yet");
+	}
+
+	/// [b127 GX] A shown crater mesh alone (a sand level: no layer, no copy) also moves the blends after the ground.
+	#[test]
+	fn a_crater_mesh_moves_the_blends_after_the_ground() {
+		assert!(blend_late(2, false, true, true, true), "crater shown");
+		assert!(!blend_late(2, false, true, true, false), "no crater shown");
+		assert!(!blend_late(0, false, true, true, true), "Snow & sand off");
+		assert!(!blend_late(2, true, true, true, true), "warp");
+		assert!(!blend_late(2, false, false, true, true), "another surface");
+		assert!(!blend_late(2, false, true, false, true), "effect refused / split half");
+	}
 
 	#[test]
 	fn the_layer_shader_validates() {

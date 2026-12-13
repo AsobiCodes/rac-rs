@@ -21,13 +21,18 @@
 //!
 //! Input reaches the worker in `FieldIn::mc` (recorded and replayed with the pad).
 use ee_oracle::cpu::Cpu;
+use rac_engine::camera_turn::{MOUSE, ROTATE_RATE, TILT_STEP};
+use rac_engine::modcam_pose::{self, add3, cross3, dot3, len3, scale3, sstep, sub, wrap};
+pub use rac_engine::modcam_pose::rows;
+#[cfg(test)]
+pub use rac_engine::modcam_pose::eye;
 use ee_oracle::rec::{register_hand, Hand};
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use crate::{fmath::Fm, retail::disc::va};
 pub mod classic;
 mod handback;
 pub mod shoulder;
-pub(crate) mod stamps; mod water_path; pub mod fp_look; pub mod late_look; pub mod steady;
+pub(crate) mod stamps; mod water_path; pub mod fp_look; pub mod late_look; pub mod steady; mod lvs_jp; mod late_walls;
 pub mod sticks;
 use stamps::{seg_clean, seg_mask};
 
@@ -276,18 +281,18 @@ impl Lv {
 
 /// The row of the running level (every one of the 19 overlays), from the level byte or, failing that, from the pc.
 fn lv_of(level: u32) -> Option<&'static Lv> {
-	(*crate::retail::disc::pick(&LVS, &LVS_USA)).get(level as usize)
+	(*crate::retail::disc::pick3(&LVS, &LVS_USA, &lvs_jp::LVS_JP)).get(level as usize)
 }
 
 /// The row whose hand entry (`at`) is the running pc: a recompiled prologue calls the hand with `c.pc == entry`; the
 /// follow entries and the attack entries are pairwise distinct across the 19 levels [C wg_modcam_plan.md section 1].
 fn lv_here(c: &Cpu, at: fn(&Lv) -> u32) -> Option<&'static Lv> {
-	let l = c.mem.ram[0x15ed84] as usize; // level byte (Machine::level)
-	(*crate::retail::disc::pick(&LVS, &LVS_USA)).get(l).filter(|lv| at(lv) == c.pc).or_else(|| (*crate::retail::disc::pick(&LVS, &LVS_USA)).iter().find(|lv| at(lv) == c.pc))
+	let l = c.mem.ram[va(0x15ed84usize)] as usize; // level byte (Machine::level)
+	(*crate::retail::disc::pick3(&LVS, &LVS_USA, &lvs_jp::LVS_JP)).get(l).filter(|lv| at(lv) == c.pc).or_else(|| (*crate::retail::disc::pick3(&LVS, &LVS_USA, &lvs_jp::LVS_JP)).iter().find(|lv| at(lv) == c.pc))
 }
 /// Log only (RAC_AIM_LOG, the camera-speed proof): the follow camera's position, Novalis 0x1671c0 plus the level's shift.
 pub fn cam_pos_diag(m: &ee_oracle::Machine) -> [f32; 3] {
-	lv_of(m.rd8(0x15ed84) as u32).map_or([0.0; 3], |lv| m.rdv3(lv.g(0x1671c0)))
+	lv_of(m.rd8(va(0x15ed84u32)) as u32).map_or([0.0; 3], |lv| m.rdv3(lv.g(0x1671c0)))
 }
 fn follow_any(c: &mut Cpu) -> bool {
 	lv_here(c, |l| l.follow).is_some_and(|lv| follow(c, lv))
@@ -350,9 +355,6 @@ const DIST: f32 = 5.64;
 const ZOOM: (f32, f32) = (1.5, 14.0);
 const PITCH: (f32, f32) = (-0.5, 1.3);
 const START_PITCH: f32 = 0.35;
-const TILT_STEP: f32 = 0.0305;
-const ROTATE_RATE: f32 = 0.022_689_3;
-const MOUSE: f32 = 0.003;
 const FOLLOW: f32 = 0.35;
 const RELEASE: f32 = 0.1;
 const MIN_LEN: f32 = 0.2;
@@ -505,38 +507,6 @@ fn wv(cpu: &mut Cpu, a: u32, v: [f32; 3]) {
 		wf(cpu, a + 4 * i as u32, *x);
 	}
 }
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn len3(a: [f32; 3]) -> f32 {
-	(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
-}
-fn wrap(a: f32) -> f32 {
-	let t = std::f32::consts::TAU;
-	let mut a = a % t;
-	if a > std::f32::consts::PI {
-		a -= t;
-	} else if a < -std::f32::consts::PI {
-		a += t;
-	}
-	a
-}
-
-/// Camera rows for a view yaw / pitch (pitch > 0 looks down), the convention `retail::read_cam` / basis_euler read
-/// back: row0 forward, row1 left, row2 up (euler = [r1.z atan2 r2.z, asin(-r0.z), r0.y atan2 r0.x]).
-pub fn rows(yaw: f32, pitch: f32) -> [[f32; 3]; 3] {
-	let (sy, cy) = yaw.fsin_cos();
-	let (sp, cp) = pitch.fsin_cos();
-	[[cy * cp, sy * cp, -sp], [-sy, cy, 0.0], [cy * sp, sy * sp, cp]]
-}
-
-/// The eye for a pivot, view yaw / pitch and boom length.
-#[cfg(test)]
-pub fn eye(pivot: [f32; 3], yaw: f32, pitch: f32, len: f32) -> [f32; 3] {
-	let f = rows(yaw, pitch)[0];
-	[pivot[0] - f[0] * len, pivot[1] - f[1] * len, pivot[2] - f[2] * len]
-}
-
 /// The orbit frame: yaw is measured from `a` toward `b`, pitch toward `u` (hero up), `b = u x a`. On flat ground (`u` = world z,
 /// `a` = world x) it is the world frame and every formula below is the plain `rows` / `eye` (bit-exact with the old camera).
 /// On a magnetic wall retail's smoothed hero up (0x167230, camera.md) turns away from z: the mouse then orbits Ratchet's own up
@@ -550,12 +520,6 @@ pub struct Frame {
 
 pub const FLAT: Frame = Frame { a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], u: [0.0, 0.0, 1.0] };
 
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 fn unit3(a: [f32; 3]) -> [f32; 3] {
 	let l = len3(a).max(1e-12);
 	[a[0] / l, a[1] / l, a[2] / l]
@@ -590,16 +554,12 @@ impl Frame {
 		if self.flat() {
 			return rows(yaw, pitch);
 		}
-		let (sy, cy) = yaw.fsin_cos();
-		let (sp, cp) = pitch.fsin_cos();
-		let comb = |x: f32, y: f32, z: f32| [self.a[0] * x + self.b[0] * y + self.u[0] * z, self.a[1] * x + self.b[1] * y + self.u[1] * z, self.a[2] * x + self.b[2] * y + self.u[2] * z];
-		[comb(cy * cp, sy * cp, -sp), comb(-sy, cy, 0.0), comb(cy * sp, sy * sp, cp)]
+		modcam_pose::orbit_rows(self.a, self.b, self.u, yaw, pitch)
 	}
 
 	/// The eye for a pivot, yaw / pitch and boom length (`eye` on flat ground).
 	pub fn eye(&self, pivot: [f32; 3], yaw: f32, pitch: f32, len: f32) -> [f32; 3] {
-		let f = self.rows(yaw, pitch)[0];
-		[pivot[0] - f[0] * len, pivot[1] - f[1] * len, pivot[2] - f[2] * len]
+		modcam_pose::eye_from_forward(pivot, self.rows(yaw, pitch)[0], len)
 	}
 
 	/// `p` moved `k` along hero up.
@@ -616,17 +576,7 @@ impl Frame {
 /// on the ground and whenever the vector is not a unit vector (level load); snapped to exactly z within 1e-4 so flat ground runs
 /// the unchanged formulas.
 fn hero_up(c: &mut Cpu, lv: &Lv) -> [f32; 3] {
-	let u = rv(c, lv.g(0x167230));
-	let l = len3(u);
-	if !l.is_finite() || (l - 1.0).abs() > 0.1 {
-		return [0.0, 0.0, 1.0];
-	}
-	let u = [u[0] / l, u[1] / l, u[2] / l];
-	if len3(sub(u, [0.0, 0.0, 1.0])) < 1e-4 {
-		[0.0, 0.0, 1.0]
-	} else {
-		u
-	}
+	modcam_pose::clean_up(rv(c, lv.g(0x167230)))
 }
 
 /// Every register a nested retail call may change (the follow update's results stay as retail left them).
@@ -678,8 +628,8 @@ fn why_retail(c: &mut Cpu, lv: &Lv, rec: u32) -> Option<String> {
 	let class = c.mem.rd16(rec + 0x86) as i16;
 	let blend = c.mem.rd32(lv.blend());
 	let mode = c.mem.rd32(va(GAME_MODE));
-	let cam = c.mem.rd8(HERO_CAM);
-	let hs = c.mem.rd32(HERO_STATE);
+	let cam = c.mem.rd8(va(HERO_CAM));
+	let hs = c.mem.rd32(va(HERO_STATE));
 	if mode != 0 {
 		Some(format!("game mode {mode}"))
 	} else if c.mem.rd32(lv.gate()) != 0 {
@@ -692,7 +642,7 @@ fn why_retail(c: &mut Cpu, lv: &Lv, rec: u32) -> Option<String> {
 		Some(format!("hero camera mode {cam}"))
 	} else if GATE_STATES.contains(&hs) {
 		Some(format!("hero state {hs:#x}"))
-	} else if c.mem.rd8(BODY_FORM) == 2 {
+	} else if c.mem.rd8(va(BODY_FORM)) == 2 {
 		Some("giant clank".into())
 	} else {
 		None
@@ -721,8 +671,7 @@ fn write_rows(c: &mut Cpu, rec: u32, e: [f32; 3], r: &[[f32; 3]; 3]) {
 
 /// Yaw / pitch of the record's rows (retail.rs read_cam convention).
 fn rec_angles(c: &mut Cpu, rec: u32) -> (f32, f32) {
-	let r0 = rv(c, rec);
-	(r0[1].fatan2(r0[0]), (-r0[2]).clamp(-1.0, 1.0).fasin())
+	modcam_pose::forward_angles(rv(c, rec))
 }
 
 struct Guard;
@@ -965,38 +914,16 @@ impl Dy {
 	};
 }
 
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
-	[a[0] * k, a[1] * k, a[2] * k]
-}
-fn sstep(x: f32) -> f32 {
-	let x = x.clamp(0.0, 1.0);
-	x * x * (3.0 - 2.0 * x)
-}
-/// The share of the way to a goal one field covers with a first-order lag of `tau` seconds.
+// The disc determines the duration of a field. Keep that choice out of the engine math.
 fn k_of(tau: f32) -> f32 {
-	if tau <= 1e-4 {
-		1.0
-	} else {
-		1.0 - (-dt() / tau).fexp()
-	}
+	modcam_pose::k_of(dt(), tau)
 }
-/// One field of a critically damped spring on the offset `y` (velocity `v`) from its goal, smoothing time `ts` (w = 2 / ts, the
-/// exact solution, so no overshoot and no step-size trouble): (y, v) afterwards.
 fn crit(y: f32, v: f32, ts: f32) -> (f32, f32) {
-	let w = 2.0 / ts.max(0.02);
-	let e = (-w * dt()).fexp();
-	let t = v + w * y;
-	((y + t * dt()) * e, (v - w * t * dt()) * e)
+	modcam_pose::crit(dt(), y, v, ts)
 }
-/// A stick axis `tgt` ramped from `r`: up at `ramp_up` full deflections a second, down (or through zero) at `ramp_dn`.
 fn ramp1(r: f32, tgt: f32) -> f32 {
 	let t = tune();
-	let rate = if tgt.abs() > r.abs() && tgt * r >= 0.0 { t.ramp_up } else { t.ramp_dn };
-	let m = rate * dt();
-	r + (tgt - r).clamp(-m, m)
+	modcam_pose::ramp1(dt(), r, tgt, t.ramp_up, t.ramp_dn)
 }
 
 /// Every field, before the camera moves: the hero's velocity, jump / fall state, the idle time (`input` = the camera was used).
@@ -1020,7 +947,7 @@ fn dyn_track(c: &mut Cpu, st: &mut St, fr: &Frame, hero: [f32; 3], hero_goal: [f
 	d.speed = dot3(d.hv, fr.a).fhypot(dot3(d.hv, fr.b));
 	d.vz = dot3(d.hv, fr.u);
 	// A jump or fall state with no ground contact; two fields in a row (a bump on a slope is not a jump).
-	let flying = matches!(c.mem.rd32(HERO_GROUP), 2 | 4) && c.mem.rd16(HERO_AIRBORNE) != 0;
+	let flying = matches!(c.mem.rd32(va(HERO_GROUP)), 2 | 4) && c.mem.rd16(va(HERO_AIRBORNE)) != 0;
 	d.air = if flying { d.air.saturating_add(1) } else { 0 };
 	d.is_air = d.air >= 2;
 	if d.air == 0 {
@@ -1274,7 +1201,7 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 	let fresh = st.level != lv.level;
 	st.ran = st.field;
 	st.level = lv.level;
-	let hero = rv(c, HERO_POS);
+	let hero = rv(c, va(HERO_POS));
 	// Respawn / teleport: no blend from the old place; seed from retail's new pose (retail resets its camera there).
 	let jumped = !fresh && len3(sub(hero, st.hero_last)) > JUMP;
 	st.hero_last = hero;
@@ -1348,7 +1275,7 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 	// modcam_turn.rs: the worker already gave the controller's stick the mouse's sign.
 	let inp = st.inp;
 	let rs = super::modcam_turn::stick_axes([st.rstick[0], st.rstick[1]]);
-	let (lr, ud) = (if c.mem.rd8(OPT_LR) == 0 { -1.0 } else { 1.0 }, if c.mem.rd8(OPT_UD) == 0 { -1.0 } else { 1.0 });
+	let (lr, ud) = (if c.mem.rd8(va(OPT_LR)) == 0 { -1.0 } else { 1.0 }, if c.mem.rd8(va(OPT_UD)) == 0 { -1.0 } else { 1.0 });
 	// Camera speed row = the stick's factor, Mouse speed row = the mouse's (pcext.rs camopts / mousespeed): percent / 50, 1.0 until set.
 	let (mouse_k, stick_k) = (super::pcext::mousespeed_scale(), super::pcext::camspeed_scale());
 	// Dynamic: the mouse stays direct, the right stick ramps up (a gentle acceleration; keys Q/E Z/X ramp too).
@@ -1363,7 +1290,7 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 	st.dist = (st.dist - inp.zoom as f32 * 0.5).clamp(ZOOM.0, ZOOM.1);
 	// Aim mode (RMB): the mouse keeps turning the camera as it does without RMB; nothing is picked or framed.
 	// Aim mode is a ground feature: on a magnetic wall retail stows the guns (0x1413fc) and the facing / aim yaw words are world-z.
-	st.aiming = classic::aim_mode(inp.aim, super::pcext::strafe_on(), flat, c.mem.rd8(BODY_FORM));
+	st.aiming = classic::aim_mode(inp.aim, super::pcext::strafe_on(), flat, c.mem.rd8(va(BODY_FORM)));
 	if st.aiming != st.aim_logged {
 		st.aim_logged = st.aiming;
 		eprintln!("retail: modcam aim {} (field {})", if st.aiming { "on" } else { "off" }, st.field);
@@ -1380,9 +1307,7 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 			st.pitch = st.pitch.clamp(PITCH.0, PITCH.1);
 		}
 	}
-	if st.aiming {
-		face(c, st, st.yaw);
-	}
+	if st.aiming { face(c, st, st.yaw); }
 	if dynamic && !steady::cam_aim(st) && st.aim_t == 0 {
 		dyn_follow(st, &fr, piv);
 	} else {
@@ -1466,6 +1391,8 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 		(st.len + shoulder::release(st)).min(safe)
 	};
 	st.tr = [base, safe, rise_goal];
+	// [b129 C2] Then the late look's walls from the same pivot (RAM-neutral tests, mouse players only):
+	late_walls::after_boom(c, st, &fr, (pivot_r, pitch, goal_len, dynamic), &mut |c, a, b| stamps::seg_clean(c, lv, a, b));
 	let e = fr.eye(pivot_r, st.yaw, pitch, st.len);
 	let (ry, rp) = st.look_off.apply(st.yaw, pitch);
 	st.last_rows = write_pose(c, rec, e, &fr, ry, rp);
@@ -1491,13 +1418,13 @@ fn step(c: &mut Cpu, lv: &'static Lv, rec: u32, st: &mut St) {
 /// (2 / 0x73, before the skid or stand starts) and in the first standing field (the hero
 /// commit drew the old yaw before the facing above was set). Draw only: logic keeps retail's skid and flip.
 fn face(c: &mut Cpu, st: &St, want: f32) {
-	let st_hero = c.mem.rd32(HERO_STATE);
+	let st_hero = c.mem.rd32(va(HERO_STATE));
 	let idle = st.lstick.iter().all(|&v| (v as i32 - 128).abs() < 40);
 	let strafe = *{ static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); S.get_or_init(|| std::env::var("RAC_MODCAM_STRAFE").map_or(true, |v| v != "0")) };
-	let m = c.mem.rd32(HERO_MOBY) & 0x01ff_ffff;
+	let m = c.mem.rd32(va(HERO_MOBY)) & 0x01ff_ffff;
 	if idle && matches!(st_hero, 0 | 0x1e) {
-		wf(c, HERO_YAW, wrap(want));
-		wf(c, HERO_WISH, wrap(want));
+		wf(c, va(HERO_YAW), wrap(want));
+		wf(c, va(HERO_WISH), wrap(want));
 		if strafe && m != 0 {
 			wf(c, m + 0x48, wrap(want));
 		}
@@ -1516,9 +1443,9 @@ fn attack(c: &mut Cpu, lv: &'static Lv) -> bool {
 	IN_ATK.store(false, Ordering::SeqCst);
 	ATK_RUNS.fetch_add(1, Ordering::Relaxed);
 	let Ok(st) = ST.lock() else { return true };
-	if classic::drives(&st) && st.aiming && st.live && st.level == lv.level && c.mem.rd32(ATK_TARGET) & 0x01ff_ffff == 0 {
-		c.mem.wr32(ATK_STICK, 1);
-		wf(c, ATK_YAW, wrap(st.yaw));
+	if classic::drives(&st) && st.aiming && st.live && st.level == lv.level && c.mem.rd32(va(ATK_TARGET)) & 0x01ff_ffff == 0 {
+		c.mem.wr32(va(ATK_STICK), 1);
+		wf(c, va(ATK_YAW), wrap(st.yaw));
 	}
 	true
 }
@@ -1558,7 +1485,7 @@ pub fn aim_cam() -> Option<AimCam> {
 /// Retail's segment test (seg_collide of the running level) from `a` to `b` with `mask`: the contact point and the moby hit
 /// (0 = terrain). Side effects on game state and every register are undone, so a hand may call it mid-function.
 pub fn cast(c: &mut Cpu, a: [f32; 3], b: [f32; 3], mask: u32) -> Option<([f32; 3], u32)> {
-	let lv = lv_of(c.mem.ram[0x15ed84] as u32)?;
+	let lv = lv_of(c.mem.ram[va(0x15ed84usize)] as u32)?;
 	let regs = Regs::save(c);
 	let hit = seg_mask(c, lv, a, b, mask);
 	let moby = HIT_MOBY.load(Ordering::Relaxed);
@@ -1579,7 +1506,7 @@ pub fn pre_field(m: &mut ee_oracle::Machine, fin: &super::FieldIn) {
 		// word this code set, or the guns keep the last aim yaw for the session.
 		if let Ok(mut st) = ST.lock() {
 			if st.aim_poked {
-				m.cpu.mem.wr32(AIM_ON, 0);
+				m.cpu.mem.wr32(va(AIM_ON), 0);
 				st.aim_poked = false;
 			}
 		}
@@ -1601,11 +1528,11 @@ pub fn pre_field(m: &mut ee_oracle::Machine, fin: &super::FieldIn) {
 	if aiming {
 		// Retail's manual-aim override: the gun updaters read 0x14060c instead of the hero-forward yaw as the shot and
 		// target-search direction (their own search and green reticle run on it).
-		m.cpu.mem.wr32(AIM_ON, 1);
-		m.cpu.mem.wr32(AIM_YAW, wrap(st.yaw).to_bits());
+		m.cpu.mem.wr32(va(AIM_ON), 1);
+		m.cpu.mem.wr32(va(AIM_YAW), wrap(st.yaw).to_bits());
 		st.aim_poked = true;
 	} else if st.aim_poked {
-		m.cpu.mem.wr32(AIM_ON, 0);
+		m.cpu.mem.wr32(va(AIM_ON), 0);
 		st.aim_poked = false;
 	}
 }

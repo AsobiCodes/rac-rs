@@ -41,6 +41,9 @@ pub struct Shell {
 	pub site_label: String,
 	pub site: String,
 	pub bolts: String,
+	/// [b127] No prev / next tab keys beside the tabs: a page whose L1 / R1 do something else (Quick Select turns its ring).
+	/// Modern 2.0 only (the 1.0 shell draws no tab keys).
+	pub no_tab_keys: bool,
 }
 
 /// The header placed.
@@ -100,25 +103,38 @@ fn right_block(sh: &Shell, m: &dyn TextMeasure) -> (Rect, f32) {
 	(chip, chip.x - 22.0 - site_w)
 }
 
-fn tabs_width(s: &PageScreen, m: &dyn TextMeasure, px: f32) -> f32 {
-	s.menu.iter().map(|b| run_width(m, FontRole::Condensed, px, &upper(&b.text), TAB_TRACK) + 2.0 * TAB_PAD).sum()
+/// Both skins measure the same labels they draw. A full localized bar
+/// first spends its outer padding, then its font range. Only oversized
+/// runs beyond that budget need the text renderer's width limit.
+pub(super) fn fit_tabs(s: &PageScreen, m: &dyn TextMeasure, available: f32, size: f32, min: f32, track: f32, pad: f32) -> (f32, f32, f32) {
+	let space = available.max(0.0);
+	let width = |px| s.menu.iter().map(|b| run_width(m, FontRole::Condensed, px, &upper(&b.text), track)).sum::<f32>();
+	let sides = 2.0 * s.menu.len() as f32;
+	let text = width(size);
+	if sides == 0.0 || text + sides * pad <= space { return (size, pad, 1.0); }
+	let pad = (pad * space / (text + sides * pad)).max(4.0).min(pad);
+	let pad = pad.min(((space - text * min / size) / sides).max(4.0)).min(space / sides);
+	let room = (space - sides * pad).max(0.0);
+	let px = if text > 0.0 { (size * room / text).clamp(min, size) } else { size };
+	let measured = width(px);
+	let scale = if measured > room { room / measured } else { 1.0 };
+	(px, pad, scale)
 }
 
 /// The tabs left to right from x 48, at `TAB_PX` or smaller when they would run into the site block; and the size used.
 pub fn tab_boxes(s: &PageScreen, sh: &Shell, m: &dyn TextMeasure) -> (Vec<MenuBox>, f32) {
 	let avail = right_block(sh, m).1 - 24.0 - 48.0;
-	let full = tabs_width(s, m, TAB_PX);
-	let px = if full <= avail { TAB_PX } else { (TAB_PX * avail / full).max(TAB_MIN_PX) };
+	let (px, pad, factor) = fit_tabs(s, m, avail, TAB_PX, TAB_MIN_PX, TAB_TRACK, TAB_PAD);
 	let mut x = 48.0;
 	let boxes = s
 		.menu
 		.iter()
 		.map(|b| {
 			let t = upper(&b.text);
-			let w = run_width(m, FontRole::Condensed, px, &t, TAB_TRACK) + 2.0 * TAB_PAD;
+			let w = factor * run_width(m, FontRole::Condensed, px, &t, TAB_TRACK) + 2.0 * pad;
 			let rect = Rect::new(x, TAB_Y, w, TAB_H);
 			x += w;
-			MenuBox { rect, bar: Rect::new(rect.x + TAB_PAD, rect.bottom() - 3.0, w - 2.0 * TAB_PAD, 3.0), text: line(&t, rect.x + TAB_PAD, rect.y + 4.0 + px * 0.6) }
+			MenuBox { rect, bar: Rect::new(rect.x + pad, rect.bottom() - 3.0, w - 2.0 * pad, 3.0), text: line(&t, rect.x + pad, rect.y + 4.0 + px * 0.6) }
 		})
 		.collect();
 	(boxes, px)
@@ -147,7 +163,7 @@ pub fn draw(out: &mut Vec<Prim>, s: &PageScreen, l: &PageLayout, sb: &ShellBox) 
 	text(out, sb.label.x, sb.label.y, FontRole::SemiBold, LABEL_PX, TEXT_MUTED, Align::Left, 0.0, 0.18, &sb.label.text);
 	for (b, bx) in s.menu.iter().zip(&l.menu) {
 		let colour = if b.selected { WHITE } else { TEXT_MUTED };
-		text(out, bx.text.x, bx.text.y, FontRole::Condensed, sb.tab_px, colour, Align::Left, bx.rect.w - 2.0 * TAB_PAD + 2.0, TAB_TRACK, &bx.text.text);
+		text(out, bx.text.x, bx.text.y, FontRole::Condensed, sb.tab_px, colour, Align::Left, bx.bar.w + 2.0, TAB_TRACK, &bx.text.text);
 		if b.selected {
 			rrect(out, bx.bar, 2.0, s.accent);
 		}

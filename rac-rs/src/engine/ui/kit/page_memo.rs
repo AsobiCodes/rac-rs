@@ -211,7 +211,7 @@ mod tests {
 		use crate::ui::prim::Rect;
 		scoped(Skin::V2, || {
 			// [b108 coord] a shell page: only the 2.0 shell (header, tabs, frame) follows the window; a plain page is the same everywhere.
-			let shell = super::super::shell::Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into() };
+			let shell = super::super::shell::Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into(), ..Default::default() };
 			let s = PageScreen { shell: Some(shell), ..screen("v2.0 memo window") };
 			assert!(s.window.is_none());
 			let b0 = builds();

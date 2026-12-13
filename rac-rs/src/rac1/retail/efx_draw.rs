@@ -366,11 +366,13 @@ impl Gs {
 const WATER_DRIVERS: [(u32, u32); 6] = [(1, 0x2fc9f0), (5, 0x30d008), (7, 0x30c648), (11, 0x30e038), (12, 0x2bf078), (13, 0x309d88)];
 /// `WATER_DRIVERS` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const WATER_DRIVERS_USA: [(u32, u32); 6] = [(1, 0x2fd0c0), (5, 0x30d678), (7, 0x30cd20), (11, 0x30e708), (12, 0x2bf748), (13, 0x30a460)];
+/// Japan twin of `WATER_DRIVERS` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const WATER_DRIVERS_JP: [(u32, u32); 6] = [(1, 0x2ff048), (5, 0x30f6f0), (7, 0x30ecb8), (11, 0x310780), (12, 0x2c1548), (13, 0x30c4d0)];
 
 /// Whether an older one-off port already draws callback `f` on this level (the claimed set): every module that turns
 /// queue callbacks into mirror geometry answers for its own tables.
 pub fn claimed(m: &Machine, level: u32, f: u32) -> bool {
-	(*crate::retail::disc::pick(&WATER_DRIVERS, &WATER_DRIVERS_USA)).contains(&(level, f)) || super::queue_b::claims(m, level, f) || super::queue_q1::claims(level, f) || super::queue_story::claims(level, f) || super::queue_fxa::claims(level, f) || super::claims(level, f)
+	(*crate::retail::disc::pick3(&WATER_DRIVERS, &WATER_DRIVERS_USA, &WATER_DRIVERS_JP)).contains(&(level, f)) || super::queue_b::claims(m, level, f) || super::queue_q1::claims(level, f) || super::queue_story::claims(level, f) || super::queue_fxa::claims(level, f) || super::claims(level, f)
 }
 
 /// The fx slot whose cached TEX0 is `tex0` (exact 64-bit match).
@@ -441,7 +443,7 @@ pub fn capture(m: &Machine, level: u32, own: &[Own]) -> BuildIn {
 fn capture_inner(m: &Machine, level: u32, own: &[Own]) -> BuildIn {
 	let claimed: Vec<bool> = own.iter().map(|o| claimed(m, level, o.fnp)).collect();
 	let pkts = own.iter().zip(&claimed).map(|(o, &c)| (!c).then(|| efx_own::walk(&m.cpu, o))).collect();
-	let env = (0..10).map(|k| DRAW_ENV + 16 * k).map(|a| (m.rd32(a + 8) as u8, m.rd32(a) as u64 | (m.rd32(a + 4) as u64) << 32)).collect();
+	let env = (0..10).map(|k| va(DRAW_ENV) + 16 * k).map(|a| (m.rd32(a + 8) as u8, m.rd32(a) as u64 | (m.rd32(a + 4) as u64) << 32)).collect();
 	let tbl = va(SLOT_TABLE.wrapping_add_signed(*super::LEVEL_SHIFT.get(level as usize).unwrap_or(&0)));
 	let slots = (0..SLOTS).map(|n| tbl + 16 * n).map(|a| m.rd32(a) as u64 | (m.rd32(a + 4) as u64) << 32).collect();
 	let shift = own.iter().map(|o| super::strafe::exhaust_shift(m, o.arg)).collect();

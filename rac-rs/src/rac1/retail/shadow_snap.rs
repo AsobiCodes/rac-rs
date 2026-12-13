@@ -43,8 +43,8 @@ pub(super) fn ship_shadow(m: &ee_oracle::Machine, level: u32, a: u32) -> Option<
 	let buf = [0, 4, 8, 12].map(|o| m.rdf(a + o) * (1.0 / 1024.0));
 	let mut alpha = sphere_fade(m, level, buf, 32.0)?;
 	let ground = m.rd32(va(0x15f5a4)) == 6;
-	if ground && m.rd32(0x13e050) == 3 {
-		let (t, s) = (m.rd16(0x13e054) as i16 as i32, crate::gameplay::pal_ticks(0x96));
+	if ground && m.rd32(va(0x13e050u32)) == 3 {
+		let (t, s) = (m.rd16(va(0x13e054u32)) as i16 as i32, crate::gameplay::pal_ticks(0x96));
 		if s < t {
 			alpha += (t - s) * -4;
 			if alpha < 1 {
@@ -52,7 +52,7 @@ pub(super) fn ship_shadow(m: &ee_oracle::Machine, level: u32, a: u32) -> Option<
 			}
 		}
 	}
-	Some(ShipShadow { pos: m.rdv3(a + 0x10), m: [m.rdv3(a + 0xc0), m.rdv3(a + 0xd0), m.rdv3(a + 0xe0)], ship: m.rd16(0x13e056) as i16 as usize, alpha, ground })
+	Some(ShipShadow { pos: m.rdv3(a + 0x10), m: [m.rdv3(a + 0xc0), m.rdv3(a + 0xd0), m.rdv3(a + 0xe0)], ship: m.rd16(va(0x13e056u32)) as i16 as usize, alpha, ground })
 }
 
 /// M3a shadows: retail's moby shadow volumes of the last drawn frame (decomp/notes/shadows.md "Moby shadow volumes").
@@ -101,6 +101,11 @@ const SHADOW_LIST_USA: [u32; 19] = [
 	0x1ac600, 0x1aca80, 0x1acc00, 0x1ac700, 0x1ac780, 0x1aca80, 0x1acd80, 0x1ac680, 0x1ace00, 0x1ac780, 0x1aca80, 0x1ad000, 0x1aca80, 0x1ac900,
 	0x1acd00, 0x1acc00, 0x1aca80, 0x1acf00, 0x1ad000,
 ];
+/// Japan twin of `SHADOW_LIST` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const SHADOW_LIST_JP: [u32; 19] = [
+	0x1ac780, 0x1acb80, 0x1acd00, 0x1ac800, 0x1ac880, 0x1acc00, 0x1ace80, 0x1ac780, 0x1acf00, 0x1ac880, 0x1acb80, 0x1ad100, 0x1acb80, 0x1aca00,
+	0x1ace80, 0x1acd00, 0x1acb80, 0x1ad000, 0x1ad100,
+];
 
 /// The shadow pass gate the driver's caller tests (Eudora FUN_00242850 `*0x16a118`, Blarg FUN_0025e7d8 `*0x16a718`) [C: all
 /// 19 overlays; = 0x16a118 + LEVEL_SHIFT[level] - LEVEL_SHIFT[4]].
@@ -113,6 +118,11 @@ const SHADOW_GATE: [u32; 19] = [
 const SHADOW_GATE_USA: [u32; 19] = [
 	0x16a018, 0x16a498, 0x16a618, 0x16a118, 0x16a198, 0x16a418, 0x16a798, 0x16a098, 0x16a818, 0x16a198, 0x16a498, 0x16aa18, 0x16a498, 0x16a318,
 	0x16a718, 0x16a618, 0x16a418, 0x16a918, 0x16aa18,
+];
+/// Japan twin of `SHADOW_GATE` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const SHADOW_GATE_JP: [u32; 19] = [
+	0x16a118, 0x16a518, 0x16a698, 0x16a198, 0x16a218, 0x16a518, 0x16a818, 0x16a118, 0x16a898, 0x16a218, 0x16a518, 0x16aa98, 0x16a518, 0x16a398,
+	0x16a818, 0x16a698, 0x16a498, 0x16a998, 0x16aa98,
 ];
 
 /// The caster count and the shadow DMA slot the driver tests: 0x15ff7c / 0x15ff80, 0x40 higher on levels 0 5 14 16 (Rilgar
@@ -129,7 +139,7 @@ fn shadow_count(level: u32) -> (u32, u32) {
 /// driver twin with its own addresses (`SHADOW_LIST`, `SHADOW_GATE`, `shadow_count`) [C: all 19 overlays, blarg_fx.md].
 pub(super) fn shadow_snap(m: &ee_oracle::Machine, level: u32) -> RetailShadows {
 	let mut out = RetailShadows::default();
-	let (Some(&list), Some(&gate)) = ((*crate::retail::disc::pick(&SHADOW_LIST, &SHADOW_LIST_USA)).get(level as usize), (*crate::retail::disc::pick(&SHADOW_GATE, &SHADOW_GATE_USA)).get(level as usize)) else {
+	let (Some(&list), Some(&gate)) = ((*crate::retail::disc::pick3(&SHADOW_LIST, &SHADOW_LIST_USA, &SHADOW_LIST_JP)).get(level as usize), (*crate::retail::disc::pick3(&SHADOW_GATE, &SHADOW_GATE_USA, &SHADOW_GATE_JP)).get(level as usize)) else {
 		return out;
 	};
 	let (count, slot) = shadow_count(level);

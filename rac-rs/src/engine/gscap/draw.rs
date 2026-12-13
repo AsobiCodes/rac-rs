@@ -349,8 +349,9 @@ impl Gs {
         if st.ov && matches!(ty, 3..=6) {
             let n = if ty == 6 { 2 } else { 3 };
             let (v, k) = overlay_points(vs, n, st.ofx, st.ofy);
-            super::edge_cut::note(st.sc, &v[..k]);
-            if super::edge_cut::visible(st.at & 0x10 != 0, st.at & 0x40 != 0, st.tex0, vs.iter().take(n).map(|x| x.rgba[3])) {
+            let vis = super::edge_cut::visible(st.at & 0x10 != 0, st.at & 0x40 != 0, st.tex0, vs.iter().take(n).map(|x| x.rgba[3]));
+            super::edge_cut::note_vis(st.sc, &v[..k], vis);
+            if vis {
                 super::edge_cut::guard::note(st.sc, &v[..k]);
             }
         }

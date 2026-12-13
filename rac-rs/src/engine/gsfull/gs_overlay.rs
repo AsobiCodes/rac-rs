@@ -50,9 +50,11 @@ pub(in crate::gsfull) struct GsOvl {
 }
 
 impl Gs {
-    /// Path, VU1 program and HUD flag of the data fed next (overlay fields: the overlay context depends on the HUD flag).
+    /// Path, VU1 program and HUD flag of the data fed next (overlay fields: the overlay context depends on the HUD flag, and on
+    /// whether the program is a side-buffer run: `overlay_ctx`).
     pub fn set_seg(&mut self, path: u8, prog: u8, hud: bool) {
-        if hud != self.hud {
+        let side = super::super::side_buf::SIDE_PROG;
+        if hud != self.hud || (prog == side) != (self.prog == side) {
             self.ctx_dirty = true;
         }
         (self.path, self.prog, self.hud) = (path, prog, hud);
@@ -230,7 +232,16 @@ impl Gs {
     /// make_ctx in an overlay field: the first HUD draw picks (and clears) the overlay buffer; draws into it get Ctx::ovl.
     pub(super) fn overlay_ctx(&mut self, cx: &mut Ctx, fbp: u32, fbw: u32, fpsm: u32, sc: u64) {
         let hud = self.hud || self.ovl.layer;
-        if hud && fpsm <= 1 && self.ovl.target.is_none() {
+        // [b129 F1] A side-buffer moby run (side_buf.rs, its segment counts as an effect, so `hud`) draws into a buffer of its own that
+        // the world samples as a texture; it never picks the overlay buffer. Its prims come before the field's first HUD / layer draw on
+        // the Aranos arrival, so the 256 x 256 monitor buffer (FBP 0x1df -> 0x3be0, FBW 4) became the overlay: Fizzwidget over the
+        // whole window [C: b129\F1\runs\p_log, RAC2_OVLLOG "overlay: fbp 0x3be0 fbw 4 ... clear 256x256" on the 40 monitor fields].
+        // R&C3 has the same guard as a width rule (scratch_rc3 gs_overlay.rs: a FRAME narrower than the shown picture).
+        let side = self.prog == super::super::side_buf::SIDE_PROG;
+        // [b130 F2] The monitor's buffer is also drawn by other programs / paths than the moby run tagged SIDE_PROG, and those picked the
+        // target too (build 129 still showed Fizzwidget full window): a FRAME narrower than the shown picture is never the overlay.
+        let narrow = super::super::side_buf::on() && super::super::side_buf::narrower_than_shown(fbw, self.ovl.size.0);
+        if hud && !side && !narrow && fpsm <= 1 && self.ovl.target.is_none() {
             self.ovl.target = Some((fbp, fbw));
             // Only the drawing area (SCISSOR): the game keeps CLUTs right after its 512 x 448 HUD buffer, which a clear of
             // the 512-line shown size wiped [C: Aranos FBP 0x1e00, Ratchet's T8H CLUTs at CBP 0x2c00..0x2cac; Ratchet
@@ -280,6 +291,9 @@ impl Gs {
     /// draw in an overlay field: true = skip this prim. A world layer (`world_layer`) is drawn into the overlay as an effect;
     /// the rest of what is drawn before the HUD (the sky, the world clears) is not needed.
     pub(super) fn overlay_draw(&mut self, at: u64) -> bool {
+        if self.prog == super::super::side_buf::SIDE_PROG {
+            self.note_side_draw(at); // [b127 V] a side buffer's render target (gs_layers.rs `samples_side`)
+        }
         let layer = self.world_layer(at);
         if layer != self.ovl.layer {
             self.ovl.layer = layer;
@@ -306,6 +320,9 @@ impl Gs {
     /// picture does not have yet [P].
     fn overlay_skip(&self, at: u64) -> bool {
         let c = ((at >> 9) & 1) as usize;
+        if self.hud && crate::gsfull::zlayer::is_depth_repack(at, self.r[0x4c + c], self.r[6 + c], self.r[0x4e + c]) {
+            return true;
+        }
         if let Some(fb) = self.ovl.last.filter(|_| !self.hud) {
             if (self.r[0x4c + c] & 0x1ff) as u32 * 32 == fb {
                 return true;
@@ -389,5 +406,33 @@ mod tests {
         g.ovl.tb[1024 + 1] = 245;
         let b = g.overlay_boost(2, 2);
         assert_eq!(b, vec![0, 0, 0, 245]);
+    }
+
+    /// [b129 F1] The Aranos arrival: the side-buffer moby run (FBP 0x1df = block 0x3be0, FBW 4) is the field's first HUD-flagged
+    /// draw; it must not become the overlay buffer (Fizzwidget over the whole window), nor draw into the overlay. The next HUD draw
+    /// (the HUD buffer, block 0x1e00, FBW 8) picks it as before.
+    #[test]
+    fn a_side_buffer_run_never_picks_the_overlay_buffer() {
+        let side = crate::gsfull::side_buf::SIDE_PROG;
+        let mut g = Gs::new(vec![0u8; VRAM_SIZE], 0);
+        g.set_overlay(true, (512, 448));
+        g.set_seg(1, side, true);
+        let mut cx = Ctx::default();
+        g.overlay_ctx(&mut cx, 0x3be0, 4, 0, 0xff << 48 | 0xff << 16);
+        assert_eq!(g.ovl.target, None, "the side buffer is not the overlay");
+        assert!(!cx.ovl, "its prims go to its own buffer in GS memory");
+        g.set_seg(2, 11, true);
+        let mut cx = Ctx::default();
+        g.overlay_ctx(&mut cx, 0x1e00, 8, 0, 0x1bf << 48 | 0x1ff << 16);
+        assert_eq!(g.ovl.target, Some((0x1e00, 8)), "the HUD buffer is");
+        assert!(cx.ovl);
+        // A side prim after the target was picked still draws outside the overlay; entering the side run rebuilds the context
+        // even with the same HUD flag.
+        g.ctx_dirty = false;
+        g.set_seg(1, side, true);
+        assert!(g.ctx_dirty);
+        let mut cx = Ctx::default();
+        g.overlay_ctx(&mut cx, 0x3be0, 4, 0, 0xff << 48 | 0xff << 16);
+        assert!(!cx.ovl && g.ovl.target == Some((0x1e00, 8)));
     }
 }

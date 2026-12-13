@@ -18,10 +18,32 @@ pub fn usa() -> bool {
 	ee_oracle::ver::disc() == ee_oracle::ver::Disc::Usa
 }
 
+/// The R&C1 Japan disc runs (SCPS-15037 v1.02, scratch_jp/rc1/NOTES_JP.md): unlike USA its CORE moves too, so `va` maps core
+/// addresses there (disc_map_jp.rs `CORE`); NTSC; the port extras are on as on USA (`extras_off`).
+#[inline]
+pub fn jp() -> bool {
+	#[cfg(test)]
+	if tests::FORCE_JP.get() {
+		return true;
+	}
+	ee_oracle::ver::jp()
+}
+
+/// A disc whose addresses differ from PAL runs (USA or Japan): `va` maps.
+#[inline]
+pub fn moved() -> bool {
+	usa() || jp()
+}
+
 /// The port extras (modern camera, aim, strafe, vendor screen, prompts, PC options, widescreen hands, native effects,
-/// front-end mirror) are off: the USA disc with RAC_USA_EXTRAS=0 only (a test switch; their addresses go through `va`).
+/// front-end mirror) are off: the USA disc with RAC_USA_EXTRAS=0 / the Japan disc with RAC_JP_EXTRAS=0 only (test switches; their addresses go through `va`).
 pub fn extras_off() -> bool {
 	static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	static JP_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	// Japan: on as on USA (their addresses go through `va` with disc_map_jp.rs, core included); RAC_JP_EXTRAS=0 = off, a test switch.
+	if jp() {
+		return *JP_OFF.get_or_init(|| std::env::var("RAC_JP_EXTRAS").is_ok_and(|v| v == "0"));
+	}
 	usa() && *OFF.get_or_init(|| std::env::var("RAC_USA_EXTRAS").is_ok_and(|v| v == "0"))
 }
 
@@ -40,6 +62,9 @@ pub(super) const G_HI: u32 = 0x15f5e7;
 /// for all scopes). Others are returned unchanged: `g` is NOT a general mapper (only `G_LO..=G_HI`); use `va` for any other address.
 #[track_caller]
 pub fn g(pal: u32) -> u32 {
+	if jp() {
+		return va(pal);
+	}
 	if !usa() {
 		return pal;
 	}
@@ -67,16 +92,12 @@ pub fn scope() -> u8 {
 /// Finds the overlay in RAM by its code signature (disc_hands::SCOPE_SIG: 8 code words at one address inside the code of
 /// every overlay); keeps the last one while none matches (an overlay being loaded). USA only; cheap (one hash per scope).
 pub fn rescope(ram: &[u8]) {
-	if !usa() {
+	if !moved() {
 		return;
 	}
-	for &(sc, a, h) in super::disc_hands::SCOPE_SIG {
-		let w = &ram[a as usize..a as usize + 32];
-		let mut x = 0xcbf2_9ce4_8422_2325u64;
-		for k in 0..8 {
-			x = (x ^ u32::from_le_bytes(w[4 * k..4 * k + 4].try_into().unwrap()) as u64).wrapping_mul(0x100_0000_01b3);
-		}
-		if x == h {
+	let sigs = if jp() { super::disc_hands_jp::SCOPE_SIG_JP } else { super::disc_hands::SCOPE_SIG };
+	for &(sc, a, h) in sigs {
+		if rac_engine::disc_map::signature(ram, a) == Some(h) {
 			if SCOPE.swap(sc, Ordering::Relaxed) != sc && std::env::var_os("RAC_SCOPE_LOG").is_some() {
 				eprintln!("retail: disc scope {sc}");
 			}
@@ -93,26 +114,7 @@ pub fn rebuilt(ram: &[u8]) {
 	rescope(ram);
 }
 
-/// An integer type `va` maps (the literal's own type stays).
-pub trait Addr: Copy {
-	fn to_u32(self) -> u32;
-	fn from_u32(v: u32, like: Self) -> Self;
-}
-macro_rules! addr_impl {
-	($($t:ty),*) => {$(
-		impl Addr for $t {
-			#[inline]
-			fn to_u32(self) -> u32 {
-				self as u32
-			}
-			#[inline]
-			fn from_u32(v: u32, _: Self) -> Self {
-				v as $t
-			}
-		}
-	)*};
-}
-addr_impl!(u32, usize, u64, i32, i64);
+pub use rac_engine::disc_map::Addr;
 
 /// The address of PAL retail address `pal` on the disc that runs: PAL returns it unchanged; USA maps it in the overlay in
 /// RAM (`scope`) with the vermap address map (disc_map.rs). Core addresses (below 0x15ef00) are the same on both discs.
@@ -124,15 +126,22 @@ addr_impl!(u32, usize, u64, i32, i64);
 #[inline]
 #[track_caller]
 pub fn va<T: Addr>(pal: T) -> T {
-	if !usa() {
-		return pal;
-	}
-	let sc = scope();
-	T::from_u32(traced(sc, segs_of(sc), pal.to_u32(), Location::caller()), pal)
+	rac_engine::disc_map::address(pal, moved(), |key, at| {
+		let sc = scope();
+		traced(sc, segs_of(sc), key, at)
+	})
 }
 
 /// The segment table of scope `sc` (a level 0..18, `SCOPE_FRONT`, else the boot ELF's overlay part).
 pub(super) fn segs_of(sc: u8) -> &'static [super::disc_map::Seg] {
+	if jp() {
+		use super::disc_map_jp as j;
+		return match sc {
+			SCOPE_FRONT => j::FRONT,
+			SCOPE_BOOT => j::BOOTOV,
+			n => j::LEVELS.get(n as usize).copied().unwrap_or(j::BOOTOV),
+		};
+	}
 	match sc {
 		SCOPE_FRONT => super::disc_map::FRONT,
 		SCOPE_BOOT => super::disc_map::BOOTOV,
@@ -142,7 +151,8 @@ pub(super) fn segs_of(sc: u8) -> &'static [super::disc_map::Seg] {
 
 #[inline]
 pub(super) fn traced(sc: u8, segs: &[super::disc_map::Seg], pal: u32, at: &'static Location<'static>) -> u32 {
-	let (u, kind) = map_kind(segs, pal);
+	// Japan: the core moves too (disc_map_jp.rs `CORE`, below the overlay part).
+	let (u, kind) = if jp() && (pal & 0x01ff_ffff) < 0x15_ef00 { jp_core(pal) } else { map_kind(segs, pal) };
 	if kind > 2 || disc_trace::on() {
 		disc_trace::seen(sc, pal, u, kind, at);
 	}
@@ -153,11 +163,26 @@ pub(super) fn traced(sc: u8, segs: &[super::disc_map::Seg], pal: u32, at: &'stat
 /// native readers of a level's overlay image, `Level::sections[0]`). PAL returns it unchanged.
 #[track_caller]
 pub fn va_level(level: usize, pal: u32) -> u32 {
-	if !usa() {
+	if !moved() {
 		return pal;
 	}
 	let sc = if level < 19 { level as u8 } else { SCOPE_BOOT };
 	traced(sc, segs_of(sc), pal, Location::caller())
+}
+
+/// `va_level` that answers None where `pal` lies in no segment of the disc that runs (a hole: `va_level` keeps `pal` there).
+/// For the mod host's JAPAN overlay window (omni_bind.rs `jp_window`), which must fail like an unreadable address instead.
+pub fn va_level_checked(level: usize, pal: u32) -> Option<u32> {
+	if !moved() {
+		return Some(pal);
+	}
+	let sc = if level < 19 { level as u8 } else { SCOPE_BOOT };
+	// below the overlay part `map_kind` answers K_CORE; Japan maps that part by its core table (as `traced`)
+	let (u, kind) = match map_kind(segs_of(sc), pal) {
+		(_, disc_trace::K_CORE) if jp() => jp_core(pal),
+		x => x,
+	};
+	(kind != disc_trace::K_NONE).then_some(u)
 }
 
 /// USA: the `len` bytes at overlay address `va` (an address on the disc that runs) of a level overlay image
@@ -174,6 +199,26 @@ pub fn ov_bytes(img: &[u8], va: usize, len: usize) -> Option<&[u8]> {
 		p += 16 + size;
 	}
 	None
+}
+
+/// Japan, a PAL address below the overlay part: mapped by the core table (disc_map_jp.rs `CORE`, from 0x100000). Below the
+/// executable (the scratchpad 0x7000_0000 masks to 0, null, kernel RAM) nothing moves: returned as it is with `K_CORE`, as PAL /
+/// USA do (`map_kind`), not logged as a hole (review J1 m2).
+pub(super) fn jp_core(pal: u32) -> (u32, u8) {
+	if (pal & 0x01ff_ffff) < 0x10_0000 {
+		return (pal, disc_trace::K_CORE);
+	}
+	map_in(super::disc_map_jp::CORE, pal)
+}
+
+/// `pal` mapped in `segs` whatever its range (the Japan core table; `map_kind` for the overlay part).
+pub(super) fn map_in(segs: &[super::disc_map::Seg], pal: u32) -> (u32, u8) {
+	let a = pal & 0x01ff_ffff;
+	let i = segs.partition_point(|s| s.lo <= a);
+	if i == 0 || a >= segs[i - 1].hi {
+		return (pal, disc_trace::K_NONE);
+	}
+	((pal & !0x01ff_ffff) | (a as i64 + segs[i - 1].d as i64) as u32, segs[i - 1].kind)
 }
 
 /// `pal` mapped in `segs` and the kind of segment it fell in (disc_trace.rs: 0..4 as in disc_map.rs, `K_CORE` below the
@@ -193,12 +238,12 @@ pub(super) fn map_kind(segs: &[super::disc_map::Seg], pal: u32) -> (u32, u8) {
 /// The PAL address of `a`, an address on the disc that runs (the inverse of `va`; for matching RAM pointers against PAL
 /// constants in patterns). PAL returns it unchanged.
 pub fn unva(a: u32) -> u32 {
-	if !usa() {
+	if !moved() {
 		return a;
 	}
 	let x = a & 0x01ff_ffff;
-	let segs = segs_of(scope());
-	for s in segs {
+	let core: &[super::disc_map::Seg] = if jp() { super::disc_map_jp::CORE } else { &[] };
+	for s in segs_of(scope()).iter().chain(core) {
 		let (lo, hi) = ((s.lo as i64 + s.d as i64) as u32, (s.hi as i64 + s.d as i64) as u32);
 		if (lo..hi).contains(&x) {
 			return (a & !0x01ff_ffff) | (x as i64 - s.d as i64) as u32;
@@ -213,18 +258,51 @@ pub fn pick<T: ?Sized>(pal: &'static T, usa_twin: &'static T) -> &'static T {
 	if usa() { usa_twin } else { pal }
 }
 
+/// `pick` with the Japan twin too (J1F: `A_JP` written by scratch_jp/rc1/tools/gen_jp_twins.py, every address mapped by
+/// disc_map_jp.rs in its row's level). A table without a JP twin keeps `pick` (PAL on Japan).
+#[inline]
+pub fn pick3<T: ?Sized>(pal: &'static T, usa_twin: &'static T, jp_twin: &'static T) -> &'static T {
+	if usa() {
+		usa_twin
+	} else if jp() {
+		jp_twin
+	} else {
+		pal
+	}
+}
+
+/// A text id read from retail RAM (or the disc's text table) in the pack's PAL id space (Japan: text_ids_jp.rs `to_pal`).
+#[inline]
+pub fn tid_pal(id: u32) -> u32 {
+	if jp() { super::text_ids_jp::to_pal(id) } else { id }
+}
+
+/// A PAL text id the PC writes into retail RAM, as the disc that runs numbers it (Japan: `to_jp`; a PAL id with no
+/// Japanese twin stays as it is: the retail lookup then finds no string, as for any unknown id).
+#[inline]
+pub fn tid_disc(pal: u32) -> u32 {
+	if jp() { super::text_ids_jp::to_jp(pal).unwrap_or(pal) } else { pal }
+}
+
 /// The hands of `set` on the disc that runs: PAL returns `set`; USA the same hands at their USA entry with the hash of
 /// the USA code (disc_hands.rs: functions that exist with relocations only), the others left out (the retail code runs).
 pub fn hands(set: &'static [ee_oracle::rec::Hand]) -> &'static [ee_oracle::rec::Hand] {
-	if !usa() {
+	if !moved() {
 		return set;
 	}
-	let map = super::disc_hands::HANDS;
+	// Japan: the same-code rows, then the rows of functions whose JP code changed but whose hook is right there (disc_hands_jp_changed.rs).
+	let maps: &[&[(u32, u64, u32, u32, u64)]] = if jp() {
+		&[super::disc_hands_jp::HANDS_JP, super::disc_hands_jp_changed::HANDS_JP_CHANGED]
+	} else {
+		&[super::disc_hands::HANDS]
+	};
 	let mut v = Vec::new();
 	for h in set {
-		let i = map.partition_point(|r| (r.0, r.1) < (h.entry, h.hash));
-		for r in map[i..].iter().take_while(|r| r.0 == h.entry && r.1 == h.hash) {
-			v.push(ee_oracle::rec::Hand { entry: r.2, end: r.3, hash: r.4, est: h.est, f: h.f });
+		for map in maps {
+			let i = map.partition_point(|r| (r.0, r.1) < (h.entry, h.hash));
+			for r in map[i..].iter().take_while(|r| r.0 == h.entry && r.1 == h.hash) {
+				v.push(ee_oracle::rec::Hand { entry: r.2, end: r.3, hash: r.4, est: h.est, f: h.f });
+			}
 		}
 	}
 	Box::leak(v.into_boxed_slice())
@@ -233,7 +311,7 @@ pub fn hands(set: &'static [ee_oracle::rec::Hand]) -> &'static [ee_oracle::rec::
 /// Frame rate of the PSS movie at `lba` on the disc (MPEG sequence header frame_rate_code 3 = 25, 5 = 29.97, 4 = 30 fps).
 /// PAL keeps 25 (the PAL game asks for its 25 fps movies only).
 pub fn movie_fps(lba: u32) -> f32 {
-	if !usa() {
+	if !moved() {
 		return 25.0;
 	}
 	use std::io::{Read, Seek, SeekFrom};
@@ -294,13 +372,28 @@ pub static HOOKS_USA: [ee_oracle::rec::Hand; PLAYERS_USA.len()] = {
 };
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	std::thread_local! {
 		/// USA for this test's thread only: the tests run in parallel, so they never flip the global `ee_oracle::ver` disc
 		/// (two tests doing that raced: `usa_globals` once saw PAL values).
 		pub(super) static FORCE_USA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+		/// Japan for this test's thread only (same reason; [JP b19 N] test seam, no runtime path reads it).
+		pub(super) static FORCE_JP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+	}
+
+	/// Runs `f` with this thread on the Japan disc.
+	pub(crate) fn as_jp<R>(f: impl FnOnce() -> R) -> R {
+		struct Reset;
+		impl Drop for Reset {
+			fn drop(&mut self) {
+				FORCE_JP.set(false);
+			}
+		}
+		FORCE_JP.set(true);
+		let _reset = Reset;
+		f()
 	}
 
 	/// Runs `f` with this thread on the USA disc.
@@ -314,6 +407,17 @@ pub(super) mod tests {
 		FORCE_USA.set(true);
 		let _reset = Reset;
 		f()
+	}
+
+	/// Japan's core mapping keeps addresses below the executable (scratchpad, null) as they are, without a hole (review J1 m2),
+	/// and still moves the core data (+0x100 at the level word, NOTES_JP.md).
+	#[test]
+	fn jp_core_keeps_low_addresses_and_moves_core_data() {
+		for a in [0u32, 0x7000_0000, 0x7000_3ff0, 0x8_0000, 0xf_fffc] {
+			assert_eq!(jp_core(a), (a, disc_trace::K_CORE), "{a:#x}");
+		}
+		assert_eq!(jp_core(0x15ed84).0, 0x15ee84, "level word");
+		assert_ne!(jp_core(0x100080).1, disc_trace::K_NONE);
 	}
 
 	/// The omni layer's cache is voided by a table build, not by the per-field `rescope` (G3 of the review).
@@ -363,5 +467,18 @@ pub(super) mod tests {
 			assert_eq!((g(0x15f5e4), g(0x15f5a0), g(0x15f5b8), g(0x15f5a4)), (0x15f604, 0x15f5c0, 0x15f5d8, 0x15f5c4));
 		});
 		assert!(!usa());
+	}
+
+	/// The JP table of changed-code hands is sorted by (PAL entry, PAL hash) (`hands` searches it with `partition_point`) and holds
+	/// one JP row per level for each of the shop's two hooks and the RYNO search (19 each).
+	#[test]
+	fn jp_changed_hands_sorted_and_complete() {
+		let t = super::super::disc_hands_jp_changed::HANDS_JP_CHANGED;
+		assert!(t.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)), "sorted, one row per PAL hand");
+		assert_eq!(t.len(), 57);
+		// No PAL hand is in both JP tables (a same-code row and a changed-code row would install the hook twice).
+		let same = super::super::disc_hands_jp::HANDS_JP;
+		assert!(t.iter().all(|r| !same.iter().any(|s| (s.0, s.1) == (r.0, r.1))));
+		assert!(t.iter().all(|r| r.3 > r.2 && r.2 >= 0x15_f000), "JP rows are overlay functions");
 	}
 }

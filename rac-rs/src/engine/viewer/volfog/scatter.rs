@@ -100,7 +100,7 @@ pub const MARCH: &str = r#"
 fn end_depth(c: vec2<i32>) -> f32 {
 	let lc = min(c * i32(f.lin.z), vec2<i32>(f.lin.xy) - vec2<i32>(1));
 	let z = textureLoad(lin, lc, 0).r;
-	let ws = surface_t(c);
+	let ws = min(surface_t(c), liquid_t(c)); // [b134 SN] a liquid drawn as retail ends the ray as the Enhanced water does (soft.rs)
 	if (ws < z) { return min(ws, f.march.y); }
 	if (z >= f.proj.w * 0.98) {
 		// The retail fog's shape (`Looks::retail_fog_shape`, floor_c.w >= 1): a sky ray gets no fog at all, as retail's sky.

@@ -1,5 +1,16 @@
 // [PC] Dynamic shadows (sunshadow.rs; u.sun.w = 0 when off, and nothing below runs).
 
+// [PC] build 118 C3 (sunshadow/tiles.rs): per cascade the dilated (min, max) depth of TILE x TILE map texels; read only while
+// fract(u.sun_q.z) is set (tiles.rs `write_flag`; RAC_C3=0 never sets it).
+@group(0) @binding(11) var sun_tile: texture_2d_array<f32>;
+
+// The (min, max) depth of every texel a tap of `sun_pcf` / `sun_thin`'s centre tap at map point uv can touch (tiles.rs: TILE 4).
+fn sun_tile_at(uv: vec2<f32>, k: i32) -> vec2<f32> {
+	let n = vec2<i32>(textureDimensions(sun_tile)) - vec2<i32>(1);
+	let t = clamp(vec2<i32>(floor(uv * u.sun_bias.w)) / 4, vec2<i32>(0), n);
+	return textureLoad(sun_tile, t, k, 0).xy;
+}
+
 // One map layer at map point uv, receiver depth z: the blocked fraction (High: 4x4 hardware PCF taps half a texel off the grid: a
 // smooth 5-texel edge instead of 3x3's stair steps; Medium 3x3, Low 2x2: u.sun_q.x is the kernel side).
 fn sun_pcf(uv: vec2<f32>, layer: i32, z: f32) -> f32 {
@@ -24,10 +35,13 @@ const SUN_THIN_H: f32 = 3.0;
 // bottom passes the roof rule) whose overhead spans are ~0.4 m thick; 0.6 drops them; Barlow 0188, Endako 0145 / 0152, Notak 0270,
 // Oozla 0014, Grelbin keep their pictures (mean luma within 0.1). A constant: sun_q.w belongs to texfilter.
 const SUN_THIN_R: f32 = 0.6;
-fn sun_thin(uv: vec2<f32>, k: i32, z: f32) -> f32 {
+// `mm`: the tile's (min, max) (`sun_tile_at`), or (-1, 2) = no tile test: the centre tap's exact value where the tile decides it.
+fn sun_thin(uv: vec2<f32>, k: i32, z: f32, mm: vec2<f32>) -> f32 {
 	let zh = z - SUN_THIN_H * u.sun_bias[k] / u.sun_texel[k];
 	let o = SUN_THIN_R / (u.sun_texel[k] * u.sun_bias.w);
-	let c = 1.0 - textureSampleCompareLevel(sun_map, sun_cmp, uv, k, zh);
+	if (max(zh, 0.0) <= mm.x) { return 0.0; }
+	var c = 1.0;
+	if (zh <= mm.y) { c = 1.0 - textureSampleCompareLevel(sun_map, sun_cmp, uv, k, zh); }
 	if (c <= 0.0) { return 0.0; }
 	let lx = min(textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(o, 0.0), k, zh), textureSampleCompareLevel(sun_map, sun_cmp, uv - vec2<f32>(o, 0.0), k, zh));
 	let ly = min(textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(0.0, o), k, zh), textureSampleCompareLevel(sun_map, sun_cmp, uv - vec2<f32>(0.0, o), k, zh));
@@ -46,8 +60,13 @@ fn sun_occ(p: vec3<f32>) -> f32 {
 		if (e < 0.98 && q.z > 0.0 && q.z < 1.0) {
 			let uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) * u.sun_q.y;
 			let z = q.z - u.sun_bias[k];
-			var occ = sun_pcf(uv, k, z);
-			if (occ > 0.0 && u.sun_texel.w >= 1.5) { occ *= 1.0 - sun_thin(uv, k, z); }
+			// [PC] build 118 C3: all texels the taps touch pass (exactly 0) / fail (exactly 1): no taps (sunshadow/tiles.rs).
+			var mm = vec2<f32>(-1.0, 2.0);
+			// (|uv| < 1e6 as a bit test, so no-NaN compilers cannot fold it: a NaN / Inf uv takes the full PCF path; review b118 B n2, RV120 n1)
+			if (fract(u.sun_q.z) > 0.25 && all((bitcast<vec2<u32>>(uv) & vec2<u32>(0x7fffffffu)) < vec2<u32>(0x49742400u))) { mm = sun_tile_at(uv, k); }
+			var occ = 1.0;
+			if (max(z, 0.0) <= mm.x) { occ = 0.0; } else if (z <= mm.y) { occ = sun_pcf(uv, k, z); }
+			if (occ > 0.0 && u.sun_texel.w >= 1.5) { occ *= 1.0 - sun_thin(uv, k, z, mm); }
 			if (k == nc - 1) { occ *= 1.0 - smoothstep(0.8, 0.98, e); }
 			return occ;
 		}

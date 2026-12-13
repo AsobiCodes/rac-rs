@@ -268,7 +268,7 @@ static GSECTIONS: [T5; NGSEC] = [
 	[b"More effects", b"Plus d'effets", b"Mehr Effekte", b"M\x84s efectos", b"Altri effetti"],
 	[b"Screen", b"Affichage", b"Bildschirm", b"Pantalla", b"Schermo"],
 	pcdisp::SECTION,
-	[b"System", b"Syst\x8ame", b"System", b"Sistema", b"Sistema"],
+	[b"System", b"Syst\x8dme", b"System", b"Sistema", b"Sistema"],
 	[b"Gameplay", b"Jouabilit\x8c", b"Spielablauf", b"Jugabilidad", b"Gameplay"],
 ];
 
@@ -392,7 +392,8 @@ pub(super) fn copy_words(mem: &mut Mem, from: u32, to: u32, len: u32) {
 /// Writes a row table (6-word records) at `at`, padded with zero records to the table's capacity (no stale record of a longer
 /// section stays behind the zero record).
 pub(super) fn write_table(mem: &mut Mem, at: u32, t: &[u32]) {
-	let mut t = t.to_vec();
+	// Japan: retail text ids (On / Off ...) as the disc numbers them (text_ids_jp.rs); addresses and PC ids stay.
+	let mut t: Vec<u32> = t.iter().map(|&w| super::disc::tid_disc(w)).collect();
 	t.resize(TABLE_RECS * 6, 0);
 	for (i, w) in t.iter().enumerate() {
 		let a = at + 4 * i as u32;

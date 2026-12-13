@@ -12,7 +12,7 @@ use super::icons;
 use crate::retail::menu_model::extra::{GridCell, GridFacts};
 use crate::retail::menu_model::pages::Page;
 use crate::retail::menu_model::text::Btn;
-use crate::retail::menu_model::view::Body;
+use crate::retail::menu_model::view::{hint_lines, Body};
 use rac_engine::ui::input::Device;
 use rac_engine::ui::keycaps::{self, Cap};
 use rac_engine::ui::kit::shell::scrim as shell_scrim;
@@ -223,6 +223,12 @@ pub(super) fn fill_b(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba, w
 
 /// `s` broken into at most `max_lines` lines of at most `max_w` design pixels (greedy, at spaces; the last line is cut by the renderer).
 pub fn wrap(m: &dyn TextMeasure, role: FontRole, px: f32, s: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+	// Japan: names have no spaces, so a long one breaks between characters (the engine's Japanese wrap).
+	if s.chars().any(|c| matches!(c as u32, 0x3000..=0x30ff | 0x3400..=0x9fff | 0xff00..=0xffef)) {
+		let mut lines = rac_engine::ui::kit::text::wrap_with(&s.replace('\n', " "), max_w, |t| run_width(m, role, px, t, 0.0));
+		lines.truncate(max_lines);
+		return lines;
+	}
 	let mut lines: Vec<String> = Vec::new();
 	for word in s.split_whitespace() {
 		let joined = lines.last().map(|l| format!("{l} {word}"));
@@ -348,12 +354,17 @@ pub(super) fn draw_cell(out: &mut Vec<Prim>, f: &Facts, page: Page, p: &Place, c
 }
 
 /// The Cross hint line of the page (the game's "Equip" etc.): its plain text.
+/// [b18 U] Also a line of a legend item (`view::hint_lines`): retail's Weapons / Gadgets "\x10 Equip" is one.
 pub(super) fn cross_hint(f: &Facts) -> Option<String> {
-	let t = f.view.items.iter().find_map(|i| match &i.body {
-		Body::Hint { button: Btn::Cross, text } => Some(text.plain().trim().to_string()),
-		_ => None,
-	});
+	let t = hint_lines(f.view).into_iter().find(|(b, _)| *b == Btn::Cross).map(|(_, text)| text.plain().trim().to_string());
 	t.filter(|s| !s.is_empty())
+}
+
+/// [b18 U] What the mod's Upgrade button is for (`GridBuilt::upgrade`): the selected cell's item id and the page language, only on
+/// the Weapons page, only for an OWNED weapon, only while the page shows its Equip button (retail draws the Equip line on every cell;
+/// Cross equips an owned weapon, on a "?" cell it only plays the refusal cue: FUN_00278e30).
+pub(super) fn upgrade_of(page: Page, chosen: Option<GridCell>, equip: bool, lang: usize) -> Option<(u32, usize)> {
+	chosen.filter(|c| c.owned && page == Page::Weapons && equip).map(|c| (c.id as u32, lang))
 }
 
 /// The accent button of the page: the lead (the Cross glyph in the player's glyph set with a pad, the Enter keycap with the keyboard and
@@ -369,7 +380,7 @@ pub(super) fn draw_button(out: &mut Vec<Prim>, f: &Facts, m: &dyn TextMeasure, l
 		fill_b(out, rect, 6.0, CAP_BG, 1.0, CAP_BORDER);
 		out.push(Prim::Text(TextRun { x: rect.cx(), y: rect.cy(), role: FontRole::SemiBold, px: 13.0, colour: TEXT, align: Align::Center, max_w: 0.0, track: 0.0, text: keycaps::name(Cap::Enter).to_string() }));
 	} else {
-		out.push(Prim::Glyph { rect, kind: f.glyphs.glyph(Symbol::Cross), colour: symbol_colour(Symbol::Cross) });
+		out.push(Prim::Glyph { rect, kind: f.glyphs.glyph(rac_engine::ui::input::confirm_shown(Symbol::Cross)), colour: symbol_colour(rac_engine::ui::input::confirm_shown(Symbol::Cross)) });
 	}
 	text(out, (x0 + lw + 10.0, BUTTON.cy()), FontRole::Medium, 17.0, INK_ON_ACCENT, Align::Left, BUTTON.w - 24.0 - 10.0 - lw, label);
 }
@@ -489,6 +500,6 @@ pub fn build_with(f: &Facts, m: &dyn TextMeasure, k: &Knobs) -> Option<GridBuilt
 		draw_button(&mut out, f, m, &label);
 		BUTTON
 	});
-	let upgrade = chosen.filter(|c| c.owned && page == Page::Weapons && button.is_some()).map(|c| (c.id as u32, f.lang));
+	let upgrade = upgrade_of(page, chosen, button.is_some(), f.lang);
 	Some(GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel, button, ring: None, upgrade })
 }

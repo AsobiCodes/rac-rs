@@ -4,6 +4,7 @@ use super::*;
 
 impl Gpu {
 	pub(super) fn pass_hud(&self, mut pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, db: &DrawBufs) {
+		if self.pass_reveal(pass, scene, db.sw, db.sh) { return; }
 		let (hd, split_group, hud_buffers, sharp_pipes) = (&db.hd, db.split_group, &db.hud_buffers, db.sharp_pipes);
 			// BRIDGE-36 (c5): the HUD groups before the split, then the prompt model (world depth, world uniforms), then the rest.
 			let draw_hud = |pass: &mut wgpu::RenderPass<'_>, groups: &[(Draw, bool)]| {
@@ -89,6 +90,7 @@ impl Gpu {
 				}
 			}
 			draw_hud(&mut pass, &hd[g..]);
+		self.pass_previews_omni(pass, scene, db.sw, db.sh);
 	}
 
 	/// [b46 fix round] The GS overlay's backdrop texels (R&C2's flight between planets: the cosmos), the level pass's first draw
@@ -121,8 +123,9 @@ impl Gpu {
 						self.queue.write_buffer(&vb, 0, bytemuck::cast_slice(&verts));
 						let ib = buffer(&self.device, "preview clear indices", bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]), wgpu::BufferUsages::INDEX);
 						self.queue.write_buffer(&ib, 0, bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]));
-						let fixed = class >= HERO_PREVIEW || item.is_some();
-						let mut cam = Camera { pos: [0.0; 3], yaw: if fixed { std::f32::consts::PI } else { t * 0.9 }, pitch: if fixed { 0.0 } else { -0.25 }, tan_half: 0.5, up: [0.0, 0.0, 1.0] };
+						let posed = class & super::super::menu_model::POSED != 0;
+						let fixed = (!posed && class >= HERO_PREVIEW) || item.is_some();
+						let mut cam = Camera { pos: [0.0; 3], yaw: if fixed { std::f32::consts::PI } else { t * 0.9 }, pitch: if fixed || posed { 0.0 } else { -0.25 }, tan_half: 0.5, up: [0.0, 0.0, 1.0] };
 						if fixed {
 							// Menu scene (FUN_00275ab8 / FUN_002816a8) [C]: camera at (256,256,64), identity basis
 							// (looks +X), projected with the matrix frozen at pause open (zoom 0.63, PAL 0.756; the
@@ -204,3 +207,4 @@ impl Gpu {
 			}
 	}
 }
+

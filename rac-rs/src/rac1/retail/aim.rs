@@ -273,8 +273,8 @@ fn aim_point(c: &mut Cpu) -> Option<Aim> {
 /// point is the moby origin plus the target record's height (record = first word of the pointer at +0x78 when flag 0x20 is
 /// set; +0x10 the height, byte +10 the radius in eighths), 0.5 and radius 0 without a record.
 fn actor_hit(c: &mut Cpu, o: [f32; 3], d: [f32; 3], max_t: f32, lg: bool) -> (Option<(f32, [f32; 3], u32)>, String) {
-	let (ts, _) = super::table(c.mem.ram[0x15ed84] as u32);
-	let hero = c.mem.rd32(HERO_MOBY) & PTR;
+	let (ts, _) = super::table(c.mem.ram[va(0x15ed84usize)] as u32);
+	let hero = c.mem.rd32(va(HERO_MOBY)) & PTR;
 	let rmin = *{ static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); R.get_or_init(|| envf("RAC_AIM_R", ACTOR_R)) };
 	let mut m = c.mem.rd32(ts + 0xc) & PTR;
 	let mut best: Option<(f32, [f32; 3], u32)> = None;
@@ -326,7 +326,7 @@ fn dir_to(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
 /// yaw, strafe) is drawn turned to the aim yaw about his origin, and the held weapon with it (strafe::turn_parts). `(sin, cos,
 /// hero origin)` of aim yaw - rows yaw; None standing (logic yaw = aim yaw) or without aim.
 fn drawn_turn(c: &mut Cpu) -> Option<(f32, f32, [f32; 3])> {
-	let (want, h) = (modcam::aim_yaw()?, c.mem.rd32(HERO_MOBY) & PTR);
+	let (want, h) = (modcam::aim_yaw()?, c.mem.rd32(va(HERO_MOBY)) & PTR);
 	if h == 0 {
 		return None;
 	}
@@ -347,7 +347,7 @@ fn drawn_point(c: &mut Cpu, p: [f32; 3]) -> [f32; 3] {
 
 /// Log only: `p` relative to the hero in the drawn frame (forward along the aim yaw, left).
 fn off_drawn(c: &mut Cpu, p: [f32; 3]) -> (f32, f32) {
-	let (h, ay) = (c.mem.rd32(HERO_MOBY) & PTR, modcam::aim_yaw().unwrap_or(0.0));
+	let (h, ay) = (c.mem.rd32(va(HERO_MOBY)) & PTR, modcam::aim_yaw().unwrap_or(0.0));
 	let hp = rv(c, h + 0x10);
 	let o = [p[0] - hp[0], p[1] - hp[1]];
 	(ay.fcos() * o[0] + ay.fsin() * o[1], -ay.fsin() * o[0] + ay.fcos() * o[1])
@@ -380,7 +380,7 @@ fn debug_log(m: &mut ee_oracle::Machine) {
 	if !log_on(&mut s) {
 		return;
 	}
-	let lw = m.rd32(LOCK_TARGET);
+	let lw = m.rd32(va(LOCK_TARGET));
 	if lw != s.lock {
 		s.lock = lw;
 		let (tick, on) = (s.tick, active());
@@ -393,17 +393,17 @@ fn debug_log(m: &mut ee_oracle::Machine) {
 	}
 	{
 		// Diag (log only): the hero's logic yaw, drawn yaw (moby +0x48), state, stick and position each field.
-		let h = m.rd32(HERO_MOBY) & PTR;
+		let h = m.rd32(va(HERO_MOBY)) & PTR;
 		if h != 0 {
 			let (tick, p) = (s.tick, m.rdv3(h + 0x10));
-			let (y, w, d48) = (f32::from_bits(m.rd32(HERO_YAW)), f32::from_bits(m.rd32(0x13f4d0)), f32::from_bits(m.rd32(h + 0x48)));
-			let (st, sx, sy) = (m.rd32(0x1413d4), f32::from_bits(m.rd32(0x141070)), f32::from_bits(m.rd32(0x141074)));
+			let (y, w, d48) = (f32::from_bits(m.rd32(va(HERO_YAW))), f32::from_bits(m.rd32(va(0x13f4d0u32))), f32::from_bits(m.rd32(h + 0x48)));
+			let (st, sx, sy) = (m.rd32(va(0x1413d4u32)), f32::from_bits(m.rd32(va(0x141070u32))), f32::from_bits(m.rd32(va(0x141074u32))));
 			let c0 = [f32::from_bits(m.rd32(h + 0xc0)), f32::from_bits(m.rd32(h + 0xc4))];
 			// The equipped weapon id (0x140408), the held moby (0x1403e0) and its class (log only).
-			let (eq, hm) = (m.rd32(0x140408), m.rd32(0x1403e0) & PTR);
+			let (eq, hm) = (m.rd32(va(0x140408u32)), m.rd32(va(0x1403e0u32)) & PTR);
 			let hcls = if hm != 0 { m.rd16(hm + 0xa6) } else { 0 };
 			let cp = modcam::cam_pos_diag(m);
-			log(&mut s, &format!("hero tick {tick} st {st:#x} yaw {y:.3} wish {w:.3} m48 {d48:.3} c0 {:.3} {:.3} stick {sx:.2} {sy:.2} pos {:.2} {:.2} {:.2} eq {eq} held {hm:#x} class {hcls} suck {} {} cam {:.3} {:.3} {:.3}", c0[0], c0[1], p[0], p[1], p[2], m.rd32(0x1413c8), m.rd32(0x1413cc), cp[0], cp[1], cp[2]));
+			log(&mut s, &format!("hero tick {tick} st {st:#x} yaw {y:.3} wish {w:.3} m48 {d48:.3} c0 {:.3} {:.3} stick {sx:.2} {sy:.2} pos {:.2} {:.2} {:.2} eq {eq} held {hm:#x} class {hcls} suck {} {} cam {:.3} {:.3} {:.3}", c0[0], c0[1], p[0], p[1], p[2], m.rd32(va(0x1413c8u32)), m.rd32(va(0x1413ccu32)), cp[0], cp[1], cp[2]));
 			if hcls == 177 {
 				// Tesla Claw: the arc the updater left in its variables (pvar = *(held+0x78): start +0, end +0x10, target +0x20,
 				// secondary target +0x38, free length +0x24), as a direction from the start to the end.
@@ -442,7 +442,7 @@ fn debug_log(m: &mut ee_oracle::Machine) {
 	}
 	let (ts, te) = super::table(m.level());
 	let (b, e) = (m.rd32(ts) & PTR, m.rd32(te) & PTR);
-	let hero = m.rd32(HERO_MOBY) & PTR;
+	let hero = m.rd32(va(HERO_MOBY)) & PTR;
 	let hp = m.rdv3(hero + 0x10);
 	let cam = modcam::aim_cam();
 	let tick = s.tick;
@@ -490,12 +490,12 @@ pub fn pre_field(m: &mut ee_oracle::Machine, _fin: &super::FieldIn) {
 	if !active() {
 		return;
 	}
-	let (mode, form) = (m.rd32(va(GAME_MODE)), m.cpu.mem.rd8(BODY_FORM));
+	let (mode, form) = (m.rd32(va(GAME_MODE)), m.cpu.mem.rd8(va(BODY_FORM)));
 	let Some((base, cnt)) = modcam::sprite_queue(m.level()) else { return };
 	let n = m.rd32(cnt);
-	let hero = m.rd32(HERO_MOBY);
+	let hero = m.rd32(va(HERO_MOBY));
 	trace("reticle", format!("mode {mode} form {form} queue {base:#x} count {n} hero {hero:#x} owner20 {:#x}", if hero != 0 { m.rd8(hero + 0x20) } else { 0 }));
-	if mode != 0 || form != 0 || n >= 3 || hero == 0 || !aims_straight(m.rd32(EQUIPPED)) {
+	if mode != 0 || form != 0 || n >= 3 || hero == 0 || !aims_straight(m.rd32(va(EQUIPPED))) {
 		return;
 	}
 	let s = base + n * 0x30;
@@ -688,10 +688,10 @@ fn lock_height(c: &mut Cpu, m: u32) -> (u32, f32) {
 /// input values when nothing is found. Retail's loop (`!k.nearest`): a blocked candidate ends the search with the best so far, and
 /// the ray follows each pick. `k.nearest`: see `LockOn`.
 fn lockon_search(c: &mut Cpu, mu: [f32; 3], yaw: f32, pitch: f32, k: LockOn) -> (u32, f32, f32) {
-	let level = c.mem.ram[0x15ed84] as u32;
+	let level = c.mem.ram[va(0x15ed84usize)] as u32;
 	let (ts, _) = super::table(level);
 	let Some((cam_at, _, _)) = super::camera_globals(level) else { return (0, yaw, pitch) };
-	let (cam, floor) = (rv(c, cam_at), rf(c, 0x13f634));
+	let (cam, floor) = (rv(c, cam_at), rf(c, va(0x13f634u32)));
 	let (yaw0, pitch0) = (yaw, pitch);
 	let (mut yaw, mut pitch, mut best, mut best_d) = (yaw, pitch, 0u32, k.range);
 	// (gap, bearing, elevation) of the nearest pick (`k.nearest`); the log lists every candidate inside the cone.
@@ -789,7 +789,7 @@ fn strafe_lock(c: &mut Cpu) {
 	let f = if cam.shoulder { lock::point(c, &cam).and_then(toward).unwrap_or(cam.fwd) } else { cam.fwd };
 	let (yaw, elev) = (f[1].fatan2(f[0]), f[2].fatan2((f[0] * f[0] + f[1] * f[1]).sqrt()));
 	// The search adds half the hero's floor tilt to the pitch it is given: take it off, so the ray is the camera's.
-	let floor = rf(c, 0x13f634);
+	let floor = rf(c, va(0x13f634u32));
 	let (m, _, _) = lockon_search(c, mu, yaw, elev - floor * 0.5, k);
 	if let Ok(mut s) = ST.lock() {
 		s.slock = (m != 0).then_some((m, cam.field));
@@ -865,9 +865,9 @@ fn blaster_spawn_any(c: &mut Cpu) -> bool {
 	let mu = drawn_at(c, mp);
 	let lock = strafe_locked(c);
 	let (yaw, elev) = dir_to(mu, lock.map_or(aim.pos, |l| l.1));
-	let h = c.mem.rd32(HERO_MOBY) & PTR;
+	let h = c.mem.rd32(va(HERO_MOBY)) & PTR;
 	let hp = rv(c, h + 0x10);
-	let (hy, d48) = (rf(c, HERO_YAW), modcam::aim_yaw().unwrap_or(0.0));
+	let (hy, d48) = (rf(c, va(HERO_YAW)), modcam::aim_yaw().unwrap_or(0.0));
 	let o = [mu[0] - hp[0], mu[1] - hp[1]];
 	let (fx, fy) = (hy.fcos() * o[0] + hy.fsin() * o[1], -hy.fsin() * o[0] + hy.fcos() * o[1]);
 	let (gx, gy) = (d48.fcos() * o[0] + d48.fsin() * o[1], -d48.fsin() * o[0] + d48.fcos() * o[1]);
@@ -906,13 +906,13 @@ fn bomb_velocity_any(c: &mut Cpu) -> bool {
 		c.mem.wr32(buf + 4 * i as u32, aim.pos[i].to_bits());
 	}
 	c.mem.wr32(buf + 12, w);
-	let yaw = c.mem.rd32(HERO_YAW);
-	c.mem.wr32(HERO_YAW, bearing.to_bits());
+	let yaw = c.mem.rd32(va(HERO_YAW));
+	c.mem.wr32(va(HERO_YAW), bearing.to_bits());
 	let od = off_drawn(c, from);
 	trace("bomb_velocity", format!("from {:.2} {:.2} {:.2} aim {:.2} {:.2} {:.2} bearing {bearing:.3} off_drawn {:.2} {:.2}", from[0], from[1], from[2], aim.pos[0], aim.pos[1], aim.pos[2], od.0, od.1));
 	c.s(5, buf as u64);
 	c.call(entry);
-	c.mem.wr32(HERO_YAW, yaw);
+	c.mem.wr32(va(HERO_YAW), yaw);
 	for (i, v) in saved.iter().enumerate() {
 		c.mem.wr32(buf + 4 * i as u32, *v);
 	}
@@ -929,7 +929,7 @@ fn bomb_held_any(c: &mut Cpu) -> bool {
 	let entry = c.pc;
 	if modcam::steady::on() { return facing::bomb_held(c, entry); }
 	c.call(entry);
-	c.mem.wr32(LOCK_TARGET, 0);
+	c.mem.wr32(va(LOCK_TARGET), 0);
 	true
 }
 
@@ -947,7 +947,7 @@ fn devastator_spawn_any(c: &mut Cpu) -> bool {
 	let mu = drawn_at(c, mp);
 	let (yaw, elev) = dir_to(mu, aim.pos);
 	let target = if aim.moby != 0 && c.mem.rd16(ptr(aim.moby as u64) + 0x34) & 0x1000 != 0 { aim.moby } else { 0 };
-	let hm = c.mem.rd32(HERO_MOBY) & PTR;
+	let hm = c.mem.rd32(va(HERO_MOBY)) & PTR;
 	let (hp, ay) = (rv(c, hm + 0x10), modcam::aim_yaw().unwrap_or(0.0));
 	let o = [mu[0] - hp[0], mu[1] - hp[1]];
 	trace("devastator_spawn", format!("muzzle {:.2} {:.2} {:.2} yaw {yaw:.3} elev {elev:.3} target {target:#x} aim {:.2} {:.2} {:.2} off_drawn {:.2} {:.2}", mu[0], mu[1], mu[2], aim.pos[0], aim.pos[1], aim.pos[2], ay.fcos() * o[0] + ay.fsin() * o[1], -ay.fsin() * o[0] + ay.fcos() * o[1]));
@@ -1038,7 +1038,7 @@ fn pyro_held_any(c: &mut Cpu) -> bool {
 	let Some(aim) = aim_point(c) else { return false };
 	// (address, value before, value written) of every turned word.
 	let mut put: Vec<(u32, u32, u32)> = Vec::new();
-	let h = c.mem.rd32(HERO_MOBY) & PTR;
+	let h = c.mem.rd32(va(HERO_MOBY)) & PTR;
 	let r0 = rv(c, h + 0xc0);
 	let mut frame = r0[1].fatan2(r0[0]);
 	if let Some((sn, cs, hp)) = drawn_turn(c) {
@@ -1046,7 +1046,7 @@ fn pyro_held_any(c: &mut Cpu) -> bool {
 		let p = rv(c, held + 0x10);
 		let (x, y) = (p[0] - hp[0], p[1] - hp[1]);
 		let mut w = vec![(held + 0x10, hp[0] + cs * x - sn * y), (held + 0x14, hp[1] + sn * x + cs * y)];
-		for row in [held + 0xc0, held + 0xd0, held + 0xe0, 0x13f990, 0x13f9a0, 0x13f9b0] {
+		for row in [held + 0xc0, held + 0xd0, held + 0xe0, va(0x13f990u32), va(0x13f9a0u32), va(0x13f9b0u32)] {
 			let r = rv(c, row);
 			w.push((row, cs * r[0] - sn * r[1]));
 			w.push((row + 4, sn * r[0] + cs * r[1]));
@@ -1059,20 +1059,20 @@ fn pyro_held_any(c: &mut Cpu) -> bool {
 	let mu = joint0(c, entry, held).unwrap_or_else(|| rv(c, held + 0x10));
 	let (yaw, elev) = dir_to(mu, aim.pos);
 	let v = [elev.fcos() * yaw.fcos(), elev.fcos() * yaw.fsin(), elev.fsin()];
-	let saved: Vec<u32> = (0..3).map(|i| c.mem.rd32(HERO_HEADING + 4 * i)).collect();
+	let saved: Vec<u32> = (0..3).map(|i| c.mem.rd32(va(HERO_HEADING) + 4 * i)).collect();
 	for (i, x) in v.iter().enumerate() {
-		c.mem.wr32(HERO_HEADING + 4 * i as u32, x.to_bits());
+		c.mem.wr32(va(HERO_HEADING) + 4 * i as u32, x.to_bits());
 	}
 	if let Ok(mut s) = ST.lock() {
 		s.victim = aim.moby;
 		s.track_left = 3;
 	}
-	let glow_count = |c: &mut Cpu| (c.mem.rd16(HERO_GLOW_COUNT) as i16).clamp(0, 8) as u32;
+	let glow_count = |c: &mut Cpu| (c.mem.rd16(va(HERO_GLOW_COUNT)) as i16).clamp(0, 8) as u32;
 	let g0 = glow_count(c);
 	c.call(entry);
-	let glows: Vec<[f32; 3]> = (g0..glow_count(c)).map(|i| rv(c, HERO_GLOWS + 0x10 * i)).collect();
+	let glows: Vec<[f32; 3]> = (g0..glow_count(c)).map(|i| rv(c, va(HERO_GLOWS) + 0x10 * i)).collect();
 	for (i, x) in saved.iter().enumerate() {
-		c.mem.wr32(HERO_HEADING + 4 * i as u32, *x);
+		c.mem.wr32(va(HERO_HEADING) + 4 * i as u32, *x);
 	}
 	// Put back what retail did not rewrite in the call.
 	for &(a, old, new) in put.iter().rev() {
@@ -1116,7 +1116,7 @@ fn weapon_held_any(c: &mut Cpu, g: &'static AtomicBool, name: &str, yaw_words: &
 		mu = [hp[0] + cs * x - sn * y, hp[1] + sn * x + cs * y, mu[2]];
 		w.push((held + 0x10, mu[0].to_bits()));
 		w.push((held + 0x14, mu[1].to_bits()));
-		for row in [held + 0xc0, held + 0xd0, held + 0xe0, 0x13f990, 0x13f9a0, 0x13f9b0] {
+		for row in [held + 0xc0, held + 0xd0, held + 0xe0, va(0x13f990u32), va(0x13f9a0u32), va(0x13f9b0u32)] {
 			let r = rv(c, row);
 			w.push((row, (cs * r[0] - sn * r[1]).to_bits()));
 			w.push((row + 4, (sn * r[0] + cs * r[1]).to_bits()));
@@ -1124,8 +1124,8 @@ fn weapon_held_any(c: &mut Cpu, g: &'static AtomicBool, name: &str, yaw_words: &
 	}
 	let (yaw, elev) = dir_to(mu, aim.pos);
 	for (i, x) in [elev.fcos() * yaw.fcos(), elev.fcos() * yaw.fsin(), elev.fsin()].iter().enumerate() {
-		w.retain(|&(a, _)| a != 0x13f990 + 4 * i as u32);
-		w.push((0x13f990 + 4 * i as u32, x.to_bits()));
+		w.retain(|&(a, _)| a != va(0x13f990u32) + 4 * i as u32);
+		w.push((va(0x13f990u32) + 4 * i as u32, x.to_bits()));
 	}
 	for &a in yaw_words {
 		w.push((a, ay.to_bits()));
@@ -1149,11 +1149,11 @@ fn weapon_held_any(c: &mut Cpu, g: &'static AtomicBool, name: &str, yaw_words: &
 }
 
 fn tesla_held_any(c: &mut Cpu) -> bool {
-	weapon_held_any(c, &G_TESLA, "tesla_held", &[HERO_YAW])
+	weapon_held_any(c, &G_TESLA, "tesla_held", &[va(HERO_YAW)])
 }
 
 fn suck_held_any(c: &mut Cpu) -> bool {
-	weapon_held_any(c, &G_SUCK, "suck_held", &[HERO_YAW, 0x13f9d8])
+	weapon_held_any(c, &G_SUCK, "suck_held", &[va(HERO_YAW), va(0x13f9d8u32)])
 }
 
 /// Joint 0 of the held moby in world space, by retail's own call (the `jal` at +0x4c of the Pyrocitor held updater: moby joint

@@ -107,12 +107,22 @@ fn dialog_box(s: &PageScreen, d: &Dialog, m: &dyn TextMeasure) -> DialogBox {
 	DialogBox { rect, lines, buttons }
 }
 
+/// [JP b21 K] `GEO_V2_SHELL` for `panel`: a pause-shell panel has no side panel beside it, so on a window wider than 16:9 it moves
+/// toward the window's middle (`skin2::solo_shift`; unchanged at 16:9, 16:10 and 4:3). `layout`, the draw and `hit` share it.
+pub fn shell_geo(panel: &super::page::Panel) -> PanelGeo {
+	let w = match panel {
+		super::page::Panel::Cards { .. } => GEO_V2_SHELL.cards_w,
+		_ => GEO_V2_SHELL.rows_w,
+	};
+	PanelGeo { x: GEO_V2_SHELL.x + skin2::solo_shift(w), ..GEO_V2_SHELL }
+}
+
 /// `page::layout` in Modern 2.0.
 pub fn layout(s: &PageScreen, m: &dyn TextMeasure) -> PageLayout {
 	let (menu, shell, geo) = match &s.shell {
 		Some(sh) => {
 			let (tabs, sb) = super::shell::place_in(s, sh, m, Skin::V2);
-			(tabs, Some(sb), GEO_V2_SHELL)
+			(tabs, Some(sb), shell_geo(&s.panel))
 		}
 		None => (menu_boxes(s), None, GEO_V2_TITLE),
 	};

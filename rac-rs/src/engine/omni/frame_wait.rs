@@ -52,7 +52,11 @@ fn run_to_return(c: &mut Cpu, entry: u32, ret: u32) -> bool {
 	c.s(31, ret as u64);
 	let sp = c.r[29] as u32;
 	let armed = super::return_stop::arm(c, ret, sp);
+	// [b115 F2] RV114 M1: a guest run from host code is a `Call` mark (oracle hostmark.rs RULE): a spin in the hooked retail code then
+	// stops at the field's guest limit; under the hook's bare `Hand` mark it counted as a host wait (up to 180 s). Host state only.
+	let mark = c.mark.enter(ee_oracle::hostmark::Kind::Call, entry);
 	let r = catch_unwind(AssertUnwindSafe(|| ee_oracle::hs::call(c, entry, ret)));
+	drop(mark);
 	let stopped = armed && super::return_stop::disarm(c);
 	let back = match r {
 		Ok(b) => b,

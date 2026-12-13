@@ -9,7 +9,7 @@
 #
 # Steps, in order:
 #   (a)  the tools: download and unpack Rust, Python and the C linker (once; skipped when they are there)
-#   (b)  check that the .iso is Ratchet & Clank PAL/EU v1.00 (SCES-50916) or USA v1.00 (SCUS-97199)
+#   (b)  check that the .iso is Ratchet & Clank PAL/EU v1.00 (SCES-50916), USA v1.00 (SCUS-97199) or Japan v1.02 (SCPS-15037)
 #   (c)  generate the game code from the disc with tools/recgen_iso.py (boot + 19 levels + the front end)
 #   (c2) generate the VU microcode translations with tools/vugen_iso.py
 #   (d)  build the game with cargo (release) into ./build
@@ -774,8 +774,8 @@ if [ -z "$iso" ]; then
             '' \
             '      ./setup.sh --iso "<path to your disc>.iso"' \
             '' \
-            '  The supported discs are PAL / Europe v1.00 (SCES-50916) and' \
-            '  USA v1.00 (SCUS-97199).' >&2
+            '  The supported discs are PAL / Europe v1.00 (SCES-50916),' \
+            '  USA v1.00 (SCUS-97199) and Japan v1.02 (SCPS-15037).' >&2
         exit 1
     fi
     if [ "$n_found" -eq 1 ]; then
@@ -860,7 +860,7 @@ gen_flags='--no-comments --compact --shared-slow --outline-mem --direct-mem --sk
 # ---------------------------------------------------------------- (b) disc image
 Step '(b) disc image'
 
-# The two supported discs, v1.00 of each. They differ in size; the SHA-1 then proves the copy.
+# The supported discs: PAL and USA v1.00, Japan v1.02. They differ in size; the SHA-1 then proves the copy.
 disc_size=0
 disc_sha1=''
 disc_name=''
@@ -875,8 +875,12 @@ case $len in
         disc_size=4214095872
         disc_sha1=AEE9275384F739C9B24CD5DE6F7E200292DB7B01
         disc_name='USA v1.00 (SCUS-97199)' ;;
+    1807187968)
+        disc_size=1807187968
+        disc_sha1=70485D9E9617CFB9C21F999C176F45144AA97289
+        disc_name='Japan v1.02 (SCPS-15037)' ;;
     *)
-        Fail "wrong size: $len bytes. Expected 4213997568 (Ratchet & Clank PAL/EU v1.00, SCES-50916) or 4214095872 (USA v1.00, SCUS-97199), both En/Fr/De/Es/It. Other regions and versions are not supported." ;;
+        Fail "wrong size: $len bytes. Expected 4213997568 (Ratchet & Clank PAL/EU v1.00, SCES-50916) or 4214095872 (USA v1.00, SCUS-97199), both En/Fr/De/Es/It, or 1807187968 (Japan v1.02, SCPS-15037). Other regions and versions are not supported." ;;
 esac
 printf '  %s (%d bytes)\n' "$iso" "$len"
 printf '  disc: Ratchet & Clank %s (by size)\n' "$disc_name"
@@ -950,6 +954,9 @@ stamp=$gen/done.txt
 gen_files='tools/recgen_iso.py tools/share_iso.py tools/fn_bounds.tsv oracle/stubs.txt'
 if [ "$sha1" = AEE9275384F739C9B24CD5DE6F7E200292DB7B01 ]; then
     gen_files="$gen_files tools/fn_bounds_usa.tsv"
+fi
+if [ "$sha1" = 70485D9E9617CFB9C21F999C176F45144AA97289 ]; then
+    gen_files="$gen_files tools/fn_bounds_jp.tsv oracle/stubs_jp.txt"      # [JP] (recgen_iso.py picks both by the disc)
 fi
 gen_hash=$(Stamp $gen_files)
 want="$sha1 $disc_size flags=$(join_words ' ' $gen_flags) gen=$gen_hash"
@@ -1043,7 +1050,7 @@ vu_have=''
 if [ -f "$vu_stamp" ]; then vu_have=$(trim "$(cat "$vu_stamp")"); fi
 [ -f "$orc/src/vu0_prog0.rs" ] || vu_have=''
 # [b104 RV8-B2] the same files as setup.ps1 (step c2): a missing generated module regenerates instead of failing the build
-for vf in vu0_prog1.rs vu0_prog9hi.rs skinff_ee.rs skinff_ee_rc2.rs skinff_vu.rs; do [ -f "$orc/src/$vf" ] || vu_have=''; done
+for vf in vu0_prog1.rs vu0_prog1b.rs vu0_prog9hi.rs skinff_ee.rs skinff_ee_rc2.rs skinff_vu.rs; do [ -f "$orc/src/$vf" ] || vu_have=''; done
 [ -f "rac-rs/src/engine/gsfull/vu1aot_gen.rs" ] || vu_have=''
 [ -f "rac-rs/src/rac1/particles/orb_tables.rs" ] || vu_have=''
 
@@ -1153,8 +1160,8 @@ printf '%s\n' "$build_version" >"$gen/built_version.txt"
 # The Linux counterpart of setup.ps1 Install-Bundled: bundled/libomniloader.so goes next to the game (build/release, where
 # the game looks for it), bundled/mods/<id> go into mods/. A loader or a mod with a known version that is the same or newer
 # stays, an older one is replaced; an installed one whose version cannot be known is replaced too, the old one kept
-# (loader: libomniloader.so.prev, mod: mod_backups/). A bundled version that cannot be read changes nothing. mods/active.txt and
-# mods/settings.json (which mods are on, and their settings) are never touched. Bundled mods start switched off.
+# (loader: libomniloader.so.prev, mod: mod_backups/). A bundled version that cannot be read changes nothing. Only active.txt may migrate a selected legacy Mastery entry with a backup.
+# mods/settings.json is never touched. Bundled mods start switched off.
 # One rule for the loader, the same as setup.ps1 (Install-BundledLoader) and the launcher's loader update:
 #   known version = MAJOR.MINOR.PATCH[-pre] AND a sidecar <file>.json with a sha256 equal to the file's (a missing sidecar, a
 #   sidecar of another file or an unreadable version = unknown). 1 not installed: install. 2 same SHA-256: nothing (the bundled
@@ -1420,6 +1427,7 @@ InstallBundled() {
 
 Step '(d2) mod loader and bundled mods'
 InstallBundled
+python3 -I tools/migrate_mastery.py "$root" || printf "%s\n" "Check Arsenal Mastery selection in Mods."
 
 # ---------------------------------------------------------------- (e) play
 Step '(e) play.cfg'

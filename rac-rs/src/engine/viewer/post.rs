@@ -24,6 +24,9 @@
 
 use super::*;
 
+#[path = "post_gi_cs.rs"]
+mod gi_cs;
+
 pub(in crate::viewer) const POST_SHADER: &str = r#"
 struct P { size: vec4<f32>, half: vec4<f32>, proj: vec4<f32>, params: vec4<f32>, grade: vec4<f32>, extra: vec4<f32>, sun: vec4<f32>, cam: array<vec4<f32>, 4>, fxl: array<vec4<f32>, 16>, q: vec4<f32>, gi: vec4<f32>, gi2: vec4<f32>, gi3: vec4<f32> };
 @group(0) @binding(0) var<uniform> p: P;
@@ -688,6 +691,13 @@ pub(super) fn sky_sun(level: usize) -> Option<[f32; 3]> {
 	(crate::looks::get().sky_sun)(level)
 }
 
+/// [b131 PFA2] The sun the player SEES in the sky: the pack's sky disc (`Looks::rays_sun`) where it knows one, else `sky_sun`. Sun
+/// rays, the fog's glow and the sky model's (clouds') sun stream from it; the shadows / shading keep `sky_sun` / the key light
+/// (lighting.rs). R&C1 has no `rays_sun` (None): its picture is unchanged.
+pub(super) fn disc_sun(level: usize) -> Option<[f32; 3]> {
+	(crate::looks::get().rays_sun)(level).or_else(|| sky_sun(level))
+}
+
 /// Sun rays: the sun's screen position (uv) and strength for travel direction `dir` (towards the ground) of brightness
 /// `luma`, seen through `vp` from `eye`; None with the light below the horizon or behind the camera. The strength fades out
 /// as the point leaves the screen (rays from just outside the frame still stream in).
@@ -769,6 +779,8 @@ struct GiTargets {
 	g_comp: wgpu::BindGroup,
 	/// The composite's group with the water pass's position target and pre-water scene copy (`bind_water`), and those two.
 	g_comp_w: Option<(wgpu::TextureView, wgpu::Texture, wgpu::BindGroup)>,
+	/// [PC] build 118 C7: the packed geometry target and its groups (None while `gi_cs` is).
+	geo: Option<gi_cs::Geo>,
 }
 
 /// The views of one post bind group; None = the 1x1 placeholder of that binding.
@@ -807,6 +819,8 @@ pub(super) struct Post {
 	p_gsrc: wgpu::RenderPipeline,
 	p_gi: wgpu::RenderPipeline,
 	p_giblur: wgpu::RenderPipeline,
+	/// [PC] build 118 C7: the gather with packed geometry (post_gi_cs.rs; None = `RAC_C7=0`, `fs_gi`).
+	gi_cs: Option<gi_cs::Pipes>,
 	/// A 1x1 placeholder for bindings a pass does not read.
 	dummy: wgpu::TextureView,
 	dummy_r32: wgpu::TextureView,
@@ -909,6 +923,7 @@ impl Post {
 			p_gsrc,
 			p_gi: make("fs_gi", GI_FORMAT, None, false),
 			p_giblur: make("fs_giblur", GI_FORMAT, None, false),
+			gi_cs: gi_cs::Pipes::new(device, &pl),
 			layout,
 			ubuf: ubuf("post uniforms"),
 			ubuf_v: ubuf("post uniforms (blur down)"),
@@ -1011,8 +1026,10 @@ impl Post {
 		let src = [make("post gi cells", GI_FORMAT), make("post gi normals", GI_NORMAL_FORMAT)];
 		let gi = [make("post gi", GI_FORMAT), make("post gi blur", GI_FORMAT)];
 		let lin = Some(&t.lin);
+		let geo = self.gi_geo(device, t, gw, gh, &src);
 		GiTargets {
 			key,
+			geo,
 			g_src: self.bind(device, &self.ubuf, t, &t.scene, Views { lin, ..Default::default() }),
 			g_gi: self.bind(device, &self.ubuf, t, &t.scene, Views { lin, ao: Some(&src[1]), bloom: Some(&src[0]), ..Default::default() }),
 			g_blur: [self.bind(device, &self.ubuf, t, &t.scene, Views { lin, gi: Some(&gi[0]), ..Default::default() }), self.bind(device, &self.ubuf_v, t, &t.scene, Views { lin, gi: Some(&gi[1]), ..Default::default() })],
@@ -1204,7 +1221,14 @@ impl Post {
 				pass.draw(0..3, 0..1);
 			};
 			pass(enc, "post gi cells", &[at(&g.src[0]), at(&g.src[1])], &self.p_gsrc, &g.g_src);
-			pass(enc, "post gi", &[at(&g.gi[0])], &self.p_gi, &g.g_gi);
+			match (&self.gi_cs, &g.geo) {
+				// [PC] build 118 C7: each cell's depth and normal packed into one texel, then the same gather from it (post_gi_cs.rs).
+				(Some(cs), Some(geo)) => {
+					pass(enc, "post gi geo", &[at(&geo.view)], &cs.geo, &geo.g_geo);
+					pass(enc, "post gi", &[at(&g.gi[0])], &cs.gather, &geo.g_gi);
+				}
+				_ => pass(enc, "post gi", &[at(&g.gi[0])], &self.p_gi, &g.g_gi),
+			}
 			pass(enc, "post gi across", &[at(&g.gi[1])], &self.p_giblur, &g.g_blur[0]);
 			pass(enc, "post gi down", &[at(&g.gi[0])], &self.p_giblur, &g.g_blur[1]);
 		}

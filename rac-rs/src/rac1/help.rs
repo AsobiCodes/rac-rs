@@ -270,11 +270,13 @@ fn glyph(font: &(usize, Vec<Glyph>), c: char) -> Option<Glyph> {
 
 /// Width at scale 1 (control bytes like the 0x0c/0x08 highlight marks have no glyph).
 pub fn width(font: &(usize, Vec<Glyph>), s: &str) -> f32 {
+	if crate::frontend_jp::active() { return crate::frontend_jp::width(s); } // [JP] classic front end (frontend_jp.rs)
 	s.chars().filter_map(|c| glyph(font, c)).map(|g| g.adv as f32).sum()
 }
 
 /// Splits at 0x01 newlines and wraps words to `max` pixels.
 pub fn wrap(font: &(usize, Vec<Glyph>), s: &str, max: f32) -> Vec<String> {
+	if crate::frontend_jp::active() { return crate::frontend_jp::wrap(s, max); } // [JP]
 	let mut out = Vec::new();
 	for para in s.split('\u{1}') {
 		let mut line = String::new();

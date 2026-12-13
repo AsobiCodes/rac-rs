@@ -10,22 +10,21 @@ use super::pause_pc::{footer, pc_parts};
 use super::title::{dialog as dialog_of, shown, word, DialogFacts, BACK, BOLTS, PLAY_TIME, SAVED, SELECT};
 use crate::retail::menu_model::extra::{Extra, TEXT_MONO, TEXT_STEREO, VOLUME_MAX};
 use crate::retail::menu_model::pages::Page;
-use crate::retail::menu_model::view::{slot_views_of, Body, ItemView, PageView, RowView};
+use crate::retail::menu_model::view::{self, slot_views_of, Body, ItemView, PageView, RowView};
 use crate::retail::mouse_menu::{CIRCLE, TRIANGLE};
 use rac_engine::ui::font::FontMeasure;
 use rac_engine::ui::input::{Device, GlyphSet};
 use rac_engine::ui::kit::data::{Hint, HintKind};
 use rac_engine::ui::kit::page::{MenuButton, PageRow, PageScreen, Panel, Stat};
 use rac_engine::ui::kit::shell::Shell;
+use rac_engine::ui::kit::pause_tabs::{self, Extra as ExtraTab};
 use rac_engine::ui::T5;
 
 // Not retail text: the header words of the pause shell (the mockup's "PAUSED"; the label over the planet name, which the mockup's
 // sample planet called "LOGGING SITE": every planet's is its current site, R3-2). Native-speaker review wanted.
-pub const PAUSED: T5 = ["Paused", "Pause", "Pause", "Pausa", "Pausa"];
-pub const SITE: T5 = ["Current site", "Site actuel", "Aktueller Ort", "Sitio actual", "Sito attuale"];
-/// [PC] The Map tab, the last tab (v0.5 build 12; user 2026-11-04 "also we dont have a map tab"): retail's root has no Map entry (the planet
-/// map opens with Select in gameplay), so choosing it closes the pause menu and opens the map (`pause_host::open_map`, `retail::map_open`).
-/// Not retail text. Native-speaker review wanted.
+use rac_engine::ui::kit::roots::{self, Look};
+pub use rac_engine::ui::kit::roots::{PAUSED, SITE};
+
 pub const MAP_TAB: T5 = ["Map", "Carte", "Karte", "Mapa", "Mappa"];
 
 /// The root's entries as tabs, left to right: Weapons, Gadgets, Quick Select, Items, Help, Options; then Goodies once the game lists it.
@@ -162,13 +161,17 @@ pub struct Built {
 	pub grid: Option<GridBuilt>,
 	/// The achievements page (`pause_ach`): the cards' window over the list; `items` is then all inert.
 	pub ach: Option<super::pause_ach::AchBuilt>,
-	/// The Map tab's index in the tab bar (the last tab; `menu` has no target for it: the host opens the map itself).
+	/// The Map tab's index in the tab bar (before the desktop tabs; `menu` has no target for it: the host opens the map itself).
 	pub map_tab: usize,
 	/// The modern Controls table (`pause_keys`, the PcControls page): it replaces the panel; `items` is then all inert.
 	pub keys: Option<super::pause_keys::KeysBuilt>,
 }
 
 impl Built {
+	pub(super) fn extra(&self, i: usize) -> Option<ExtraTab> {
+		ExtraTab::at(i, self.map_tab + 1)
+	}
+
 	/// How many rows the arrows walk.
 	pub fn rows(&self) -> usize {
 		if self.root { self.menu.len() } else { self.items.len() }
@@ -266,7 +269,7 @@ fn card_parts(f: &Facts, focus: bool, caption: u32) -> Option<Parts> {
 		(vec![None; 5], 0)
 	};
 	let lang = f.lang;
-	let cards = slot_views_of(&f.extra.slots)
+	let cards = slot_views_of(&f.extra.slots, view::english_names(lang), f.text)
 		.into_iter()
 		.enumerate()
 		.map(|(i, s)| match s {
@@ -333,7 +336,7 @@ fn map_tab(f: &Facts, live: bool) -> Tab {
 }
 
 /// The tab bar: on the root page each tab is the root's row of that text (its target; live while the game lets it be chosen) and
-/// the cursor's row is the selected one; on a child page the tabs are inert and the page's branch is selected. The Map tab is last.
+/// the cursor's row is the selected one; on a child page the tabs are inert and the page's branch is selected. The Map tab ends this list, before the desktop tabs.
 pub(super) fn tabs(f: &Facts) -> Option<(Vec<Tab>, usize, bool)> {
 	let text = |id: u32| (f.text)(id);
 	if f.view.page != Page::Root {
@@ -390,18 +393,12 @@ fn mark(panel: &mut Panel, sel: usize, focus: bool) {
 /// The place the player is at, in the player's language: the game's own planet name text. Only a text the game cannot give (empty)
 /// falls back to the English table, and a level the table does not know shows "?".
 fn site_name(level: u32, text: &dyn Fn(u32) -> String) -> String {
-	let own = super::ship_marks::name_text(level).map(text).filter(|s| !s.is_empty());
-	own.unwrap_or_else(|| crate::toc::LEVEL_NAMES.get(level as usize).copied().unwrap_or("?").to_string())
+	view::game_planet_name(level, text).unwrap_or_else(|| view::table_name(level).to_string())
 }
 
 /// The pause shell's header on `level` with `bolts` (the modern map page wears it too, `map.rs`).
 pub fn shell_for(level: u32, bolts: u32, lang: usize, text: &dyn Fn(u32) -> String) -> Shell {
-	Shell {
-		label: word(&PAUSED, lang).to_string(),
-		site_label: word(&SITE, lang).to_string(),
-		site: site_name(level, text),
-		bolts: bolts.to_string(),
-	}
+	roots::header(lang, site_name(level, text), bolts)
 }
 
 pub(super) fn header(f: &Facts) -> Shell {
@@ -438,12 +435,16 @@ pub fn build(f: &Facts) -> Option<Built> {
 	let live = parts.dialog.is_none();
 	mark(&mut parts.panel, sel, parts.focus && live);
 	let branch = branch(page);
-	let menu = tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.text.clone(), selected: if root { i == sel } else { Some(i) == branch }, live: root && live && t.live }).collect();
+	let mut menu = tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.text.clone(), selected: if root { i == sel } else { Some(i) == branch }, live: root && live && t.live }).collect();
+	let selected = if root { ExtraTab::at(sel, tabs.len()) } else { None };
+	pause_tabs::append(&mut menu, f.lang, selected, root && live);
 	let hints = vec![Hint { kind: HintKind::Change, text: word(&SELECT, f.lang).to_string() }, Hint { kind: HintKind::Back, text: word(&BACK, f.lang).to_string() }];
-	let screen = PageScreen { menu, panel: parts.panel, dialog: parts.dialog.as_ref().map(dialog_of), hints, device: f.device, glyphs: f.glyphs, shell: Some(header(f)), footer: footer(f), ..Default::default() };
+	let look = Look { lang: f.lang, device: f.device, glyphs: f.glyphs };
+	let shell = Shell { no_tab_keys: page == Page::QuickSelect, ..header(f) };
+	let screen = PageScreen { panel: parts.panel, dialog: parts.dialog.as_ref().map(dialog_of), hints, footer: footer(f), ..look.pause(menu, shell) };
 	let n_items = parts.targets.len();
 	Some(Built {
-		menu: tabs.iter().map(|t| t.target.filter(|_| root && live && t.live)).collect(),
+		menu: tabs.iter().map(|t| t.target.filter(|_| root && live && t.live)).chain([None; pause_tabs::ORDER.len()]).collect(),
 		items: if live { parts.targets } else { vec![None; n_items] },
 		buttons: parts.dialog.as_ref().map(|d| d.buttons.iter().map(|b| b.0).collect()).unwrap_or_default(),
 		screen,

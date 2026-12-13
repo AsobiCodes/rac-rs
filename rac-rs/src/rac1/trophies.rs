@@ -1,7 +1,9 @@
 //! [PC] R&C1's achievements = the 35 trophies of the PS3 "Ratchet & Clank" HD list (sources and the evidence for every detector:
 //! `decomp/notes/achievements.md`). The engine half is `engine/achievements.rs`; this file is the list (`DEFS`) and the
 //! detector (`read`, once per field from the worker, retail RAM read only). All addresses are below 0x15ef00, the same on the PAL
-//! and the USA disc (no `disc::va` mapping needed): save-table A/B words of decomp/notes/savegame.md.
+//! and the USA disc; the Japanese disc moves them (every read goes through `disc::va`): save-table A/B words of decomp/notes/savegame.md.
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::achievements::{AchPack, Def, Grade, Reading};
 
 pub static PACK: AchPack = AchPack { game: "rac1", defs: &DEFS, read, icons: Some(&crate::trophy_icons::SET) };
@@ -138,6 +140,11 @@ const GOLD_BOLTS: usize = 0x14bec0;
 /// not spawn its moby (Novalis overlay line 117973), skips it). Spending never lowers it. Not in the New Game+ restore list, so
 /// the new cycle starts at 0 (ngplus state 0000: sum 0, held bolts 7124, 0x15ee20 = 1; fg2 0283: sum 94262, held 7124).
 const PLANET_BOLTS: usize = 0x13df38;
+/// `PLANET_BOLTS` on the running disc. Japan: 0x13e040 (+0x108) [C]. The JP bolt pickups build it after reading the level word
+/// 0x15ee84 (3 code copies; PAL 0x13df38 in 2). The JP map only guesses this region (+0x100 / +0x108 split).
+fn planet_bolts() -> usize {
+	if crate::retail::disc::jp() { 0x13e040 } else { va(PLANET_BOLTS) }
+}
 /// The Drek boss moby pointer: written by Drek's update (class 1422, Veldin finale FUN_002f2520, only there) every update once
 /// its phase counter is past 1; the camera code reads it as the boss target.
 const BOSS: usize = 0x13f928;
@@ -167,36 +174,36 @@ pub const ADDRS: [(usize, usize); 13] = [
 
 /// The detector. None while RAM is not a game (too short, level word out of range).
 pub fn read(ram: &[u8]) -> Option<Vec<Reading>> {
-	if ram.len() <= ENDGAME + 4 {
+	if ram.len() <= va(ENDGAME) + 4 {
 		return None;
 	}
 	let w = |a: usize| i32::from_le_bytes([ram[a], ram[a + 1], ram[a + 2], ram[a + 3]]);
-	if !(0..19).contains(&w(LEVEL)) {
+	if !(0..19).contains(&w(va(LEVEL))) {
 		return None;
 	}
 	let nz = |a: usize, n: usize| ram[a..a + n].iter().filter(|&&b| b != 0).count() as u32;
-	let skills = nz(SKILLS, 30);
-	let gold_bolts = nz(GOLD_BOLTS, 76).min(40);
-	let weapons = WEAPON_IDS.iter().filter(|&&i| ram[HAVE + i] != 0).count() as u32;
-	let golds = GOLD_IDS.iter().filter(|&&i| ram[GOLD_UP + i] != 0).count() as u32;
-	let planets: i64 = (0..20).map(|i| i64::from(w(PLANET_BOLTS + 4 * i).max(0))).sum();
+	let skills = nz(va(SKILLS), 30);
+	let gold_bolts = nz(va(GOLD_BOLTS), 76).min(40);
+	let weapons = WEAPON_IDS.iter().filter(|&&i| ram[va(HAVE) + i] != 0).count() as u32;
+	let golds = GOLD_IDS.iter().filter(|&&i| ram[va(GOLD_UP) + i] != 0).count() as u32;
+	let planets: i64 = (0..20).map(|i| i64::from(w(planet_bolts() + 4 * i).max(0))).sum();
 	let bolts = planets.min(1_000_000) as u32;
 	let mut out: Vec<Reading> = KINDS
 		.iter()
 		.map(|(_, k)| match *k {
-			Have(i) => cond(ram[HAVE + i] != 0),
-			Nano(n) => cond(ram[NANO_FLAGS + n] != 0),
-			Qwark => cond(ram[MISSIONS + QWARK_SLOT] == 0xff),
+			Have(i) => cond(ram[va(HAVE) + i] != 0),
+			Nano(n) => cond(ram[va(NANO_FLAGS) + n] != 0),
+			Qwark => cond(ram[va(MISSIONS) + QWARK_SLOT] == 0xff),
 			// Lifetime total: the planet words restart at New Game+ (challenge counter 0x15ee20), the store carries the old cycles.
-			Bolts => Reading { epoch: Some(w(NG_PLUS).max(0) as u32), ..count(bolts, 1_000_000) },
+			Bolts => Reading { epoch: Some(w(va(NG_PLUS)).max(0) as u32), ..count(bolts, 1_000_000) },
 			Weapons => count(weapons, 14),
 			Skills(n) => Reading { met: skills >= n, progress: skills, epoch: None },
 			GoldBolts => count(gold_bolts, 40),
 			// First route: Drek's moby in its death state (the kill, before the death scene). Second route: the post-game page (after
 			// the credits) sets 0x15eea0 = 1 (Cross) or 0x15ee20 += 1 (Circle, NG+): retail's "game completed" test, also for loads.
-			Drek => cond(drek_defeated(ram, w(LEVEL)) || w(ENDGAME) != 0 || w(NG_PLUS) != 0),
+			Drek => cond(drek_defeated(ram, w(va(LEVEL))) || w(va(ENDGAME)) != 0 || w(va(NG_PLUS)) != 0),
 			GoldWeapons => count(golds, 10),
-			Skill(i) => cond(ram[SKILLS + i] != 0),
+			Skill(i) => cond(ram[va(SKILLS) + i] != 0),
 			Platinum => Reading::default(),
 		})
 		.collect();
@@ -209,7 +216,7 @@ pub fn read(ram: &[u8]) -> Option<Vec<Reading>> {
 
 /// Veldin finale (level 18), boss pointer 0x13f928 -> a class 1422 moby in state 0x1b.
 fn drek_defeated(ram: &[u8], level: i32) -> bool {
-	let p = u32::from_le_bytes([ram[BOSS], ram[BOSS + 1], ram[BOSS + 2], ram[BOSS + 3]]) as usize;
+	let p = u32::from_le_bytes([ram[va(BOSS)], ram[va(BOSS) + 1], ram[va(BOSS) + 2], ram[va(BOSS) + 3]]) as usize;
 	level == 18 && p % 4 == 0 && (0x100000..ram.len().saturating_sub(0x100)).contains(&p) && ram[p + 0x20] == DREK_DEAD && u16::from_le_bytes([ram[p + 0xa6], ram[p + 0xa7]]) == DREK_CLASS
 }
 

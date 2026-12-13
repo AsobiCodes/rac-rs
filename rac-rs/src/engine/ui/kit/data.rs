@@ -2,7 +2,7 @@
 //! options screen is the first, `ui/screen.rs`; later the pause menu, the title menu, the vendor, the ship travel menu) fills a
 //! `Screen` from its own model every frame; the kit lays it out (`layout`), hit-tests it (`hit`) and draws it (`draw`).
 use crate::ui::input::{Device, GlyphSet};
-use crate::ui::prim::Rgba;
+use crate::ui::prim::{Rgba, Symbol};
 use crate::ui::theme;
 
 /// What a hint-bar entry (or a button's lead) stands for; the keycap or pad glyph follows from the device.
@@ -14,6 +14,12 @@ pub enum HintKind {
 	Peek,
 	/// The two tab-switch keys (Q E / L1 R1).
 	Tabs,
+	/// [JP slot fix] A fixed pad button on EVERY disc, never remapped by `input::circle_confirms` (a retail page that reads Cross
+	/// to pick also on the Japanese disc). Keyboard: Cross Enter, Triangle Esc, Square Backspace; Circle has no menu key (its pad glyph).
+	Button(Symbol),
+	/// A page's SECOND action (the title cards' "continue without saving"): the keyboard key is Tab, the pad shows the given glyph
+	/// (the page decides which pad button runs it; it shows no pad hint when that button is the pad's Back). Clickable like a button.
+	Alt(Symbol),
 }
 
 impl HintKind {

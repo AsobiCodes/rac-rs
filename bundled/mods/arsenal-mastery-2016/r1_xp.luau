@@ -15,7 +15,7 @@
 -- API (fixed, r1_game / r1_stats / r1_powers / drops code against it). Slot = the R&C1 retail item id (M.SLOT):
 --   setup(log | api)                    once (a second call does nothing); log = function(msg) or a table with .log
 --   xp(slot) -> number                  set_xp(slot, n)          add_xp(slot, n)
---   on_hit(fn(slot, victim, damage, killed))   every scored hit on an enemy; slot = nil for the wrench / an unknown attacker
+--   on_hit(fn(slot, victim, damage, killed))   every scored hit on an enemy; slot = nil for an unknown attacker
 --   on_kill(fn(victim, slot, x, y, z, hp))     every kill of an enemy (slot may be nil); hp = the victim's starting health
 --   last_slot(victim) -> slot | nil     the weapon that last hit this victim (kept after its death until the ring wraps)
 --   on_frame(t), on_event(name, a, b)   from main.luau's dispatch
@@ -24,6 +24,7 @@ local omni = omni
 local M = {}
 
 M.SLOT = {
+	wrench = 8,
 	suck_cannon = 9, bomb_glove = 10, devastator = 11, visibomb = 13, taunter = 14, blaster = 15, pyrocitor = 16, mine_glove = 17,
 	walloper = 18, tesla_claw = 19, glove_of_doom = 20, morph_o_ray = 21, ryno = 23, drone_device = 24, decoy = 25,
 }
@@ -38,7 +39,7 @@ M.NAME = NAME
 local DATA = {
 	xp_per_health = 10, -- XP per point of health taken off an enemy
 	last_hit_bonus = 0.5, -- of the enemy's starting health x xp_per_health
-	-- Moby class of whatever lands a hit -> weapon. Projectiles, held weapon objects and effects. 71 = the wrench (no slot).
+	-- Moby class of whatever lands a hit -> weapon. Projectiles, held weapon objects and effects. 71 = the wrench (slot 8).
 	attacker = {
 		[121] = "bomb_glove", [192] = "bomb_glove",
 		[74] = "mine_glove", [190] = "mine_glove",
@@ -140,7 +141,11 @@ end
 
 function M.add_xp(slot, n)
 	if not valid_slot(slot) or type(n) ~= "number" or n ~= n or n == 0 then return end
-	M.set_xp(slot, (xp[slot] or 0) + n)
+	local before = xp[slot] or 0
+	M.set_xp(slot, before + n)
+	if M.on_gain and xp[slot] > before then
+		pcall(M.on_gain, slot, before, xp[slot])
+	end
 end
 
 local function reset(why)
@@ -159,17 +164,40 @@ local function save_api()
 	return nil
 end
 
-local function read_store()
+-- The host exposes only recognised XP values from the original mod's entry
+-- on this load. Read once before a unified save, take the best of both tracks.
+local shared = false
+local function import_original(slot_number)
+	local W = require("r1_which")
+	if type(slot_number) ~= "number" or W.pc_field("mastery_slot") ~= 0x414d0000 + slot_number then return false end
+	for _, slot in pairs(SLOT) do
+		local old = W.pc_field("mastery_xp_" .. slot)
+		if type(old) == "number" and old > M.xp(slot) then M.set_xp(slot, old) end
+	end
+	return true
+end
+
+local function read_store(slot_number)
+	shared = false
+	xp = {}
 	local s = save_api()
 	if s == nil then return false end
 	local ok, v = pcall(s.get, STORE_KEY)
-	xp = {}
-	if not ok or type(v) ~= "table" or type(v.xp) ~= "table" then return false end
-	for name, n in pairs(v.xp) do
-		local slot = SLOT[name]
-		if slot ~= nil and type(n) == "number" then M.set_xp(slot, n) end
+	local found = ok and type(v) == "table" and type(v.xp) == "table"
+	if found then
+		for name, n in pairs(v.xp) do
+			local slot = SLOT[name]
+			if slot ~= nil and type(n) == "number" then M.set_xp(slot, n) end
+		end
+		if v.shared == true then shared = true; return true end
 	end
-	return true
+	local readable, imported = pcall(import_original, slot_number)
+	if readable and imported then
+		shared = true
+		log("original Mastery XP merged for slot " .. tostring(slot_number))
+		return true
+	end
+	return found
 end
 
 local loaded_since_front = false -- a save_loaded came since the front end began (as economy.luau; b84 G m4)
@@ -189,7 +217,7 @@ local function write_store()
 		if fresh then break end
 		if NAME[slot] ~= nil and n > 0 then t[NAME[slot]] = math.floor(n * 10 + 0.5) / 10 end
 	end
-	local ok, err = pcall(s.set, STORE_KEY, { format = STORE_FORMAT, xp = t })
+	local ok, err = pcall(s.set, STORE_KEY, { format = STORE_FORMAT, xp = t, shared = fresh or shared })
 	if not ok then log("store not saved (" .. string.sub(tostring(err), 1, 80) .. ")") end
 end
 
@@ -363,6 +391,10 @@ end
 
 -- The Damage cells of the weapon (stats.factor(slot, "DAM"); r1_stats on R&C1). Required lazily: it may load after this module.
 local function dam_factor(slot)
+	if slot == 8 then
+		local style = require("style")
+		return style.damage(require("levels").level_of(style.wrench, M.xp(slot), 0, ng_plus()))
+	end
 	if stats_mod == nil then
 		if stats_retry > tick then return 1 end
 		local ok, m = pcall(require, "stats")
@@ -676,13 +708,14 @@ function M.on_event(name, a, _b)
 		if a == true or ng_plus() then
 			log("new_game (plus): weapon XP kept: " .. describe())
 		else
+			shared = true
 			reset("new game")
 		end
 	elseif name == "save_loaded" then
 		loaded_since_front = true
 		clear_rings()
 		clear_assists()
-		local found = read_store()
+		local found = read_store(a)
 		log(string.format("save_loaded slot %s: %s", tostring(a), found and describe() or "no data, XP reset"))
 	elseif name == "saving" then
 		write_store()

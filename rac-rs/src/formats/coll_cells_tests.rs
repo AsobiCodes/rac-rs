@@ -150,7 +150,7 @@ fn coll_cells_rc1_levels_round_trip() {
 }
 
 pub(crate) fn rc2_iso() -> Option<String> {
-	let p = std::env::var("RAC2_ISO").unwrap_or_else(|_| "E:/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso".into());
+	let p = std::env::var("RAC2_ISO").unwrap_or_else(|_| "./Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso".into());
 	std::path::Path::new(&p).is_file().then_some(p)
 }
 

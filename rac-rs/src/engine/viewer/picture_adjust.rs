@@ -16,7 +16,7 @@
 //! Kept in the options file only (`brightness=N`, `contrast=N`, written only when not 50): no RAM byte, the game and its RAM hash
 //! never see them. A change applies at the next frame (the slider is live). A game that never calls `init` or the setters keeps
 //! 50 / 50 (its frames draw exactly as before).
-//! Split view: no `splitview::fx` gate on purpose: this is the player's picture setting for either Lighting, not an Enhanced effect.
+//! Split view: the comparison pass always uses the ungraded picture. Normal play keeps both sliders.
 
 use crate::pcopts::PcOptions;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -100,7 +100,7 @@ pub fn shader_k(b: u8, c: u8) -> [f32; 4] {
 
 /// The sliders in force as the shaders' uniform; None at 50 / 50 (nothing grades).
 pub fn frame_k() -> Option<[f32; 4]> {
-	active().then(|| shader_k(brightness(), contrast()))
+	crate::splitview::fx(active()).then(|| shader_k(brightness(), contrast()))
 }
 
 /// The curve of `grade_curve` (gpu/grade_curve.wgsl) on one channel (the unit tests' reference; the shaders compute the same).
@@ -156,6 +156,11 @@ mod tests {
 		let mut o = PcOptions::parse("brightness=80\ncontrast=35\n");
 		init(&o);
 		assert_eq!((brightness(), contrast(), active()), (80, 35, true));
+		crate::splitview::set_classic(true);
+		let reference = frame_k();
+		crate::splitview::set_classic(false);
+		assert_eq!(reference, None);
+		assert_eq!(frame_k(), Some(shader_k(80, 35)));
 		assert!(set_from_ui(&mut o, false, 50));
 		assert!(!set_from_ui(&mut o, false, 50), "no change, no save");
 		assert!(set_from_ui(&mut o, true, 50));

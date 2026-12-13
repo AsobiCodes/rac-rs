@@ -379,3 +379,18 @@ fn a_dimmed_row_is_drawn_dim_and_keeps_its_value() {
 	m.step_row(FOV, 1);
 	assert_ne!(m.value(FOV), before, "changes again");
 }
+
+/// [b134 EN] A row whose key the options file lacks (`live::set_unset`) matches any preset value, so an update that adds rows leaves
+/// the player's preset alone; once a row writes the key it counts again.
+#[test]
+fn an_unset_row_does_not_turn_the_preset_to_custom() {
+	let mut m = model();
+	m.apply_preset(2);
+	assert_eq!(m.preset_index(), Some(2));
+	m.set_value(SHADOWS, 1);
+	assert_eq!(m.preset_index(), None, "a differing row is Custom");
+	super::live::set_unset("shadows", true);
+	assert_eq!(m.preset_index(), Some(2), "the row has no key in the file: it matches");
+	super::live::set_unset("shadows", false);
+	assert_eq!(m.preset_index(), None, "key written: Custom again");
+}

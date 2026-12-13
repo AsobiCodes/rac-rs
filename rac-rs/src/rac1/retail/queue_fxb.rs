@@ -37,9 +37,13 @@ struct Cfg {
 const RILGAR: Cfg = Cfg { level: 5, f: 0x2d72b0, l_at: GP - 0x5860, list_tbl: 0x1abcc0, base_ptr: 0x15ff98, st_at: 0x1cdcf0, strands: 3, ring: 0x20, w: 0.15, rilgar: true };
 /// `RILGAR` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const RILGAR_USA: Cfg = Cfg { level: 5, f: 0x2d7920, l_at: GP - 0x5860, list_tbl: 0x1abcc0, base_ptr: 0x15ffd8, st_at: 0x1cdd70, strands: 3, ring: 0x20, w: 0.15, rilgar: true };
+/// Japan twin of `RILGAR` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const RILGAR_JP: Cfg = Cfg { level: 5, f: 0x2d9718, l_at: 0x1614a0, list_tbl: 0x1abe40, base_ptr: 0x160098, st_at: 0x1ce470, strands: 3, ring: 0x20, w: 0.15, rilgar: true };
 const POKITARU: Cfg = Cfg { level: 11, f: 0x318bf8, l_at: GP - 0x4890, list_tbl: 0x1ac1c0, base_ptr: 0x15ff58, st_at: 0x1f1390, strands: 2, ring: 0xc0, w: 0.25, rilgar: false };
 /// `POKITARU` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const POKITARU_USA: Cfg = Cfg { level: 11, f: 0x3192c8, l_at: GP - 0x4890, list_tbl: 0x1ac240, base_ptr: 0x15ffd8, st_at: 0x1f1490, strands: 2, ring: 0xc0, w: 0.25, rilgar: false };
+/// Japan twin of `POKITARU` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const POKITARU_JP: Cfg = Cfg { level: 11, f: 0x31b2e8, l_at: 0x162470, list_tbl: 0x1ac340, base_ptr: 0x160058, st_at: 0x1f1b50, strands: 2, ring: 0xc0, w: 0.25, rilgar: false };
 
 fn rgba(w: u32) -> [f32; 4] {
 	[(w & 0xff) as f32 / 128.0, (w >> 8 & 0xff) as f32 / 128.0, (w >> 16 & 0xff) as f32 / 128.0, (w >> 24) as f32 / 128.0]
@@ -55,7 +59,7 @@ fn lerp_colour(t: f32, a: u32, b: u32) -> u32 {
 
 /// Hook (`queue_b::fill`, queue A loop): draw `f(arg)` when it is a ribbon-trail callback of this module.
 pub fn fill_a(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
-	for c in [&(*crate::retail::disc::pick(&RILGAR, &RILGAR_USA)), &(*crate::retail::disc::pick(&POKITARU, &POKITARU_USA))] {
+	for c in [&(*crate::retail::disc::pick3(&RILGAR, &RILGAR_USA, &RILGAR_JP)), &(*crate::retail::disc::pick3(&POKITARU, &POKITARU_USA, &POKITARU_JP))] {
 		if c.level == level && c.f == f {
 			trail(m, c, arg, out);
 		}
@@ -140,5 +144,5 @@ fn trail(m: &Machine, c: &Cfg, arg: u32, out: &mut Vec<WorldQuad>) {
 
 /// Effects layer claimed set (retail/efx_draw.rs): the callbacks `fill_a` draws.
 pub fn claims(level: u32, f: u32) -> bool {
-	[&(*crate::retail::disc::pick(&RILGAR, &RILGAR_USA)), &(*crate::retail::disc::pick(&POKITARU, &POKITARU_USA))].iter().any(|c| c.level == level && c.f == f)
+	[&(*crate::retail::disc::pick3(&RILGAR, &RILGAR_USA, &RILGAR_JP)), &(*crate::retail::disc::pick3(&POKITARU, &POKITARU_USA, &POKITARU_JP))].iter().any(|c| c.level == level && c.f == f)
 }

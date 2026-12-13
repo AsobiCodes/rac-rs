@@ -92,14 +92,14 @@ pub enum Turret {
 /// the near moby 0x13f64c (class 0x4b1, state 5) whose pvar holds the velocities; without it the mouse leaves the sticks alone.
 /// `invert` = the game's Y option is "inverted".
 pub fn turret(m: &Machine, invert: bool) -> Option<Turret> {
-	if m.rd32(va(GAME_MODE)) != 0 || m.rd32(HERO_STATE) != STATE_SHIP || in_ship_fight(m) {
+	if m.rd32(va(GAME_MODE)) != 0 || m.rd32(va(HERO_STATE)) != STATE_SHIP || in_ship_fight(m) {
 		return None;
 	}
-	match m.rd32(LEVEL) {
+	match m.rd32(va(LEVEL)) {
 		8 => Some(Turret::Rate(RATE_BATALIA)),
 		12 => Some(Turret::Rate(RATE_HOVEN)),
 		9 => {
-			let t = m.rd32(NEAR_MOBY) & 0x01ff_ffff;
+			let t = m.rd32(va(NEAR_MOBY)) & 0x01ff_ffff;
 			if t == 0 || m.rd16(t + 0xa6) != GASPAR_TURRET || m.rd8(t + 0x20) != 5 {
 				return None;
 			}
@@ -107,7 +107,7 @@ pub fn turret(m: &Machine, invert: bool) -> Option<Turret> {
 			let f = |a: u32| f32::from_bits(m.rd32(a));
 			// Yaw: stick right adds -accel. Pitch: stick down adds +accel (Y option normal), the option flips it.
 			let vel = [-f(pv + 0x60), if invert { -f(pv + 0x64) } else { f(pv + 0x64) }];
-			let a = f(FRAME_SCALE);
+			let a = f(va(FRAME_SCALE));
 			if !a.is_finite() || a <= 0.0 || vel.iter().any(|v| !v.is_finite()) {
 				return None;
 			}
@@ -119,10 +119,10 @@ pub fn turret(m: &Machine, invert: bool) -> Option<Turret> {
 
 /// A ship fight is on: gameplay (mode 0), hero state 0x32 holding a moby of a ship class.
 pub fn in_ship_fight(m: &Machine) -> bool {
-	if m.rd32(va(GAME_MODE)) != 0 || m.rd32(HERO_STATE) != STATE_SHIP {
+	if m.rd32(va(GAME_MODE)) != 0 || m.rd32(va(HERO_STATE)) != STATE_SHIP {
 		return false;
 	}
-	let h = m.rd32(HELD_MOBY) & 0x01ff_ffff;
+	let h = m.rd32(va(HELD_MOBY)) & 0x01ff_ffff;
 	h != 0 && SHIP_CLASSES.contains(&m.rd16(h + 0xa6))
 }
 
@@ -277,12 +277,12 @@ impl State {
 
 /// The game's Y option of the field: true when inverted.
 pub fn game_y_inverted(m: &Machine) -> bool {
-	m.rd8(OPT_UD) == 0
+	m.rd8(va(OPT_UD)) == 0
 }
 
 /// The mouse's vertical axis (ship flight): the game's option as the Mouse up/down row turns it.
 pub fn y_inverted(m: &Machine) -> bool {
-	super::pcmouseinv::ud_inverted(m.rd8(OPT_UD) == 0)
+	super::pcmouseinv::ud_inverted(m.rd8(va(OPT_UD)) == 0)
 }
 
 #[cfg(test)]

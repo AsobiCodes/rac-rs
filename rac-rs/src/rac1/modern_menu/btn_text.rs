@@ -68,7 +68,12 @@ pub fn chip(b: Btn, style: Style, key: &dyn Fn(Btn) -> String) -> String {
 
 /// A decoded string as page text: breaks as spaces, highlight marks dropped, trimmed; each button a chip, or dropped in a legend.
 pub fn page_text(r: &RichText, legend: bool, style: Style, key: &dyn Fn(Btn) -> String) -> String {
-	let s = if legend { r.plain() } else { r.plain_with(|b| chip(b, style, key)) };
+	page_text_on(r, legend, style, key, crate::retail::disc::jp())
+}
+
+/// `page_text` with the Japan legend fold on or off (`jp`): pure, for tests.
+fn page_text_on(r: &RichText, legend: bool, style: Style, key: &dyn Fn(Btn) -> String, jp: bool) -> String {
+	let s = if legend { r.plain_on(jp) } else { r.plain_with(|b| chip(b, style, key)) };
 	s.trim().to_string()
 }
 
@@ -83,6 +88,12 @@ pub fn text(strings: &Strings, id: u32, style: Style) -> String {
 	let r = strings.rich(id);
 	let legend = is_legend(&r) || prompts::MENU_TEXTS.contains(&(id as u16));
 	page_text(&r, legend, style, &play_key)
+}
+
+/// The text `id` as a legend line whatever its length: its button dropped, the page draws the lead itself. For the title cards'
+/// second-button row 0x5232, which is over `LEGEND_MAX` in some languages and kept a chip of the GAMEPLAY key (review B26 A M1).
+pub fn legend_text(strings: &Strings, id: u32, style: Style) -> String {
+	page_text(&strings.rich(id), true, style, &play_key)
 }
 
 #[cfg(test)]
@@ -137,6 +148,35 @@ mod tests {
 		assert_eq!(page_text(&r, false, PAD, &kb_key), "Gold-Bolts gefunden");
 	}
 
+	/// B26 A M1: a button line over 24 bytes is no legend by length, so `text` keeps its button as a chip of the GAMEPLAY key
+	/// (keyboard "LMB" beside the hint's Tab); `legend_text`'s path (legend = true) drops it. Synthetic bytes, 1 glyph + 28 letters.
+	#[test]
+	fn a_long_second_button_row_drops_its_button_as_a_legend() {
+		let _g = crate::retail::pcopts::globals_guard();
+		let r = decode_bytes(b"\x11 Go on and skip the card write");
+		assert!(!is_legend(&r), "over LEGEND_MAX: no legend by length");
+		let kb = Style { device: Device::Keyboard, glyphs: GlyphSet::PlayStation, menu: true };
+		assert!(!chips(&page_text(&r, false, kb, &kb_key)).is_empty(), "the old path keeps a chip");
+		let s = page_text(&r, true, kb, &kb_key);
+		assert!(chips(&s).is_empty() && !inline::has(&s), "{s:?}");
+		assert_eq!(s, "Go on and skip the card write");
+	}
+
+	/// B26 A m1: the real byte shape of the PAL English row (glyph + 24 characters = 25 bytes, over `LEGEND_MAX`) through the production
+	/// builder `legend_text` (front_modern.rs `no_save`): no chip, the plain words; `text` (the old path) keeps one.
+	#[test]
+	fn the_production_no_save_row_has_no_chip() {
+		let _g = crate::retail::pcopts::globals_guard();
+		let mut t = crate::frontend::Text::default();
+		t.insert(0x5232, "\u{11} Continue without saving".to_string());
+		let kb = Style { device: Device::Keyboard, glyphs: GlyphSet::PlayStation, menu: true };
+		let strings = Strings(&t);
+		assert!(!chips(&text(&strings, 0x5232, kb)).is_empty(), "the generic path keeps the gameplay key as a chip");
+		let s = legend_text(&strings, 0x5232, kb);
+		assert!(chips(&s).is_empty() && !inline::has(&s), "{s:?}");
+		assert_eq!(s, "Continue without saving");
+	}
+
 	/// A menu screen (Galactic Map rows, title, ship) shows the STANDARD pictures under a controller remap; gameplay text follows it (R2-S2).
 	#[test]
 	fn a_menu_style_keeps_the_standard_pictures_under_a_remap() {
@@ -157,5 +197,21 @@ mod tests {
 		for c in 0x10..=0x19u8 {
 			assert_eq!(code(Btn::from_glyph(c).unwrap()), c);
 		}
+	}
+
+	/// F2 (JP): the Japan disc's legends lead with "[Circle]/[Cross] " (`11 2f 10 20`); the page draws its own lead, so the label is
+	/// the word alone, no stray "/" (Quick Select Equip, the Quit box Yes, the Galactic Map select). A PAL legend is unchanged.
+	#[test]
+	fn a_jp_either_button_legend_leaves_no_slash() {
+		let jp = RichText(vec![Span::Button(Btn::Circle), Span::Text("/".into()), Span::Button(Btn::Cross), Span::Text(" \u{305d}\u{3046}\u{3073}".into())]);
+		assert!(is_legend(&jp));
+		assert_eq!(page_text_on(&jp, true, PAD, &kb_key, true), "\u{305d}\u{3046}\u{3073}");
+		let pal = decode_bytes(b"\x10 Equip");
+		assert_eq!(page_text_on(&pal, true, PAD, &kb_key, false), "Equip");
+		// In a sentence (buttons kept as chips) the pair stays as retail wrote it.
+		let _g = crate::retail::pcopts::globals_guard();
+		let s = page_text(&jp, false, PAD, &kb_key);
+		assert_eq!(chips(&s), vec![Chip::Pad(Symbol::Circle, GlyphSet::PlayStation), Chip::Pad(Symbol::Cross, GlyphSet::PlayStation)]);
+		assert!(inline::plain(&s).starts_with('/'), "{s:?}");
 	}
 }

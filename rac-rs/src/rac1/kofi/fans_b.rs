@@ -15,7 +15,7 @@ const GREY: [f32; 3] = [0.5, 0.58, 0.72];
 const TAU: f32 = 6.283_185_5;
 
 /// The supporter's name big at the top, shrunk to fit the page.
-fn name_line(h: &mut Hand, n: &str, pal: &[[f32; 3]]) -> String {
+pub(super) fn name_line(h: &mut Hand, n: &str, pal: &[[f32; 3]]) -> String {
 	let mut hh = 96.0;
 	let w = font::width(n, hh);
 	if w > 960.0 {
@@ -24,7 +24,7 @@ fn name_line(h: &mut Hand, n: &str, pal: &[[f32; 3]]) -> String {
 	font::text(h, n, 512.0 - font::width(n, hh) * 0.5, 30.0 + (96.0 - hh) * 0.3, hh, pal)
 }
 
-fn thanks(h: &mut Hand, pal: &[[f32; 3]]) -> String {
+pub(super) fn thanks(h: &mut Hand, pal: &[[f32; 3]]) -> String {
 	let b = "THANK YOU!";
 	font::text(h, b, 512.0 - font::width(b, 70.0) * 0.5, 672.0, 70.0, pal)
 }

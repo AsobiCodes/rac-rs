@@ -37,6 +37,13 @@ fn demo_detail_panels_fit_above_their_meter_and_footer() {
 	assert!(bad.is_empty(), "{} detail panels cut or past their floor, first: {:?}", bad.len(), bad.first());
 }
 
+/// [b21 M] Every row of every tab can be shown fully by the scroll the game sets, and the list ends above the hint bar.
+#[test]
+fn demo_lists_show_every_row_above_the_hint_bar() {
+	let bad = fit::list_cuts(demo::menu(), &make);
+	assert!(bad.is_empty(), "{} rows cut by the viewport, first: {:?}", bad.len(), bad.first());
+}
+
 #[test]
 fn atlas_packing_no_overlap_and_grows() {
 	let mut a = Atlas::new(64, 128);
@@ -170,6 +177,7 @@ fn scale_math_to_window() {
 
 #[test]
 fn off_state_allocates_nothing() {
+	let _u = crate::overlay::ui_text::test_lock(); // `set_scene` / `release` write the UI pass's scene flag
 	let mut g = UiGpu::default();
 	assert!(!g.is_allocated());
 	g.set_scene(Vec::new());
@@ -177,6 +185,27 @@ fn off_state_allocates_nothing() {
 	g.release();
 	assert!(!g.is_allocated(), "release frees everything");
 	assert_eq!((g.held(), g.pipe_builds()), (Default::default(), 0));
+}
+
+/// [b26 T, review B25 A m1] The page flag follows the queue in the same frame (b25 n1): every way a queued scene leaves clears it, `set_scene`
+/// raises it. Fails on the b24 wiring (`take_prims` wrote `note_scene(self.scene.is_some())`, `set_scene` wrote nothing).
+#[test]
+fn the_page_flag_follows_the_queued_scene() {
+	use crate::overlay::ui_text::{scene_up, take};
+	let _u = crate::overlay::ui_text::test_lock();
+	let _ = take((1, 1)); // the UI pass has asked once: the flag is live
+	assert!(!scene_up());
+	let mut g = UiGpu::default();
+	g.set_scene(Vec::new());
+	assert!(scene_up(), "set_scene: the page is up for this frame's HUD producers");
+	let _ = g.take_prims((8, 8));
+	assert!(!scene_up(), "take_prims drains the queue: the flag goes down at once");
+	g.set_scene(Vec::new());
+	g.release();
+	assert!(!scene_up(), "release");
+	g.set_scene(Vec::new());
+	g.sleep();
+	assert!(!scene_up(), "sleep (a zero-size window drops the scene without take_prims)");
 }
 
 #[test]

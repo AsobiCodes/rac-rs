@@ -6,7 +6,6 @@
 use super::atlas::Atlas;
 use super::font::{role_index, FontSet, ROLES};
 use super::shapes::{self, Shape};
-use ab_glyph::{point, Font, Glyph};
 use std::collections::HashMap;
 
 /// Sub-pixel x positions per pixel.
@@ -187,9 +186,8 @@ impl GlyphCache {
 		let Some(role) = ROLES.get(k.face as usize).copied() else { return false };
 		debug_assert_eq!(role_index(role), k.face as usize);
 		let Some(c) = char::from_u32(k.ch) else { return false };
-		let font = fonts.font(role);
-		let glyph = Glyph { id: font.glyph_id(c), scale: fonts.px_scale(role, k.size_q as f32 / 4.0), position: point(k.sub as f32 / SUBS as f32, 0.0) };
-		match font.outline_glyph(glyph) {
+		// [JP] `outline` takes the role's face, or the fallback face for a glyph the role's face lacks (font.rs).
+		match fonts.outline(role, c, k.size_q as f32 / 4.0, 1.0, k.sub as f32 / SUBS as f32) {
 			None => self.put(k, 0, 0, 0, 0, |_| {}),
 			Some(og) => {
 				let b = og.px_bounds();

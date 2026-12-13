@@ -344,7 +344,7 @@ fn game_font() -> Option<()> {
 
 fn apply(mem: &mut Mem, st: &mut St, at: [u32; 2], remapped: bool, loaded: bool) {
 	ka::install();
-	let lang = super::menu_model::text::lang_index(mem.rd32(super::menu_model::addrs::LANG_WORD));
+	let lang = super::menu_model::text::lang_index(mem.rd32(super::disc::va(super::menu_model::addrs::LANG_WORD)));
 	let (t, b) = (kbm::table(), kbm::binds());
 	let key = key_of(&b, lang);
 	let h = [fnv(half(mem, at[0])), fnv(half(mem, at[1]))];

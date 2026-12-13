@@ -6,6 +6,8 @@
 //! is its draw-time value.
 
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::particles::{WorldQuad, FX_CLAMP};
 use ee_oracle::Machine;
 use std::collections::HashMap;
@@ -44,6 +46,8 @@ pub const FX_CLAMPED: [usize; 1] = [0x0b];
 const LAMP_FN: [(u32, u32); 2] = [(5, 0x31c918), (14, 0x307b00)];
 /// `LAMP_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const LAMP_FN_USA: [(u32, u32); 2] = [(5, 0x31cf58), (14, 0x308150)];
+/// Japan twin of `LAMP_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const LAMP_FN_JP: [(u32, u32); 2] = [(5, 0x31f018), (14, 0x30a188)];
 /// ON (2026-10-12): the first port read the gp floats at gp + 0x40 and drew the glow on the ground, where retail shows none; with gp 0x166c00 (K1 = 4.0,
 /// K2 = -0.1) the halo sits on the globe and agrees with retail's GS picture (fg1/14_0692, shots q2c vs q2i).
 const LAMP_ENABLED: bool = true;
@@ -69,6 +73,11 @@ fn gp(_level: u32) -> u32 {
 	0x166c00
 }
 
+/// The gp the running disc's code uses (JP core data moved +0x100: 0x166d00 [C rc1/NOTES_JP.md]); for gp-relative offsets read from code.
+fn run_gp(level: u32) -> u32 {
+	gp(level) + if crate::retail::disc::jp() { 0x100 } else { 0 }
+}
+
 /// Every `lui rt` + first following `addiu rd, rt` (within 8 insns; rd may differ: `addiu s2, v1, 0x5bf0`) address of the function in the overlay-data / globals range.
 fn lui_pairs(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
 	let mut out = Vec::new();
@@ -81,7 +90,7 @@ fn lui_pairs(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
 		let hit = (1..=8).map(|j| m.rd32(f + 4 * (k + j))).find(|x| x >> 26 == 9 && (x >> 21 & 31) == rt);
 		if let Some(x) = hit {
 			let v = ((w & 0xffff) << 16).wrapping_add(x as i16 as i32 as u32);
-			if (0x15_ef00..0x40_0000).contains(&v) {
+			if (va(0x15_ef00u32)..0x40_0000).contains(&v) {
 				out.push(v);
 			}
 		}
@@ -91,15 +100,15 @@ fn lui_pairs(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
 
 /// The gp-relative `lwc1` offsets of the function in order of appearance (first `insns` words).
 fn gp_floats(m: &Machine, level: u32, f: u32, insns: u32) -> Vec<u32> {
-	(0..insns).map(|k| m.rd32(f + 4 * k)).filter(|x| x >> 26 == 0x31 && (x >> 21 & 31) == 28).map(|x| gp(level).wrapping_add(x as i16 as i32 as u32)).collect()
+	(0..insns).map(|k| m.rd32(f + 4 * k)).filter(|x| x >> 26 == 0x31 && (x >> 21 & 31) == 28).map(|x| run_gp(level).wrapping_add(x as i16 as i32 as u32)).collect()
 }
 
 
 /// Hook (`queue_b::fill`, queue A loop): draw `f(arg)` when it is a callback of this module.
 pub fn fill_a(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
-	if LAMP_ENABLED && (*crate::retail::disc::pick(&LAMP_FN, &LAMP_FN_USA)).contains(&(level, f)) {
+	if LAMP_ENABLED && (*crate::retail::disc::pick3(&LAMP_FN, &LAMP_FN_USA, &LAMP_FN_JP)).contains(&(level, f)) {
 		lamp(m, level, f, arg, out);
-	} else if (*crate::retail::disc::pick(&BEAM_FN, &BEAM_FN_USA)).contains(&(level, f)) {
+	} else if (*crate::retail::disc::pick3(&BEAM_FN, &BEAM_FN_USA, &BEAM_FN_JP)).contains(&(level, f)) {
 		beam(m, f, arg, out);
 	}
 }
@@ -109,6 +118,8 @@ pub fn fill_a(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad
 const BEAM_FN: [(u32, u32); 2] = [(5, 0x30bbb0), (7, 0x3041d8)];
 /// `BEAM_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const BEAM_FN_USA: [(u32, u32); 2] = [(5, 0x30c220), (7, 0x3048b0)];
+/// Japan twin of `BEAM_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const BEAM_FN_JP: [(u32, u32); 2] = [(5, 0x30e228), (7, 0x306848)];
 
 /// The gp-relative `lw` addresses of the function in order of appearance (first `insns` words).
 fn gp_words(m: &Machine, f: u32, insns: u32) -> Vec<u32> {
@@ -214,5 +225,5 @@ fn lamp(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
 
 /// Effects layer claimed set (retail/efx_draw.rs): the callbacks `fill_a` draws.
 pub fn claims(level: u32, f: u32) -> bool {
-	(LAMP_ENABLED && (*crate::retail::disc::pick(&LAMP_FN, &LAMP_FN_USA)).contains(&(level, f))) || (*crate::retail::disc::pick(&BEAM_FN, &BEAM_FN_USA)).contains(&(level, f))
+	(LAMP_ENABLED && (*crate::retail::disc::pick3(&LAMP_FN, &LAMP_FN_USA, &LAMP_FN_JP)).contains(&(level, f))) || (*crate::retail::disc::pick3(&BEAM_FN, &BEAM_FN_USA, &BEAM_FN_JP)).contains(&(level, f))
 }

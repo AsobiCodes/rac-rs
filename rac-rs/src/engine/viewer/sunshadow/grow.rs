@@ -74,7 +74,7 @@ mod tests {
 			naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).unwrap_or_else(|e| panic!("{name}: {e:?}"));
 		}
 		assert!(tex.contains("o.pos = sh_grow(su.vp * vec4<f32>(p, 1.0), n);"));
-		assert_eq!(tex.matches("o.pos = su.vp * vec4<f32>(p, 1.0);").count(), 1, "vs_sh_shrub (terrain, ties) as before");
+		assert_eq!(tex.matches("o.pos = su.vp * vec4<f32>(p, 1.0);").count(), 1, "vs_sh_shrub (terrain, ties) as before; b138: the wall list is per triangle, no vs_sh_wall");
 		assert!(props.contains("return sh_grow(su.vp * vec4<f32>(pos, 1.0), nrm);"));
 		assert!(props.contains("nrm = s.m0.xyz * nn.x + s.m1.xyz * nn.y + s.m2.xyz * nn.z;"), "the normal placed as `vs_props_pose` places it");
 	}

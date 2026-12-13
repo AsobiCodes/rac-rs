@@ -101,7 +101,10 @@ pub struct Cpu {
     pub snd_cd_pending: bool,
     /// Set by the host (`Machine::frame`) when it gave up waiting for a vblank (RV7-B1): the game thread stops at its
     /// next check (`Cpu::quit_asked`: the dispatch loop and the nested runs), logs where it spun and hands `cpu` back.
-    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 0 = go on; nonzero = stop, the value says why (b116 F3, RV115 n4: `QUIT_SPIN` / `QUIT_ABORT` in lib.rs).
+    pub quit: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// [PC] b114 F1: the host call the game thread is in (hostmark.rs), read by `Machine::frame` when a field times out.
+    pub mark: std::sync::Arc<crate::hostmark::Marks>,
 }
 
 /// Architectural state for the hand-written functions' checks (`Cpu::snapshot` / `restore`): registers, RAM,
@@ -124,6 +127,14 @@ pub struct Snap {
     pub spr: Vec<u8>,
     pub vu0m: Vec<u8>,
     pub vu0d: Vec<u8>,
+}
+
+/// b118 F (review RV117 m3): the ORACLE_FNPROF sampler may read this Cpu's pc / icount; stop that before the memory goes
+/// (one relaxed load when the profile is off).
+impl Drop for Cpu {
+    fn drop(&mut self) {
+        crate::fnprof_rt::forget(self);
+    }
 }
 
 impl Cpu {
@@ -188,6 +199,10 @@ impl Cpu {
     }
 
     pub fn new(mem: Mem) -> Cpu {
+        // b126 Q5b: the memory's first fault names the host call it came from (mem_fault.rs).
+        let mark = crate::hostmark::new();
+        let mut mem = mem;
+        mem.marks = Some(mark.clone());
         Cpu {
             r: [0; 32],
             hi: 0,
@@ -240,6 +255,7 @@ impl Cpu {
             vblank_pc: crate::ver::addrs().vblank_wait,
             snd_cd_pending: false,
             quit: Default::default(),
+            mark,
         }
     }
 
@@ -380,10 +396,15 @@ impl Cpu {
         // 16-bit counter wraps. A game frame that spans vblanks reads that much more (the long-frame catch-up test).
         // NTSC (the USA disc): 9610 counts a field (`ver::t1_field`).
         self.mem.rcnt1 = (self.mem.rcnt1 + crate::ver::t1_field()) & 0xffff;
+        self.mem.vblanks += 1; // b126 Q5b: named by the first fault (mem_fault.rs)
     }
 
     fn stub(&mut self, pc: u32) -> bool {
-        if self.cold.is_some() && crate::cold::stub(self, pc) {
+        // b115 F2 (RV114 m2): the Cold mark only when the cold stub does work (`cold::busy`; else it answers false at once).
+        if self.cold.as_deref().is_some_and(|k| crate::cold::busy(k, pc)) && {
+            let _m = self.mark.enter(crate::hostmark::Kind::Cold, pc);
+            crate::cold::stub(self, pc)
+        } {
             return true;
         }
         if pc == crate::ver::addrs().poll_head {
@@ -419,6 +440,7 @@ impl Cpu {
             }
         }
         let (ret, host) = (st.ret, st.host);
+        let _m = self.mark.enter(if host.is_some() { crate::hostmark::Kind::HostStub } else { crate::hostmark::Kind::Stub }, pc);
         if let Some(f) = host {
             if !f(self) {
                 return false;

@@ -48,6 +48,12 @@ pub(super) fn capture_gate(st: &mut State, mask: u16, now: u64) {
 	}
 }
 
+/// [b126 Q2f] A capture waits, or ended less than `AFTER_CAPTURE_MS` ago: the page's presses are the capture's (`act`'s guard), so a
+/// shoulder is no tab switch either (`child_tabs::bump`).
+pub(super) fn busy(st: &State, now: u64) -> bool {
+	kbm::capturing() || (st.keys_cap_at != 0 && now.saturating_sub(st.keys_cap_at) < AFTER_CAPTURE_MS)
+}
+
 pub(super) fn is_keys(st: &State) -> bool {
 	st.built.as_ref().is_some_and(|b| b.keys.is_some())
 }

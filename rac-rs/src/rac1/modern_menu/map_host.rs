@@ -14,6 +14,7 @@ use rac_engine::ui::font::FontMeasure;
 use rac_engine::ui::input::{pad_mask, Device, MouseButton, MouseEvent, PadSample};
 use rac_engine::ui::kit::page::PageLayout;
 use rac_engine::ui::kit::{page_draw, Scale};
+use rac_engine::ui::page_hold::LastScene;
 use rac_engine::ui::prim::Prim;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -37,7 +38,7 @@ struct State {
 	/// The menu as the mouse sees it (None while the Map tab's presses are on their way).
 	snap: Option<MenuSnap>,
 	win: (u32, u32),
-	last: Vec<Prim>,
+	last: LastScene,
 	pad_prev: u16,
 }
 
@@ -75,7 +76,7 @@ pub fn set_up(on: bool) {
 
 /// The watchdog's question (`host::watchdog`): up, no page finished for 1.5 s, and an empty last draw list.
 pub fn silent() -> bool {
-	WATCH.silent(up(), now(), last().is_empty())
+	WATCH.silent(up(), now(), lock().as_ref().is_none_or(|s| s.last.is_empty()))
 }
 
 /// The watchdog gives the page up: the retail picture and the classic mouse are back until the frame step asks the page down once.
@@ -141,7 +142,7 @@ fn tab(st: &State, t: usize) {
 		return;
 	}
 	submit(Command::Press(START));
-	map_open::arm(Goal::Pause(t));
+	map_open::arm(Goal::Pause(map_open::Tab::from_map(t, b.map_tab)));
 }
 
 fn click(st: &State, x: f32, y: f32) {
@@ -209,14 +210,14 @@ pub fn end(built: Built, snap: Option<&MenuSnap>, win: (u32, u32)) -> Vec<Prim> 
 	let prims = compose(shell, &built);
 	if let Some(st) = lock().as_mut() {
 		(st.layout, st.snap, st.win, st.built) = (Some(layout), snap.cloned(), win, Some(built));
-		st.last = prims.clone();
+		st.last.record(Some(&prims), ());
 	}
 	prims
 }
 
 /// The draw list of the last frame.
 pub fn last() -> Vec<Prim> {
-	lock().as_ref().map(|s| s.last.clone()).unwrap_or_default()
+	lock().as_ref().map(|s| s.last.repeat()).unwrap_or_default()
 }
 
 /// A frame that draws no page although the host is held (the map closes): the crops leave with the page, since the overlay they are

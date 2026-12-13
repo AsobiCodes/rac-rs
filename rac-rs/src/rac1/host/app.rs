@@ -517,7 +517,7 @@ impl App {
 	}
 
 	fn load_level_from(&mut self, prefetch: Option<usize>) {
-		let level_no = prefetch.unwrap_or(self.level);
+		let level_no = prefetch.unwrap_or(self.level); crate::viewer::rainfx::scene_level(level_no); // [b137 R2] the rain roof map only for a level that rains (engine rainfx/mod.rs)
 		if prefetch.is_none() {
 crate::loadlog::say(|| "host: load_level start".into());
 			// Level initialisation sets the shared rand() state to 1234 (setter FUN_001160c8) before populating.
@@ -835,8 +835,8 @@ crate::loadlog::say(|| "host: hero anim + clips done".into());
 			for (&c, r) in &held_rigs {
 				previews.insert(c, dup(&r.held.class.mesh));
 			}
-			if let Some((m, ..)) = &wrench {
-				previews.insert(mobies::WRENCH_CLASS, dup(m));
+			if let Some((m, held, ..)) = &wrench {
+				previews.insert(mobies::WRENCH_CLASS, dup(m)); previews.insert(crate::upgrade::WRENCH_PREVIEW, crate::upgrade::held_wrench(dup(m), held));
 			}
 			if let Some(g) = &glove {
 				previews.insert(GLOVE_CLASS, dup(&g.class.mesh));

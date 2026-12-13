@@ -21,7 +21,7 @@ impl Gpu {
 			mirror_forget();
 			Vec::new()
 		});
-		let mirrors = self.waterfx.steady_mirrors(picked); self.firefx.set_water(&wrec); self.waterfx.mirror_cull.set_water(&mirrors);
+		let mirrors = self.waterfx.steady_mirrors(picked); self.firefx.set_water(&wrec); self.wfx.set_water(wrec.iter().filter_map(|d| d.bounds)); self.waterfx.mirror_cull.set_water(&mirrors);
 		self.log_water(&wrec, &mirrors, water_frame.as_ref(), cam.pos);
 		let water = match (&water_frame, self.post.water_inputs()) {
 			// (Also with no water in view but a waterfall, which the water pass draws.)
@@ -55,15 +55,32 @@ impl Gpu {
 		let haze_lava = if haze_on { self.haze_lava() } else { Vec::new() };
 		let haze_in = super::heathaze::Sources { fire_level: haze_fire, cores: &fire_cores, lava: &haze_lava, t: super::heathaze::clock(self.firefx.shown()), level: self.level };
 		let haze_lin = self.post.water_inputs().map(|i| (i.1, i.3));
+		// [PC] b133 LV1 Enhanced lava (lavafx.rs; Graphics -> Lava Enhanced): the surface and its light before the smoke and the fog,
+		// the embers and wisps after the fog. Original, under water or no lava in view: nothing gathered, nothing drawn.
+		let (lava_boxes, lava_trusted, lava_style, lava_toxic) = if !self.under.active() && super::lavafx::gpu::wanted() { self.lava_or_fume_boxes() } else { (Vec::new(), 0, self.lava_style(), false) }; // [b137 L3] else the sludge's fumes
+		let lava_in = super::lavafx::gpu::Input { boxes: &lava_boxes, style: lava_style, t: super::heathaze::clock(self.firefx.shown()), rocks: super::lavafx::RockIn { quality: gfx.particles_q, near: crate::viewer::projection::RETAIL_NEAR, far: wfar }, depth: &self.depth, trusted: lava_trusted, toxic: lava_toxic }; // [b133 LV3] rocks: quality, depth planes, full-size depth
 		let mark = water && gi_level > 0 && self.post.water_bound(); // [PC] tb17: post.rs `gi_skip` reads the scene as the water pass left it (only while GI runs)
 		// [PC] volsmoke.rs runs before the fog, which covers it.
 		let (volfog, volsmoke, under, heathaze, device, queue, depth) = (&mut self.volfog, &mut self.volsmoke, &mut self.under, &mut self.firefx.haze, &self.device, &self.queue, &self.depth);
+		let lavafx = &mut self.lavafx;
+		// [b134 MV] The lava draws after the reactive mask's scene copy: its steps are marked for FSR (upscale/fx_marks.rs), and its
+		// plane goes into the motion vectors and depth of every upscaler and frame generation (upscale/lava_mv.rs).
+		let upscale = &mut self.upscale;
+		upscale.set_lava(if lava_toxic { &[][..] } else { &lava_boxes[..] }, cam.pos, (lava_in.style.reach, lava_in.style.height)); // [b135 U] n3: lavafx's pick
+		let mut lava_drawn = false;
 		self.post.encode(&self.queue, &mut enc, cam, aspect, gfx.ao_q, gfx.sun_q, gfx.particles_q, part_on, &fx_lights, rays, gi_level, wfar, |enc, scene, ao| {
 			if water {
 				waterfx.shade(enc, scene, ao, fall_tex);
 			}
 			if mark {
 				waterfx.mark_water(enc, scene);
+			}
+			if let (Some(lin), false) = (haze_lin, lava_boxes.is_empty()) {
+				upscale.mark_before(device, enc, scene);
+				lava_drawn = lavafx.run_surface(device, queue, enc, scene, lin, cam, aspect, &lava_in);
+				if lava_drawn && !lava_toxic { // [b137 L3] fumes draw no surface; [b135 U] RV134 A n1: no mark pass (and no marks texture handed over) when the surface drew nothing
+					upscale.mark_after(device, enc, scene, crate::viewer::upscale::fx_marks::Kind::Surface);
+				}
 			}
 			if let Some(si) = &smoke_in {
 				volsmoke.run(device, queue, enc, si, smoke_fx, &fire_cores); // [PC] lane dlit2: the fires of the surface light list (flitlist.rs `smoke`)
@@ -75,6 +92,13 @@ impl Gpu {
 				if mark && under.active() {
 					waterfx.mark_water(enc, scene);
 				}
+			}
+			if lava_drawn {
+				upscale.mark_before(device, enc, scene);
+			}
+			lavafx.run_parts(enc, scene); // [b133 LV1] only when run_surface drew this frame
+			if lava_drawn {
+				upscale.mark_after(device, enc, scene, crate::viewer::upscale::fx_marks::Kind::Parts);
 			}
 			if let Some(lin) = haze_lin {
 				heathaze.run(device, queue, enc, scene, lin, cam, aspect, &haze_in);
@@ -88,13 +112,23 @@ impl Gpu {
 		let grade = self.grade_k().filter(|_| self.upscale.hud_targets().is_none());
 		self.post.composite(&self.device, &self.queue, &mut enc, &self.msaa, gi_level, grade);
 		cuts.cut(&self.device, &mut enc, "f_post");
+		self.rain_late(enc, u.view_proj); // [b139 RW] the Enhanced rain over the finished picture (water cover and grade are done)
 		self.upscale_encode(enc, cuts); // [PC] RAC_UPSCALE_PREP (upscale.rs): the upscaler inputs (+ object motion), where ReShade takes its own
 		Some(self.hud_pass(enc, cuts, view, rs))
 	}
 
 	/// [PC] Heat haze: the boxes of this frame's lava oceans, from the ocean draws themselves (as pass_oceans draws them), so the haze
 	/// needs no Water Enhanced (review S4). The level ocean only when it is drawn and no fog sheet; nothing in the warp.
-	fn haze_lava(&self) -> Vec<[f32; 6]> {
+	pub(super) fn haze_lava(&self) -> Vec<[f32; 6]> {
+		let mut v = self.lava_oceans();
+		if !v.is_empty() || self.scene.as_ref().is_some_and(|s| !s.warp_shown) {
+			v.extend(crate::viewer::haze_lava::boxes());
+		}
+		v
+	}
+
+	/// [b136 L3] The level's lava oceans (the ocean draws and RAM oceans of a level whose `Looks::ocean_liquid` is Lava); none in the warp.
+	pub(super) fn lava_oceans(&self) -> Vec<[f32; 6]> {
 		if self.scene.as_ref().is_none_or(|s| s.warp_shown) {
 			return Vec::new();
 		}
@@ -102,6 +136,28 @@ impl Gpu {
 		let level_ocean = (self.ocean_tex.is_some() && !super::waterfx::fog_sheet_ocean(self.level)).then(|| lava(&mut self.ocean_draws.iter().filter(|s| s.pos.len() >= 3).flat_map(|s| s.pos.iter().copied()))).flatten();
 		let ram = self.ocean_ram.iter().flat_map(|b| [(!b.idx.is_empty()).then_some(&b.verts), (!b.pidx.is_empty()).then_some(&b.pverts)]).flatten();
 		// [b47 X2] + the pack's lava boxes (viewer/haze_lava.rs: R&C2's lava sheet; none for R&C1).
-		level_ocean.into_iter().chain(ram.filter_map(|v| lava(&mut v.iter().map(|x| x.pos)))).chain(crate::viewer::haze_lava::boxes()).collect()
+		level_ocean.into_iter().chain(ram.filter_map(|v| lava(&mut v.iter().map(|x| x.pos)))).collect()
+	}
+}
+
+impl Gpu {
+	/// [b139 RW] The Enhanced rain of a post frame (rainfx `draw_late`): its own pass, one colour target (the post-graded MSAA
+	/// picture, kept) and the scene depth read-only, so the water cover pass never saw (and bent) the streaks. Nothing when the frame
+	/// has no pending rain.
+	fn rain_late(&self, enc: &mut wgpu::CommandEncoder, view_proj: [[f32; 4]; 4]) {
+		if !crate::viewer::rainfx::late_wanted() {
+			return;
+		}
+		let env = super::firefx::FireEnv { device: &self.device, queue: &self.queue, pipeline: &self.pipeline, partfx: &self.partfx, format: self.config.format, depth_format: self.depth_format, view_proj };
+		let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+			label: Some("rain late"),
+			color_attachments: &[Some(crate::viewer::scene_msaa::att(&self.msaa, None, wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }))],
+			depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth, depth_ops: None, stencil_ops: None }),
+			timestamp_writes: crate::viewer::passtime::rw("rain late"),
+			occlusion_query_set: None,
+			multiview_mask: None,
+		});
+		pass.set_bind_group(0, &self.ubind, &[]);
+		crate::viewer::rainfx::draw_late(&mut pass, &env);
 	}
 }

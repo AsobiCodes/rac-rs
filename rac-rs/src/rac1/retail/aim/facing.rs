@@ -23,7 +23,7 @@ fn addrs() -> [u32; N] {
 		a[2 * k] = *x;
 		a[2 * k + 1] = x + 4;
 	}
-	a
+	a.map(crate::retail::disc::va) // J1X2: PAL words -> the running disc (JP core moves)
 }
 
 fn wrap(a: f32) -> f32 {
@@ -80,8 +80,8 @@ pub(super) fn bomb_held(c: &mut Cpu, entry: u32) -> bool {
 		}
 	}
 	if logging() {
-		let lock = c.mem.rd32(LOCK_TARGET) & PTR;
-		let h = c.mem.rd32(HERO_MOBY) & PTR;
+		let lock = c.mem.rd32(crate::retail::disc::va(LOCK_TARGET)) & PTR;
+		let h = c.mem.rd32(crate::retail::disc::va(HERO_MOBY)) & PTR;
 		let hp = rv(c, h + 0x10);
 		let lp = if lock != 0 { rv(c, lock + 0x10) } else { [0.0; 3] };
 		let d = turn.map_or(0.0, |(sn, cs, _)| sn.fatan2(cs));
@@ -96,7 +96,7 @@ pub(super) fn bomb_velocity(c: &mut Cpu) -> bool {
 	if logging() {
 		let (fp, tp) = (ptr(c.g(4)), ptr(c.g(5)));
 		let (f, t) = (rv(c, fp), rv(c, tp));
-		let (lock, hy) = (c.mem.rd32(LOCK_TARGET) & PTR, rf(c, HERO_YAW));
+		let (lock, hy) = (c.mem.rd32(crate::retail::disc::va(LOCK_TARGET)) & PTR, rf(c, crate::retail::disc::va(HERO_YAW)));
 		let od = off_drawn(c, t);
 		trace("bomb_velocity", format!("steady from {:.2} {:.2} {:.2} target {:.2} {:.2} {:.2} hyaw {hy:.3} lock {lock:#x} target_drawn {:.2} {:.2}", f[0], f[1], f[2], t[0], t[1], t[2], od.0, od.1));
 	}
@@ -144,7 +144,9 @@ mod tests {
 		assert!((f[8] - std::f32::consts::FRAC_PI_2).abs() < 1e-6, "yaw + the turn: {}", f[8]);
 		let w = turned(words([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 3.0]), 1.0, 0.0).map(f32::from_bits);
 		assert!((w[8] - (3.0 + std::f32::consts::FRAC_PI_2 - 2.0 * std::f32::consts::PI)).abs() < 1e-5, "wrapped to -pi..pi: {}", w[8]);
-		assert_eq!(addrs(), [0x13f990, 0x13f994, 0x13f9a0, 0x13f9a4, 0x13f9b0, 0x13f9b4, 0x13f9c0, 0x13f9c4, HERO_YAW]);
+		// [b127 R1, review C2 n1] The words are PAL's, moved to the running disc's core table (identity on PAL / USA): disc-aware.
+		let pal = [0x13f990, 0x13f994, 0x13f9a0, 0x13f9a4, 0x13f9b0, 0x13f9b4, 0x13f9c0, 0x13f9c4, HERO_YAW];
+		assert_eq!(addrs(), pal.map(crate::retail::disc::va));
 	}
 
 	#[test]

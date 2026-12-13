@@ -21,8 +21,8 @@ const FX_MAX_QW: usize = 100_000;
 pub fn progs() -> u32 {
     static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *M.get_or_init(|| match std::env::var("RAC2_FX_PROGS") {
-        Ok(v) => v.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).filter(|&n| n < 16).fold(0, |m, n| m | 1 << n),
-        Err(_) => 1 << 2,
+        Ok(v) => v.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).filter(|&n| n < 16).fold(1 << super::side_buf::SIDE_PROG, |m, n| m | 1 << n), // [b128 K] the side-buffer program always stays (RV127 A n2)
+        Err(_) => 1 << 2 | 1 << super::side_buf::SIDE_PROG,
     })
 }
 
@@ -54,6 +54,9 @@ pub struct VifOverlay {
     grab: Option<super::grab::Grab>,
     /// This field's effect program records (fx_native.rs) when the native draw of the effects is on.
     fxw: Vec<super::fx_native::FxRec>,
+    /// [b127 V] The displayed frame buffer's width in 64-pixel units (DISPFB FBW) of this field: a moby run into a narrower buffer draws
+    /// a picture inside the world, not the world (`side_target`).
+    disp_fbw: u32,
 }
 
 impl VifOverlay {
@@ -87,6 +90,13 @@ impl VifOverlay {
             }
         }
         if (progs() >> (out.prog & 15)) & 1 == 0 && !(out.prog == MENU_PROG && self.menu_3d(out)) {
+            // [b127 V] A moby run into a side buffer (a cockpit monitor's picture) runs as an effect: its segment carries SIDE_PROG.
+            if out.prog == MENU_PROG && self.side_target(out) {
+                out.prog = super::side_buf::SIDE_PROG;
+                self.run_capped(addr, top, itop, vu, out);
+                out.prog = MENU_PROG;
+                return;
+            }
             out.seg(1);
             // The moby program draws the RAM classes' textures (the only ones texreq serves for mobies).
             if super::texcheck::on() && out.prog == MENU_PROG {
@@ -103,6 +113,29 @@ impl VifOverlay {
             let base = ((vu.vi[15].wrapping_add(0x200)) & mask) as usize;
             super::fx_native::capture(vu, base, &mut self.fxw);
         }
+        self.run_capped(addr, top, itop, vu, out);
+    }
+
+    /// [b127 V] Does the moby run that comes now draw into a side buffer? R&C2 renders Fizzwidget on the Aranos arrival cockpit monitor
+    /// with the moby program into a 256 x 256 buffer of its own (FRAME FBP 0x1df, FBW 4) that the monitor face samples (TEX0 TBP 0x3be0)
+    /// [C: USA field 1990 GS dump, b127 handoff_V.md]; skipped, the monitor stayed black. Told by the frame register the stream set last.
+    fn side_target(&mut self, out: &Out) -> bool {
+        if self.disp_fbw == 0 || !super::side_buf::on() {
+            return false;
+        }
+        for &q in &out.qs[self.parsed.min(out.qs.len())..] {
+            self.gif.feed(q);
+        }
+        self.parsed = out.qs.len();
+        let side = super::side_buf::is_side(self.gif.r[0x4c], self.disp_fbw);
+        if side {
+            super::side_buf::log(self.gif.r[0x4c]);
+        }
+        side
+    }
+
+    /// Runs the program with a cap on its output.
+    fn run_capped(&mut self, addr: usize, top: u32, itop: u32, vu: &mut Vu1, out: &mut Out) {
         // (a run that errors leaves the packets it already sent; the field goes on)
         let (nq, ns) = (out.qs.len(), out.segs.len());
         if vu.run(addr, top, itop, out).is_err() {
@@ -203,6 +236,9 @@ pub struct OvlField {
     /// meshes, 256 x 256 and 512 x 256) is drawn by the EE itself over PATH2 BEFORE the (empty here) PATH1 ship draw, so the usual rule drops
     /// it. From this qword on (the first 8-bit texture upload of the field) the field's draws count as overlay pixels. None = the usual rule.
     pub space_from: Option<u32>,
+    /// [b126 Q1d] The field's 3D draw ends at its last moby run (`last_world`), not at a later world run (`late_world_run`). False = the
+    /// usual rule.
+    pub moby_end: bool,
 }
 
 impl OvlField {
@@ -232,6 +268,7 @@ impl Pipe {
         o.gif.img.clear();
         o.fxw.clear();
         o.grab = grab;
+        o.disp_fbw = super::side_buf::disp_fbw(&crtc.dispfb);
         let mut f = Field { crtc, ..Default::default() };
         let mut texmarks = Vec::new();
         let mut texchk = Vec::new();
@@ -282,7 +319,8 @@ impl Pipe {
         let images = std::mem::take(&mut o.gif.img);
         let fxw = std::mem::take(&mut o.fxw);
         self.vif.ovl = Some(o);
-        OvlField { f, texmarks, texchk, images, hud_from: None, fxw, space_from: None }
+        let moby_end = late_world_run(&f.segs).is_some_and(|(m, l)| flat_draw_between(&f, m, l));
+        OvlField { f, texmarks, texchk, images, hud_from: None, fxw, space_from: None, moby_end }
     }
 }
 
@@ -293,7 +331,130 @@ pub fn is_fx(s: &(u32, u8, u8)) -> bool {
 
 /// Index of the last PATH1 segment that is not an effect program (the 3D draw the native picture replaces), -1 when none.
 pub fn last_world_seg(segs: &[(u32, u8, u8)]) -> i64 {
-    segs.iter().rposition(|s| s.1 == 1 && !is_fx(s)).map(|x| x as i64).unwrap_or(-1)
+    // [b130 F2] A side-buffer moby run (SIDE_PROG, drawn as an effect since b127) is still one of the world's moby runs for the ORDER of
+    // the field: what the game draws before it (a monitor's black strips, FBP 0x1e00) is not the HUD; counted as HUD it painted a black
+    // 256 x 256 block over the cockpit's top-left [C: b130\F2\runs\b_pal].
+    segs.iter().rposition(|s| s.1 == 1 && (!is_fx(s) || s.2 == super::side_buf::SIDE_PROG)).map(|x| x as i64).unwrap_or(-1)
+}
+
+/// [b126 Q1d] `last_world_seg` of an overlay field, except when the field's 3D draw ends at its last moby run (`OvlField::moby_end`).
+/// rac-rs2#26 [C: fg1 0532 + Shield Charger, field 360, `b126\Q1d\runs\j0532`]: the bubble is drawn by the water program (10) AFTER the
+/// arena's bottom HUD (PATH2, sprites with ZTST ALWAYS at screen rows 372..), so the usual rule counted that HUD as 3D and wiped it.
+pub fn last_world(of: &OvlField) -> i64 {
+    match of.moby_end.then(|| late_world_run(&of.f.segs)).flatten() {
+        Some((m, _)) => m as i64,
+        None => last_world_seg(&of.f.segs),
+    }
+}
+
+/// The moby program (VU1 program 11) that draws the world's mobies [C: Aranos runs {2, 5, 6, 7, 11}].
+const MOBY_PROG: u8 = 11;
+
+/// (last moby run, last world run) when the field's last world run (`last_world_seg`) is a non-moby run AFTER its last moby run: a late
+/// world pass (the water program drawing a see-through surface, e.g. the Shield Charger bubble), None otherwise.
+pub fn late_world_run(segs: &[(u32, u8, u8)]) -> Option<(usize, usize)> {
+    let l = usize::try_from(last_world_seg(segs)).ok()?;
+    let moby = |p: u8| p == MOBY_PROG || p == super::side_buf::SIDE_PROG; // [b130 F2] a side-buffer moby run is a moby run
+    let m = segs.iter().rposition(|s| s.1 == 1 && moby(s.2))?;
+    (m < l && !moby(segs[l].2)).then_some((m, l))
+}
+
+/// Does a non-PATH1 segment between segments `m` and `l` (both excluded) draw without a depth test (TEST ZTE 1, ZTST ALWAYS: a HUD prim)?
+/// The GIF stream is walked from the field's first qword (the GS registers the draws see); only vertex kicks count. The world passes the
+/// EE draws itself test the depth (ZTST GEQUAL / GREATER) [C: the 7 sweep states, `b126\Q1d\runs`: no ALWAYS draw between the last moby
+/// run and a late water run, while the arena HUD in j0532 has 300 kicks there].
+pub fn flat_draw_between(f: &super::pipe::Field, m: usize, l: usize) -> bool {
+    let ranges: Vec<(usize, usize)> = (m + 1..l).filter(|&i| f.segs[i].1 != 1).map(|i| (f.segs[i].0 as usize, f.segs[i + 1].0 as usize)).collect();
+    let Some(stop) = ranges.last().map(|r| r.1.min(f.qs.len())) else { return false };
+    let inside = |k: usize| ranges.iter().any(|&(a, b)| (a..b).contains(&k));
+    let mut w = GifWalk::default();
+    let mut k = 0;
+    while k < stop {
+        if w.step(f.qs[k]) && inside(k) {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// A GIF stream walker for `flat_draw_between`: the PRIM and TEST registers and the vertex kicks.
+#[derive(Default)]
+struct GifWalk {
+    /// Register units left in the packet (PACKED: qwords; REGLIST: 64-bit halves; IMAGE: qwords), the packet's mode, register list and count.
+    left: u32,
+    flg: u8,
+    regs: u64,
+    nregs: u32,
+    k: u32,
+    prim: u64,
+    test: [u64; 2],
+}
+
+impl GifWalk {
+    /// Feeds one qword; true when it kicks a vertex of a draw without a depth test (ZTE 1, ZTST 1 = ALWAYS).
+    fn step(&mut self, q: u128) -> bool {
+        if self.left == 0 {
+            let nloop = (q & 0x7fff) as u32;
+            if (q >> 46) & 1 != 0 {
+                self.prim = ((q >> 47) & 0x7ff) as u64;
+            }
+            self.flg = ((q >> 58) & 3) as u8;
+            self.nregs = match ((q >> 60) & 0xf) as u32 {
+                0 => 16,
+                n => n,
+            };
+            (self.regs, self.k) = ((q >> 64) as u64, 0);
+            self.left = if self.flg < 2 { nloop * self.nregs } else { nloop };
+            return false;
+        }
+        match self.flg {
+            0 => {
+                let reg = (self.regs >> (4 * self.k)) & 0xf;
+                (self.k, self.left) = ((self.k + 1) % self.nregs, self.left - 1);
+                match reg {
+                    0xe => self.reg(((q >> 64) & 0xff) as u8, q as u64),
+                    0 => self.reg(0, q as u64),
+                    4 | 5 => self.flat(),
+                    _ => false,
+                }
+            }
+            1 => {
+                let mut hit = false;
+                for half in 0..2 {
+                    if self.left == 0 {
+                        break;
+                    }
+                    let reg = ((self.regs >> (4 * self.k)) & 0xf) as u8;
+                    (self.k, self.left) = ((self.k + 1) % self.nregs, self.left - 1);
+                    if reg < 0xe {
+                        hit |= self.reg(reg, (q >> (64 * half)) as u64);
+                    }
+                }
+                hit
+            }
+            _ => {
+                self.left -= 1;
+                false
+            }
+        }
+    }
+
+    /// A register write (A+D address or REGLIST id); true on a vertex kick of a draw without a depth test.
+    fn reg(&mut self, a: u8, v: u64) -> bool {
+        match a {
+            0 => self.prim = v & 0x7ff,
+            0x47 | 0x48 => self.test[(a - 0x47) as usize] = v,
+            4 | 5 => return self.flat(),
+            _ => {}
+        }
+        false
+    }
+
+    fn flat(&self) -> bool {
+        let t = self.test[((self.prim >> 9) & 1) as usize];
+        (t >> 16) & 1 == 1 && (t >> 17) & 3 == 1
+    }
 }
 
 /// Segment `i` (after `last_world_seg` `last1`) draws the HUD (everything after the 3D draw) or an effect: its overlay pixels count.
@@ -332,7 +493,7 @@ pub fn raster(g: &mut Gs, of: &OvlField, overlay: bool, fxw: Vec<super::fx_nativ
         super::pipe::raster(g, f);
         return;
     }
-    let last1 = last_world_seg(&f.segs);
+    let last1 = last_world(of);
     segs_log(of, last1);
     let (mut mk, mut ck) = (0, 0);
     for (i, seg) in f.segs.iter().enumerate() {
@@ -438,5 +599,96 @@ mod tests {
         assert!(!o.menu_3d(&out), "a grab but no upload yet");
         o.gif.img.push((0x1e40, 1, 5));
         assert!(o.menu_3d(&out));
+    }
+
+    /// [b126 Q1d] Segment lists logged by RAC2_OVLSEGS on build 125 (`b126\Q1d\runs`): fg1 0532 with the Shield Charger bubble (field
+    /// 360: the water program runs after the arena HUD), before the bubble (field 320), and the flight state 0420 (many water runs after the
+    /// mobies and particles).
+    const J0532_BUBBLE: [(u32, u8, u8); 24] = [(0, 2, 2), (22603, 1, 5), (22603, 1, 6), (22603, 2, 6), (22605, 1, 7), (22605, 2, 7), (53988, 1, 7),
+        (53988, 2, 8), (53990, 1, 8), (53990, 2, 8), (53993, 1, 3), (53993, 2, 3), (54007, 2, 11), (70152, 1, 11), (70152, 2, 11), (72031, 1, 11),
+        (72031, 2, 11), (82353, 1, 10), (82353, 2, 10), (82364, 1, 10), (82364, 2, 10), (84506, 2, 2), (84509, 1, 2), (87937, 2, 2)];
+    const J0532_PLAIN: [(u32, u8, u8); 15] = [(0, 2, 15), (25858, 1, 5), (25858, 1, 6), (25858, 2, 6), (25860, 1, 7), (25860, 2, 7), (52053, 1, 7),
+        (52053, 2, 8), (52055, 1, 8), (52055, 2, 8), (52058, 1, 3), (52058, 2, 3), (52072, 2, 11), (66927, 1, 11), (66927, 2, 11)];
+    const S0420_HEAD: [(u32, u8, u8); 23] = [(0, 2, 10), (18772, 1, 5), (18772, 2, 5), (18774, 1, 7), (18774, 2, 7), (42255, 1, 7), (42255, 2, 8),
+        (42257, 1, 8), (42257, 2, 8), (42260, 1, 3), (42260, 2, 3), (42269, 1, 3), (42269, 2, 3), (42274, 2, 11), (48453, 1, 11), (48453, 2, 11),
+        (48455, 1, 11), (48455, 2, 11), (48457, 2, 11), (57751, 2, 2), (57754, 1, 2), (58954, 2, 2), (58965, 1, 10)];
+
+    #[test]
+    fn a_late_water_run_after_the_last_moby_run_is_found() {
+        assert_eq!(late_world_run(&J0532_BUBBLE), Some((15, 19)));
+        assert_eq!(last_world_seg(&J0532_BUBBLE), 19, "the usual rule passes the arena HUD");
+        assert_eq!(late_world_run(&J0532_PLAIN), None, "no bubble: the 3D draw ends at the moby run");
+        assert_eq!(last_world_seg(&J0532_PLAIN), 13);
+        assert_eq!(late_world_run(&S0420_HEAD), Some((16, 22)));
+        assert_eq!(late_world_run(&[(0, 2, 2), (10, 1, 10), (20, 2, 10)]), None, "no moby run");
+        assert_eq!(late_world_run(&[(0, 1, 11), (5, 2, 11), (10, 1, 2), (20, 2, 2)]), None, "only an effect run after the mobies");
+    }
+
+    /// [b130 F2] A side-buffer moby run (prog 14) counts as a moby run for the order of the field: the draws before it are not the HUD.
+    #[test]
+    fn a_side_buffer_run_is_a_world_run_for_the_order() {
+        let side = super::super::side_buf::SIDE_PROG;
+        let segs = [(0, 1, 11), (5, 2, 11), (10, 2, 11), (20, 1, side), (25, 2, 11)];
+        assert_eq!(last_world_seg(&segs), 3, "the side run is the last 3D run: the PATH2 draws before it are no HUD");
+        assert_eq!(late_world_run(&segs), None, "and not a late world run");
+        assert!(!is_hud(2, &segs[2], 3) && is_hud(4, &segs[4], 3));
+    }
+
+    /// A GIF tag: PACKED (flg 0) unless `flg`, PRIM `prim` when Some, register list `regs` (4 bits each, `nreg` of them).
+    fn tag(nloop: u32, flg: u8, prim: Option<u16>, nreg: u8, regs: u64) -> u128 {
+        let mut t = nloop as u128 | (flg as u128) << 58 | (nreg as u128 & 0xf) << 60 | (regs as u128) << 64;
+        if let Some(p) = prim {
+            t |= 1 << 46 | (p as u128 & 0x7ff) << 47;
+        }
+        t
+    }
+
+    /// A field: a moby run, a PATH2 block that sets TEST_1 (`test`) by A+D and kicks one sprite vertex (XYZ2, packed), an IMAGE packet,
+    /// a water run, a PATH2 block (the top HUD).
+    fn field_with(test: u64) -> OvlField {
+        let ad = |addr: u8, v: u64| (addr as u128) << 64 | v as u128;
+        let mut qs = vec![tag(1, 0, None, 1, 0xe), ad(0x47, 0)]; // seg 1 (PATH2 after the moby run) starts at qword 0 of this block
+        qs.insert(0, tag(0, 0, None, 0, 0)); // seg 0: the moby run's slot (an empty tag)
+        qs.extend([tag(1, 0, None, 1, 0xe), ad(0x47, test), tag(1, 0, Some(6), 1, 5), 0x0123_0456]);
+        qs.extend([tag(2, 2, None, 0, 0), 0, 0]);
+        let water = qs.len() as u32;
+        qs.extend([tag(1, 0, None, 1, 0xe), ad(0x47, test), tag(1, 0, Some(6), 1, 5), 0x0123_0456]);
+        let segs = vec![(0, 1, 11), (1, 2, 11), (water, 1, 10), (water, 2, 10)];
+        let mut of = OvlField::default();
+        of.f.qs = qs;
+        of.f.segs = segs;
+        of.moby_end = late_world_run(&of.f.segs).is_some_and(|(m, l)| flat_draw_between(&of.f, m, l));
+        of
+    }
+
+    /// ZTE 1 + ZTST ALWAYS between the last moby run and a late water run = HUD there: the 3D draw ends at the moby run. A depth-tested
+    /// draw there (ZTST GEQUAL) keeps the usual rule; the same ALWAYS draw after the water run does not count.
+    #[test]
+    fn a_hud_draw_before_a_late_water_run_ends_the_3d_draw_at_the_mobies() {
+        let always = 1 << 16 | 1 << 17;
+        let of = field_with(always);
+        assert!(of.moby_end);
+        assert_eq!((last_world(&of), last_world_seg(&of.f.segs)), (0, 2));
+        assert!(is_hud(1, &of.f.segs[1], last_world(&of)), "the arena HUD block counts");
+        let of = field_with(1 << 16 | 2 << 17);
+        assert!(!of.moby_end);
+        assert_eq!(last_world(&of), 2, "a depth-tested EE world draw: the usual rule");
+        let mut of = field_with(always);
+        of.f.segs = vec![(0, 1, 11), (1, 1, 10), (2, 2, 10)];
+        assert!(!flat_draw_between(&of.f, 0, 1), "nothing between the two runs");
+        assert_eq!(last_world(&OvlField { f: of.f, ..Default::default() }), 1, "moby_end off: the usual rule");
+    }
+
+    /// REGLIST packets: TEST by REGLIST is not a GS register id there (only A+D sets it), but PRIM and XYZ2 kick through REGLIST.
+    #[test]
+    fn the_gif_walk_counts_reglist_kicks_and_skips_images() {
+        let mut w = GifWalk::default();
+        assert!(!w.step(tag(1, 0, None, 1, 0xe)));
+        assert!(!w.step(0x47u128 << 64 | (1 << 16 | 1 << 17)));
+        assert!(!w.step(tag(2, 2, None, 0, 0)), "IMAGE");
+        assert!(!w.step(tag(1, 1, None, 0, 0)), "an IMAGE qword read as a tag would start a packet here");
+        assert!(!w.step(5u128 << 64), "the second IMAGE qword");
+        assert!(!w.step(tag(1, 1, None, 2, 0x50)), "REGLIST PRIM, XYZ2");
+        assert!(w.step(6 | 0x0123_0456u128 << 64), "the XYZ2 half kicks");
     }
 }

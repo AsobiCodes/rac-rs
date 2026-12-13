@@ -69,11 +69,15 @@ mod contacts;
 mod wakes;
 mod own_spray;
 mod skymap;
+mod liquid_hq;
 pub(crate) mod surflog;
 mod flows;
 mod setup;
 mod passes;
 mod tune;
+mod scissor;
+/// [PC] b127 W: the moby cover of the Enhanced water (R&C2): pass-b moby texels mark the frame alpha (`cover.rs`).
+pub(in crate::viewer) mod cover;
 
 use self::shader::SHADER;
 use self::shore_map::*;
@@ -179,6 +183,8 @@ pub(super) struct WaterFx {
 	shore_u: wgpu::Buffer,
 	grid_ib: Option<(wgpu::Buffer, u32, u32)>,
 	geo_draw: Option<(u32, u32)>,
+	/// [PC] perf (build 118 C4): this frame's scissor rectangles of the bed, mirror and shade passes (`scissor.rs`; default = full).
+	scis: scissor::Rects,
 	/// [PC] Geometric sea: per prop slot its last place and turn and the frames since it last moved (`track_props`), and the
 	/// slots that moved within SHORE_STILL frames (`shore_movers`).
 	shore_still: Vec<([f32; 6], u32)>,
@@ -208,7 +214,7 @@ pub(super) struct WaterFrame {
 /// The water shader as setup.rs builds it (no debug hook): tests (here, and the 1-sample variant in scene_msaa_tests.rs).
 #[cfg(test)]
 pub(in crate::viewer) fn test_source() -> String {
-	format!("{}{}{}{}{}{}{}{}{}{}", SHADER, fall_wgsl::FALL_WGSL, skymap::wgsl(12, 13), edge_calm::EDGE_WGSL, far_look::FAR_WGSL, steep_look::STEEP_WGSL, shore_fade::SHORE_FADE_WGSL, shore_map::SHORE_DIST_WGSL, hero_crest::HERO_CREST_WGSL, rim::RIM_WGSL) + underside::UNDER_WGSL + dry_tiles::DRY_WGSL + grid_waves::GRID_WAVES_WGSL + far_lod::FAR_LOD_WGSL + nwater::NWATER_WGSL + bed_min::BED_MIN_WGSL + &skyvis_water::wgsl()
+	format!("{}{}{}{}{}{}{}{}{}{}", SHADER, fall_wgsl::FALL_WGSL, skymap::wgsl(12, 13), edge_calm::EDGE_WGSL, far_look::FAR_WGSL, steep_look::STEEP_WGSL, shore_fade::SHORE_FADE_WGSL, shore_map::SHORE_DIST_WGSL, hero_crest::HERO_CREST_WGSL, rim::RIM_WGSL) + underside::UNDER_WGSL + dry_tiles::DRY_WGSL + grid_waves::GRID_WAVES_WGSL + far_lod::FAR_LOD_WGSL + nwater::NWATER_WGSL + bed_min::BED_MIN_WGSL + &skyvis_water::wgsl() + liquid_hq::LIQUID_WGSL
 }
 
 /// The shore map shader (scene_msaa_tests.rs).

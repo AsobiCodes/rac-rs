@@ -104,15 +104,15 @@ impl Retail {
 		let mut l = lag_between(self.cam_prev, self.cam);
 		// [PC] The late mouse look turns the shown camera further (largest at alpha 0): mobys retail culled at the side plane it
 		// turns toward stay drawn.
-		if let Some((y, p, _)) = self.late_look(0.0) {
-			l.ang = (l.ang + y.abs() + p.abs()).min(LAG_ANG_MAX);
+		if let Some(t) = self.late_look(0.0) {
+			l.ang = (l.ang + t.yaw.abs() + t.pitch.abs()).min(LAG_ANG_MAX);
 		}
 		l
 	}
 
 	/// [PC] The late mouse look's turn for a camera blended at `alpha` (modcam/late_look.rs): gameplay with retail's level shown and
 	/// no camera roll only (a magnetic wall's view turns about the hero's up, not world z).
-	fn late_look(&self, alpha: f32) -> Option<(f32, f32, f32)> {
+	fn late_look(&self, alpha: f32) -> Option<super::modcam::late_look::Late> {
 		let s = &self.snap;
 		if s.mode != 0 || s.front || s.hold || s.level != self.level || self.cam_up != [0.0, 0.0, 1.0] || self.cam_up_prev != [0.0, 0.0, 1.0] || super::qs_pause::frozen() {
 			return None;
@@ -151,10 +151,8 @@ impl Retail {
 			}
 		}
 		let c = (eye, a.1 + dy * alpha, l(a.2, b.2), l(a.3, b.3));
-		// [PC] Late mouse look: the turn of the mouse counts this blend does not hold yet (none without counts: unchanged).
-		match self.late_look(alpha) {
-			Some((y, p, len)) => super::modcam::late_look::turn_cam(c, y, p, len),
-			None => c,
-		}
+		// [PC] Late mouse look: the turn of the mouse counts this blend does not hold yet (none without counts: unchanged), the orbit
+		// kept in front of the walls the follow hand found (b129 C2).
+		self.late_look(alpha).map_or(c, |t| t.turn(c))
 	}
 }

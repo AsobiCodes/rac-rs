@@ -46,12 +46,18 @@ pub struct Frame<'a> {
 /// lw at,0x14(a0); lui a2,0x7000`). This hand-written function keeps $ra in the scratchpad and uses $sp as a plain data register
 /// (`ld sp,0(s0)`, `addi sp,sp,2`, `sb sp,3(a1)` ...); its caller (0x244018..: saves every register in a global block and never reads
 /// $sp again) does not care, so the call returns with a junk $sp and a frame that also compares $sp never sees it end.
-const SP_SCRATCH_SIG: [u32; 4] = [0x3c01_7000, 0x7c3f_1ff0, 0x8c81_0014, 0x3c06_7000];
+/// R&C2 (build 117 H2): its skinned_vertex_stream (T:7e8d04ca1fcd, PAL lv0 0x2dd828, Dobbo 0x2d9820, the same words on USA) starts
+/// `lw at,0x14(a0); lui a2,0x7000; sq ra,0x1ff0(a2); nop` and also returns with a junk $sp.
+const SP_SCRATCH_SIG: [[u32; 4]; 2] = [
+    [0x3c01_7000, 0x7c3f_1ff0, 0x8c81_0014, 0x3c06_7000],
+    [0x8c81_0014, 0x3c06_7000, 0x7cdf_1ff0, 0x0000_0000],
+];
 /// True when the code at `pc` starts with one of the `SP_SCRATCH_SIG` prologues.
 #[inline(always)]
 pub fn sp_scratch(c: &Cpu, pc: u32) -> bool {
     let p = (pc & 0x01ff_fffc) as usize;
-    p + 16 <= c.mem.ram.len() && (0..4).all(|k| u32::from_le_bytes(c.mem.ram[p + 4 * k..p + 4 * k + 4].try_into().unwrap()) == SP_SCRATCH_SIG[k])
+    p + 16 <= c.mem.ram.len()
+        && SP_SCRATCH_SIG.iter().any(|sig| (0..4).all(|k| u32::from_le_bytes(c.mem.ram[p + 4 * k..p + 4 * k + 4].try_into().unwrap()) == sig[k]))
 }
 
 impl<'a> Frame<'a> {
@@ -162,6 +168,7 @@ fn stats_on() -> bool {
 pub fn stats_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let mut s = format!("hs: deopts {} resumes {} retail_insns {}", DEOPTS.load(Relaxed), RESUMES.load(Relaxed), RETAIL_INSNS.load(Relaxed));
+    s += &format!("\n{}", crate::hs_hands::path_memo::stats_line());
     if stats_on() {
         s += &format!("\nhs: interpreted {} over_budget {} (budget {})", IB_INSNS.load(Relaxed), IB_OVER.load(Relaxed), ib_budget());
         let h = STATS.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,5 +568,30 @@ fn dma_pages(c: &Cpu, ea: u32, chcr: u32, pages: &mut std::collections::BTreeSet
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod sp_scratch_tests {
+    use super::*;
+    fn put(c: &mut Cpu, pc: u32, w: &[u32]) {
+        for (k, v) in w.iter().enumerate() {
+            let p = pc as usize + 4 * k;
+            c.mem.ram[p..p + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    #[test]
+    fn both_prologues_and_nothing_else() {
+        let mut c = Cpu::new(crate::mem::Mem::new());
+        put(&mut c, 0x1e80c0, &[0x3c01_7000, 0x7c3f_1ff0, 0x8c81_0014, 0x3c06_7000]);
+        put(&mut c, 0x2d9820, &[0x8c81_0014, 0x3c06_7000, 0x7cdf_1ff0, 0x0000_0000]);
+        put(&mut c, 0x300000, &[0x8c81_0014, 0x3c06_7000, 0x7cdf_1ff0, 0x0000_0001]);
+        put(&mut c, 0x310000, &[0x3c01_7000, 0x7c3f_1ff0, 0x8c81_0014, 0x0000_0000]);
+        assert!(sp_scratch(&c, 0x1e80c0));
+        assert!(sp_scratch(&c, 0x2d9820));
+        assert!(!sp_scratch(&c, 0x300000));
+        assert!(!sp_scratch(&c, 0x310000));
+        assert!(!sp_scratch(&c, 0x320000));
+        assert!(!sp_scratch(&c, 0x01ff_fffc));
     }
 }

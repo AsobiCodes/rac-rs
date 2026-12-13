@@ -9,6 +9,10 @@
 use crate::cpu::Cpu;
 use crate::mem::Mem;
 
+mod stale;
+#[cfg(test)]
+mod call_tests;
+
 pub use ee_core::rec::Fn;
 
 /// The generated sets (crates under oracle/rec, registered by ee-game), each with the level whose overlay it
@@ -95,6 +99,33 @@ pub fn speed_hands_force(on: Option<bool>) {
     HS_FORCE.store(match on { None => 0, Some(true) => 1, Some(false) => 2 }, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// b118 F (review RV117 M1): the most a recompiled function's span may exceed a REGISTERED hand's spec length and still bind.
+/// Build 117's R&C2 generator (`split_extend`) lists a function up to where its own flow really ends; on the USA disc the
+/// fn_bounds listing had cut two hooked functions just before their epilogue (`rac2.vendor.draw_list` + 8 bytes,
+/// `rac2.moby.race_controller.update` + 16), so their spans became longer than the specs written on the old listing.
+/// 0x20 = 8 words; b118\F\bindcheck.py proves this gives exactly build 116's bindings on both discs.
+pub const RELOC_EXT_MAX: u32 = 0x20;
+
+/// May a relocatable hand whose spec covers `len` bytes bind at a compiled function of `span` bytes (the code over `len` is
+/// tested separately)? The exact length always fits. A longer span fits only for a REGISTERED hand (PC hook, mod hook point:
+/// it runs at the entry and returns through `ra` like the function) on R&C2 (the only game whose generator extends spans), and
+/// by at most `RELOC_EXT_MAX`. A built-in speed hand replaces the whole compiled span, so its spec must cover all of it.
+#[inline]
+pub fn reloc_span_fits(span: u32, len: u32, builtin: bool, rc2: bool) -> bool {
+    span == len || (rc2 && !builtin && span > len && span - len <= RELOC_EXT_MAX)
+}
+
+/// Review b118 A m3: a registered hand bound past its spec's own length is logged once per (spec, entry).
+fn log_extended(spec: usize, e: u32, extra: u32) {
+    static SEEN: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut v) = SEEN.lock() {
+        if !v.contains(&(spec, e)) {
+            v.push((spec, e));
+            eprintln!("rec: registered hand bound at {e:#x} with {extra} extra byte(s) beyond its spec");
+        }
+    }
+}
+
 /// The registered relocatable speed hands (tools).
 pub fn reloc_hands() -> Vec<&'static crate::hs_reloc::RelocHand> {
     RELOC_HANDS.lock().unwrap().clone()
@@ -120,7 +151,11 @@ pub fn level_sets() -> Vec<&'static [Fn]> {
 /// Return address of `Cpu::call` (kernel area, never executed: the call ends when the PC gets there).
 const CALL_RET: u32 = 0x10;
 
-/// Level loader state (Eudora 0x236308, boot-area halfword).
+/// `Cpu::quit` value (next to lib.rs `QUIT_SPIN` / `QUIT_ABORT`) for a helper Cpu its owner stops (b133 M2: a path_memo record
+/// worker past its wait): the run stops as for the others, without their log line.
+pub(crate) const QUIT_QUIET: u8 = 3;
+
+/// Level loader state (Eudora 0x236308, boot-area halfword) on PAL / USA; the Japan disc keeps it at 0x15ef48 (`rc1core`).
 pub const LOADER: u32 = 0x15ee48;
 
 /// PC -> recompiled function, for the functions whose code matches RAM.
@@ -144,12 +179,11 @@ pub struct Table {
     /// whatever the level byte): (entry, end, hash) of the first function that fails. The set can match only after that
     /// function does, so `stale` is true when its hash fits RAM now.
     pending: Vec<(u32, u32, u64)>,
-    /// RAM at each `pending` function's range as of the last time `stale` found it not fitting (the ranges one after the other,
-    /// `pend_off` = offset of each): a range whose bytes still equal this copy has the hash it had then (which is not the function's),
-    /// so `stale` compares bytes (memcmp speed) and hashes (FNV, ~4 cycles a word) only a range that changed. R&C2 watches ~950 ranges
-    /// (700 KB) and a level load flushes the cache ~100 times a field: hashing them all each time cost 30 ms a field (stut3 class 2).
-    pend_snap: std::cell::RefCell<Vec<u8>>,
-    pend_off: Vec<usize>,
+    /// The check whether a `pending` hash fits RAM (`stale.rs`): a snapshot of each range as of the last check plus FNV
+    /// checkpoints, so a check compares bytes (memcmp speed) and hashes only the blocks that changed. R&C2 watches ~965 ranges
+    /// (700 KB) of live data; a level load flushes the cache ~100 times a field: hashing them all each time cost 30 ms a field
+    /// (stut3 class 2), and hashing + copying every changed range whole still cost ~15 % of the ee thread in play (b118 S2).
+    pend: std::cell::RefCell<stale::PendWatch>,
     /// The functions of the front-end sets in use: (entry, the largest end up to this entry), sorted by entry (`front_overlaps`).
     front: Vec<(u32, u32)>,
     /// The front-end sets in use, by registration index (`check_diff`).
@@ -160,7 +194,14 @@ pub struct Table {
     hlin: Vec<(u32, fn(&mut Cpu) -> bool, u64)>,
     /// (entry, end) of every function in the sets used, by entry (`gap_frame`).
     spans: Vec<(u32, u32)>,
+    /// b118 R2: `get` answers for `call_dyn_frame` (`get_dyn`), direct-mapped by pc. The map is 4 MB (R&C2) and the
+    /// function list ~800 KB, so a lookup was two dependent cache misses (K2: 38 % of call_dyn_frame on that line). Part of the
+    /// table, so every rebuild starts empty; `map` / `fns` never change after the build.
+    dcache: Box<[std::cell::Cell<(u32, Option<fn(&mut ee_core::cpu::Cpu)>)>]>,
 }
+
+/// Entries of `Table::dcache` (16 KB).
+const DCACHE: usize = 1024;
 
 impl Table {
     pub fn build(mem: &Mem, level: u32) -> Table {
@@ -184,14 +225,14 @@ impl Table {
             sets: Vec::new(),
             probe: Vec::new(),
             pending: Vec::new(),
-            pend_snap: std::cell::RefCell::new(Vec::new()),
-            pend_off: Vec::new(),
+            pend: std::cell::RefCell::new(stale::PendWatch::default()),
             front: Vec::new(),
             front_sets: Vec::new(),
             hand_bits: vec![0; ((hi - lo) / 4 / 64) as usize],
             hand: std::collections::HashMap::new(),
             hlin: Vec::new(),
             spans: Vec::new(),
+            dcache: (0..DCACHE).map(|_| std::cell::Cell::new((u32::MAX, None))).collect(),
         };
         if (1..=6).contains(&loader) {
             return t;
@@ -219,8 +260,6 @@ impl Table {
                     }
                 }
             } else if let Some(b) = bad.filter(|b| (tag == Some(level) || is_front(tag) || (tag.is_none() && crate::ver::rc2())) && b.entry >= lo && b.end <= hi) {
-                t.pend_off.push(t.pend_snap.get_mut().len());
-                t.pend_snap.get_mut().extend_from_slice(&mem.ram[b.entry as usize..b.end as usize]);
                 t.pending.push((b.entry, b.end, b.hash));
             }
             if !used {
@@ -269,6 +308,7 @@ impl Table {
                 }
             }
         }
+        crate::fnprof_rt::init();
         // Relocatable speed hands (S2i): every recompiled function of the sets in use whose code matches the template is a hand entry.
         // RAC_HS=0 leaves out only the built-in speed hands; the REGISTERED ones (PC hooks, mods) are installed anyway.
         if !std::env::var("ORACLE_HAND").is_ok_and(|v| v == "0") {
@@ -285,13 +325,14 @@ impl Table {
                 }
             }
             let mut n_hs = 0u32;
+            let rc2 = crate::ver::rc2();
             for (rh, builtin) in all {
                 let r = (rh.reloc)();
                 for &(e, en) in &spans {
                     if !builtin && t.front.binary_search_by_key(&e, |x| x.0).is_ok() {
                         continue;
                     }
-                    if e >= lo && en <= hi && en - e == r.len && r.matches(mem, e) {
+                    if e >= lo && en <= hi && reloc_span_fits(en - e, r.len, builtin, rc2) && r.matches(mem, e) {
                         let i = ((e - lo) / 4) as usize;
                         t.hand_bits[i >> 6] |= 1 << (i & 63);
                         t.hand.insert(e, (rh.f, rh.est));
@@ -300,6 +341,9 @@ impl Table {
                             t.probe.push((a, rd(mem, a)));
                         }
                         n_hs += 1;
+                        if en - e != r.len {
+                            log_extended(rh as *const _ as *const () as usize, e, en - e - r.len);
+                        }
                     }
                 }
             }
@@ -310,9 +354,24 @@ impl Table {
         }
         // `stale` tests whether any probe differs: a sorted, deduplicated list gives the same answer with fewer
         // reads, in address order (sets of different levels share overlay addresses, so pairs repeat).
+        Self::fnprof_bits(&mut t, lo, hi);
         t.probe.sort_unstable();
         t.probe.dedup();
+        // b121 S3: the watch is built after the last probe read and polls the probes' pages too (`stale.rs`).
+        t.pend = std::cell::RefCell::new(stale::PendWatch::build(&mem.ram, &t.pending, &t.probe));
         t
+    }
+
+    /// b117 P: ORACLE_FNPROF: a hand bit at every compiled entry so `run_hand` sees each call (profile runs only).
+    fn fnprof_bits(t: &mut Table, lo: u32, hi: u32) {
+        if crate::fnprof_rt::enabled() {
+            for &(e, _) in &t.spans {
+                if e >= lo && e < hi {
+                    let i = ((e - lo) / 4) as usize;
+                    t.hand_bits[i >> 6] |= 1 << (i & 63);
+                }
+            }
+        }
     }
 
     /// Puts the hand at `entry` into `hlin`, kept sorted by entry; a later hand for the same entry replaces the earlier
@@ -329,6 +388,13 @@ impl Table {
     pub fn has_hand(&self, entry: u32) -> bool {
         let i = (entry.wrapping_sub(self.lo) / 4) as usize;
         self.hand_bits.get(i >> 6).is_some_and(|w| w >> (i & 63) & 1 != 0)
+    }
+
+    /// b118 F (review RV117 m2): a REAL hand (hand-written, speed hand, PC hook, mod hook point) is installed at `entry`. Unlike
+    /// `has_hand` it is false at the plain compiled entries that the ORACLE_FNPROF profile mode marks with a hand bit (`fnprof_bits`),
+    /// so code that decides "a hand replaces this function" behaves the same with the profile on or off.
+    pub fn has_real_hand(&self, entry: u32) -> bool {
+        self.has_hand(entry) && self.hlin.binary_search_by_key(&entry, |h| h.0).is_ok()
     }
 
     /// How many hand-written functions are in use.
@@ -366,25 +432,14 @@ impl Table {
     }
 
     /// Code at a function entry changed since the build, or a set that did not match can now (its first failing function fits).
+    /// b121 S3: probes and pending ranges through one write-watch poll (`PendWatch::stale`: only probes on written pages read).
     pub fn stale(&self, mem: &Mem) -> bool {
-        self.probe.iter().any(|&(a, w)| rd(mem, a) != w) || self.pending_fits(mem)
+        self.pend.borrow_mut().stale(&mem.ram, &self.probe)
     }
 
-    /// Whether the hash of a watched function fits RAM now (see `pend_snap`: only a range that changed is hashed).
-    fn pending_fits(&self, mem: &Mem) -> bool {
-        let mut snap = self.pend_snap.borrow_mut();
-        self.pending.iter().zip(&self.pend_off).any(|(&(e, en, h), &o)| {
-            let cur = &mem.ram[e as usize..en as usize];
-            let old = &mut snap[o..o + cur.len()];
-            if *old == *cur {
-                return false;
-            }
-            if hash(mem, e, en) == h {
-                return true;
-            }
-            old.copy_from_slice(cur);
-            false
-        })
+    /// `stale` by its definition (every pending range hashed whole): the reference of ORACLE_STALE_CHECK=1.
+    fn stale_ref(&self, mem: &Mem) -> bool {
+        self.probe.iter().any(|&(a, w)| rd(mem, a) != w) || stale::fits_ref(&mem.ram, &self.pending)
     }
 
     /// Diagnostics (ORACLE_REC_LOG=1): the probes that differ, with the owner of the first few.
@@ -421,6 +476,20 @@ impl Table {
         }
     }
 
+    /// `get` through `dcache` (b118 R2, `call_dyn_frame`): the same answer for every pc. An empty slot holds (u32::MAX, None),
+    /// which is `get(u32::MAX)` (not word aligned); a slot holds only a pc and `get`'s answer for it.
+    #[inline(always)]
+    pub fn get_dyn(&self, pc: u32) -> Option<fn(&mut ee_core::cpu::Cpu)> {
+        let c = &self.dcache[(pc >> 2) as usize & (DCACHE - 1)];
+        let (p, f) = c.get();
+        if p == pc {
+            return f;
+        }
+        let f = self.get(pc);
+        c.set((pc, f));
+        f
+    }
+
     /// When `pc` lies after a compiled function's end and before the next compiled entry (the census cut the
     /// function short, so the rest of its body or its epilogue is there): the stack frame its prologue allocates
     /// (`addiu`/`daddiu sp, sp, -N` among its first 12 words), else None.
@@ -442,18 +511,27 @@ pub fn loader(mem: &Mem) -> u16 {
     if crate::ver::rc2() {
         return 0;
     }
-    u16::from_le_bytes([mem.ram[LOADER as usize], mem.ram[LOADER as usize + 1]])
+    let a = crate::rc1core::c().loader as usize;
+    u16::from_le_bytes([mem.ram[a], mem.ram[a + 1]])
 }
 
 /// The level byte the table is keyed on (R&C1 0x15ed84); R&C2: 0 (no level tag, so no rebuild for a level change).
 pub fn level_key(mem: &Mem) -> u32 {
-    if crate::ver::rc2() { 0 } else { mem.ram[crate::LEVEL as usize] as u32 }
+    if crate::ver::rc2() { 0 } else { mem.ram[crate::level_addr() as usize] as u32 }
 }
 
 /// ORACLE_REC_LOG=1 (read once): every table rebuild after a FlushCache prints `rec_rebuild ICOUNT LEVEL LOADER` to stderr.
 fn rebuild_log() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("ORACLE_REC_LOG").is_ok_and(|v| v == "1"))
+}
+
+/// ORACLE_STALE_CHECK=1 (read once, test only): every FlushCache also computes `stale` by its definition (`stale_ref`, all pending
+/// ranges hashed whole) and panics when the cheap check (`stale.rs`) answers otherwise, or (b120 P2) when after a check without
+/// a fit a watched union differs from its snapshot (`PendWatch::verify_clean`: a write the write watch missed).
+fn stale_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ORACLE_STALE_CHECK").is_ok_and(|v| v == "1"))
 }
 
 /// ORACLE_REC_CHECK=1 (read once, test only): a FlushCache that skips the rebuild checks that a rebuild would not
@@ -541,6 +619,10 @@ impl Cpu {
     #[inline(never)]
     #[doc(hidden)]
     pub fn run_hand(&mut self, entry: u32) -> bool {
+        // b117 P: ORACLE_FNPROF counts the call (every entry has its hand bit then; a function without a hand falls through to false below)
+        if crate::fnprof_rt::ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::fnprof_rt::enter(entry, self as *const Cpu);
+        }
         let Some(&(_, f, est)) = self.rec.as_ref().and_then(|t| t.hlin.binary_search_by_key(&entry, |h| h.0).ok().map(|k| &t.hlin[k])) else {
             return false;
         };
@@ -549,9 +631,11 @@ impl Cpu {
             return f(self);
         }
         let ra = self.g(31) as u32;
+        let m = self.mark.enter(crate::hostmark::Kind::Hand, entry);
         if !f(self) {
             return false;
         }
+        drop(m);
         self.icount += est;
         self.mem.now = self.icount;
         self.pc = ra;
@@ -562,8 +646,19 @@ impl Cpu {
     /// From a hand-written function: calls the retail function at `t` (arguments already in the registers) and
     /// returns when it does. `ra` is clobbered, as a retail call would.
     pub fn call(&mut self, t: u32) {
+        let _m = self.mark.enter(crate::hostmark::Kind::Call, t);
         self.s(31, CALL_RET as u64);
         self.call_dyn(t, CALL_RET);
+        // A compiled function can hand off to the interpreter inside a loop.
+        // Its last jal link can recur at the same stack depth while the true
+        // return address is saved elsewhere. Only the host link finishes this
+        // call. Resume the current PC, including a pending delay slot.
+        while self.pc != CALL_RET {
+            if self.stop.is_some() || self.unwind_wait() || self.quit_asked() {
+                return;
+            }
+            self.step_rec_impl::<true>();
+        }
     }
 
     /// After a FlushCache: rebuild the table if code at a function entry changed. When the sets in use change and
@@ -574,7 +669,19 @@ impl Cpu {
     pub fn rec_flushed(&mut self) {
         self.rec_flush = false;
         let Some(t) = self.rec.as_ref() else { return };
-        if !t.stale(&self.mem) {
+        let want = stale_check().then(|| t.stale_ref(&self.mem));
+        let is_stale = t.stale(&self.mem);
+        if let Some(w) = want.filter(|&w| w != is_stale) {
+            panic!("stale_check: the pending check says {is_stale}, its definition {w} at icount {} level {} loader {}", self.icount, level_key(&self.mem), loader(&self.mem));
+        }
+        // b120 P2: after a check without a fit every watched union equals its snapshot (else a write the OS write watch did not
+        // report was skipped). `stale` reached the pending check only when no probe differed, i.e. when it returned false.
+        if want.is_some() && !is_stale {
+            if let Some(a) = t.pend.borrow().verify_clean(&self.mem.ram) {
+                panic!("stale_check: RAM {a:#x} changed unseen by the pending check at icount {} level {} loader {}", self.icount, level_key(&self.mem), loader(&self.mem));
+            }
+        }
+        if !is_stale {
             if rebuild_check() {
                 let lv = level_key(&self.mem);
                 let n = Table::build(&self.mem, lv);
@@ -590,7 +697,9 @@ impl Cpu {
         if rebuild_log() {
             eprintln!("rec_rebuild {} {} {}{}", self.icount, level_key(&self.mem), loader(&self.mem), t.stale_report(&self.mem));
         }
+        let m = self.mark.enter(crate::hostmark::Kind::Rebuild, self.pc);
         let n = Table::build(&self.mem, level_key(&self.mem));
+        drop(m);
         let changed = n.sets != t.sets;
         self.rec = Some(Box::new(n));
         if changed && self.rec_catch {
@@ -607,7 +716,7 @@ impl Cpu {
         if !self.rec.as_ref().is_some_and(|t| t.front_overlaps(addr, len)) {
             return;
         }
-        let lv = self.mem.ram[crate::LEVEL as usize] as u32;
+        let lv = self.mem.ram[crate::level_addr() as usize] as u32;
         self.rec = Some(Box::new(Table::build(&self.mem, lv)));
         self.rec_unwind = true;
     }
@@ -648,7 +757,7 @@ impl Cpu {
     /// run returns and the game thread reports it). Reads no guest state while the flag is clear.
     #[inline(always)]
     pub(crate) fn quit_asked(&mut self) -> bool {
-        if self.quit.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.quit.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             self.quit_stop();
             return true;
         }
@@ -658,11 +767,23 @@ impl Cpu {
     #[cold]
     #[inline(never)]
     fn quit_stop(&mut self) {
+        // (lib.rs `QUIT_SPIN` = 1, `QUIT_ABORT` = 2; `QUIT_QUIET` = 3 below)
         if self.stop.is_none() {
             // The last interpreted pcs, oldest first.
             let ring: Vec<String> = (0..64).map(|k| format!("{:08x}", self.ring[(self.ri + k) & 63])).collect();
-            eprintln!("[oracle] spin: no vblank wait; stopped at pc {:08x} npc {:08x} icount {}; last pcs {}", self.pc, self.npc, self.icount, ring.join(" "));
-            self.stop = Some(format!("spin: no vblank wait (pc {:08x})", self.pc));
+            // b116 F3 (RV115 n4): the reason the host gave (`Machine::frame`): a closed window is not a spin.
+            let why = self.quit.load(std::sync::atomic::Ordering::Relaxed);
+            if why == QUIT_QUIET {
+                // b133 M2 (review RV132 A m2): a helper Cpu stopped by its owner (a path_memo record worker); the game goes on,
+                // so no "host ended the game" line.
+                self.stop = Some(format!("stopped by its owner (pc {:08x})", self.pc));
+            } else if why == crate::QUIT_ABORT {
+                eprintln!("[oracle] abort: the host ended the game; stopped at pc {:08x} npc {:08x} icount {}; last pcs {}", self.pc, self.npc, self.icount, ring.join(" "));
+                self.stop = Some(format!("abort: the host ended the game (pc {:08x})", self.pc));
+            } else {
+                eprintln!("[oracle] spin: no vblank wait; stopped at pc {:08x} npc {:08x} icount {}; last pcs {}", self.pc, self.npc, self.icount, ring.join(" "));
+                self.stop = Some(format!("spin: no vblank wait (pc {:08x})", self.pc));
+            }
         }
     }
 
@@ -784,9 +905,12 @@ impl Cpu {
     /// `call_dyn`, where the return may also come with the stack pointer raised by `frame` (the callee pops a
     /// frame that was allocated before the call).
     fn call_dyn_frame(&mut self, t: u32, ret: u32, frame: u32) {
+        if dynprof::on() {
+            return self.call_dyn_frame_prof(t, ret, frame);
+        }
         self.pc = t;
         self.npc = t.wrapping_add(4);
-        if let Some(f) = self.rec.as_ref().and_then(|r| r.get(t)) {
+        if let Some(f) = self.rec.as_ref().and_then(|r| r.get_dyn(t)) {
             let i = ((t & 0x01ff_ffff) >> 2) as usize;
             if self.stub_bits[i >> 6] >> (i & 63) & 1 == 0 {
                 f(self.core_mut());
@@ -807,6 +931,37 @@ impl Cpu {
             }
             self.step_rec_impl::<true>();
         }
+    }
+
+    /// `call_dyn_frame` with the ORACLE_DYNPROF counters (b124 Y, find-out only): the same steps in the same order, plus
+    /// per target the call count, `dcache` misses, compiled hits, and for the stepped calls the loop's iterations,
+    /// instructions retired and TSC ticks (nested compiled calls included).
+    #[inline(never)]
+    fn call_dyn_frame_prof(&mut self, t: u32, ret: u32, frame: u32) {
+        self.pc = t;
+        self.npc = t.wrapping_add(4);
+        let dmiss = self.rec.as_ref().is_some_and(|r| r.dcache[(t >> 2) as usize & (DCACHE - 1)].get().0 != t);
+        if let Some(f) = self.rec.as_ref().and_then(|r| r.get_dyn(t)) {
+            let i = ((t & 0x01ff_ffff) >> 2) as usize;
+            if self.stub_bits[i >> 6] >> (i & 63) & 1 == 0 {
+                dynprof::note(t, ret, frame, dmiss, None);
+                f(self.core_mut());
+                return;
+            }
+        }
+        let (n0, c0) = (self.icount, dynprof::tsc());
+        let mut it = 0u64;
+        let sp = self.r[29] as u32;
+        let up = sp.wrapping_add(frame);
+        let rc2 = crate::ver::rc2();
+        while !(self.pc == ret && (self.r[29] as u32 == sp || self.r[29] as u32 == up) || rc2 && self.pc == CALL_RET) {
+            if self.stop.is_some() || self.unwind_wait() || self.quit_asked() {
+                break;
+            }
+            self.step_rec_impl::<true>();
+            it += 1;
+        }
+        dynprof::note(t, ret, frame, dmiss, Some((it, self.icount.wrapping_sub(n0), dynprof::tsc().wrapping_sub(c0))));
     }
 
     /// The PC left the function's labels: a tail jump into other code continues there (returning to the current
@@ -972,6 +1127,96 @@ pub fn ee_core_vcallms(c: &mut ee_core::cpu::Cpu, a: u32, pc: u32) {
     }
 }
 
+/// b124 Y: ORACLE_DYNPROF=1 (read once, find-out only): `call_dyn_frame` counts per target and prints the sorted tables to stderr
+/// every 2^21 calls (cumulative). Off: one cached bool per dynamic call.
+mod dynprof {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("ORACLE_DYNPROF").is_ok_and(|v| v == "1"))
+    }
+
+    pub fn tsc() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: rdtsc has no preconditions on x86_64.
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    /// Per target: calls, dcache misses, compiled hits, stepped calls, loop iterations, instructions, ticks, last ret, calls with a frame.
+    #[derive(Default, Clone, Copy)]
+    struct Row([u64; 9]);
+
+    #[derive(Default)]
+    struct Prof {
+        rows: HashMap<u32, Row>,
+        calls: u64,
+    }
+
+    thread_local! {
+        static P: RefCell<Prof> = RefCell::new(Prof::default());
+    }
+
+    pub fn note(t: u32, ret: u32, frame: u32, dmiss: bool, stepped: Option<(u64, u64, u64)>) {
+        P.with(|p| {
+            let mut p = p.borrow_mut();
+            let r = p.rows.entry(t).or_default();
+            r.0[0] += 1;
+            r.0[1] += dmiss as u64;
+            match stepped {
+                None => r.0[2] += 1,
+                Some((it, n, c)) => {
+                    r.0[3] += 1;
+                    r.0[4] += it;
+                    r.0[5] += n;
+                    r.0[6] += c;
+                }
+            }
+            r.0[7] = ret as u64;
+            r.0[8] += (frame != 0) as u64;
+            p.calls += 1;
+            if p.calls & ((1 << 21) - 1) == 0 {
+                dump(&p);
+            }
+        });
+    }
+
+    fn dump(p: &Prof) {
+        let mut tot = [0u64; 9];
+        for r in p.rows.values() {
+            for k in 0..9 {
+                tot[k] += r.0[k];
+            }
+        }
+        let mut s = format!(
+            "DYNPROF calls={} targets={} dmiss={} hits={} stepped={} iters={} insns={} ticks={}\n",
+            p.calls, p.rows.len(), tot[1], tot[2], tot[3], tot[4], tot[5], tot[6]
+        );
+        let mut v: Vec<(u32, Row)> = p.rows.iter().map(|(&k, &r)| (k, r)).collect();
+        v.sort_by_key(|&(_, r)| std::cmp::Reverse(r.0[6]));
+        s += "DYNPROF stepped by ticks: target calls stepped iters insns ticks last_ret framed\n";
+        for (t, r) in v.iter().filter(|(_, r)| r.0[3] > 0).take(40) {
+            s += &format!("DYNPROF S {t:#08x} {} {} {} {} {} {:#08x} {}\n", r.0[0], r.0[3], r.0[4], r.0[5], r.0[6], r.0[7], r.0[8]);
+        }
+        v.sort_by_key(|&(_, r)| std::cmp::Reverse(r.0[2]));
+        s += "DYNPROF hits by count: target calls hits dmiss last_ret\n";
+        for (t, r) in v.iter().filter(|(_, r)| r.0[2] > 0).take(30) {
+            s += &format!("DYNPROF H {t:#08x} {} {} {} {:#08x}\n", r.0[0], r.0[2], r.0[1], r.0[7]);
+        }
+        v.sort_by_key(|&(_, r)| std::cmp::Reverse(r.0[1]));
+        s += "DYNPROF dcache misses: target calls dmiss\n";
+        for (t, r) in v.iter().filter(|(_, r)| r.0[1] > 0).take(20) {
+            s += &format!("DYNPROF M {t:#08x} {} {}\n", r.0[0], r.0[1]);
+        }
+        eprint!("{s}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1115,6 +1360,87 @@ mod tests {
         let (a, b) = (BASE + 0x1000, BASE + 0x1000 + 4 * F2.len() as u32);
         assert!(t.front_overlaps(a, 4) && t.front_overlaps(b - 4, 8) && t.front_overlaps(a - 2, 4));
         assert!(!t.front_overlaps(a - 4, 4) && !t.front_overlaps(b, 4) && !t.front_overlaps(BASE, 8));
+    }
+
+    /// b118 F: the span rule of relocatable hands (review RV117 M1).
+    #[test]
+    fn reloc_span_rule() {
+        // The exact length always binds (either game, registered or built-in).
+        for (b, g) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(reloc_span_fits(0x5e8, 0x5e8, b, g));
+            assert!(!reloc_span_fits(0x5e4, 0x5e8, b, g), "a shorter span never binds");
+        }
+        // R&C2 registered hand: a span longer by up to RELOC_EXT_MAX binds (the USA vendor draw list +8, race controller +16).
+        assert!(reloc_span_fits(0x5e8 + 8, 0x5e8, false, true));
+        assert!(reloc_span_fits(0x1408 + 0x10, 0x1408, false, true));
+        assert!(reloc_span_fits(0x40 + RELOC_EXT_MAX, 0x40, false, true));
+        assert!(!reloc_span_fits(0x40 + RELOC_EXT_MAX + 4, 0x40, false, true), "beyond the cap");
+        // Built-in speed hands replace the whole span: exact only. R&C1 (no extended spans): exact only.
+        assert!(!reloc_span_fits(0x5e8 + 8, 0x5e8, true, true));
+        assert!(!reloc_span_fits(0x5e8 + 8, 0x5e8, false, false));
+    }
+
+    /// The rule inside `Table::build`: outside R&C2 (the tests run with the PAL R&C1 disc) a registered hand whose code matches the
+    /// first words of a LONGER compiled function does not bind there, only at the function of exactly its length.
+    #[test]
+    fn registered_hand_binds_only_on_its_length_outside_rc2() {
+        const F4: [u32; 3] = [0x4444_0001, 0x4444_0002, 0x4444_0003];
+        const F4X: [u32; 5] = [0x4444_0001, 0x4444_0002, 0x4444_0003, 0x4444_0004, 0x4444_0005];
+        fn r4() -> &'static Reloc {
+            static R: OnceLock<Reloc> = OnceLock::new();
+            R.get_or_init(|| Reloc::parse(&format!("reloc test_ext entry 0x0 len {:#x}\nmhash {:#x}\n", 4 * F4.len(), fnv(&F4))).unwrap())
+        }
+        static H: RelocHand = RelocHand { name: "test_ext", reloc: r4, est: 0, f: hook };
+        register_reloc_hand(&H);
+        assert!(!crate::ver::rc2());
+        let mut mem = Mem::new();
+        let at = BASE + 0x8000;
+        put(&mut mem, at, &F4X);
+        put(&mut mem, at + 0x100, &F4);
+        let sets = [(Some(0), set_of(at, &[&F4X])), (Some(0), set_of(at + 0x100, &[&F4]))];
+        let t = Table::build_sets(&mem, 0, &sets);
+        assert_eq!(t.sets, vec![0, 1]);
+        assert!(!t.has_hand(at), "longer span: no binding outside R&C2");
+        assert!(t.has_hand(at + 0x100), "exact span binds");
+    }
+
+    fn nop2(_: &mut ee_core::cpu::Cpu) {}
+
+    /// b118 R2: `get_dyn` (the cached lookup of `call_dyn_frame`) answers as `get` for every pc, in any order (slot collisions,
+    /// repeats, unaligned and out-of-range pcs, the empty-slot marker u32::MAX), and a rebuilt table starts with its own cache.
+    #[test]
+    fn the_cached_lookup_answers_as_the_map() {
+        let mut mem = Mem::new();
+        put(&mut mem, BASE, &F1);
+        put(&mut mem, BASE + 16, &F2);
+        let labels: &'static [u32] = Box::leak(vec![BASE, BASE + 8, BASE + 12].into_boxed_slice());
+        let a = Fn { entry: BASE, end: BASE + 16, hash: fnv(&F1), labels, f: nop };
+        let b = Fn { entry: BASE + 16, end: BASE + 24, hash: fnv(&F2), labels: Box::leak(vec![BASE + 16].into_boxed_slice()), f: nop2 };
+        let set: &'static [Fn] = Box::leak(vec![a, b].into_boxed_slice());
+        let t = Table::build_sets(&mem, 0, &[(None, set)]);
+        assert_eq!(t.len(), 2);
+        let key = |f: Option<fn(&mut ee_core::cpu::Cpu)>| f.map(|f| f as *const () as usize);
+        let mut pcs = vec![u32::MAX, 0, 3, BASE - 4, BASE + 1, BASE + 4, BASE + 0x1000, BASE + 0x2000 + 8, 0x7fff_fffc, 0x10_0000];
+        for k in 0..32u32 {
+            // Same slot as a label (4 KB apart), then the label again.
+            pcs.extend([BASE + 8 + k * 4096, BASE + 8, BASE + 16 + k * 4096, BASE + 16, BASE + 12, BASE]);
+        }
+        let mut r = 0x9e37_79b9u32;
+        for _ in 0..20000 {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            pcs.push(if r & 1 == 0 { BASE + (r >> 8 & 0xfc) } else { r });
+        }
+        for &pc in pcs.iter().chain(pcs.iter().rev()) {
+            assert_eq!(key(t.get_dyn(pc)), key(t.get(pc)), "pc {pc:#x}");
+        }
+        assert_eq!(key(t.get_dyn(BASE + 12)), Some(nop as *const () as usize));
+        assert_eq!(key(t.get_dyn(BASE + 16)), Some(nop2 as *const () as usize));
+        // The code changes: the rebuilt table (no set matches now) answers None where the old cache held the functions.
+        put(&mut mem, BASE + 16, &[0, 0]);
+        let n = Table::build_sets(&mem, 0, &[(None, set)]);
+        assert_eq!((n.len(), key(n.get_dyn(BASE + 16)), key(n.get_dyn(BASE))), (0, None, None));
     }
 
     /// A mod write over compiled front-end code rebuilds the table at once; any other write leaves it alone.

@@ -1171,3 +1171,21 @@ fn a_slow_pointer_changes_the_selection_at_the_edge_in_both_directions() {
 	assert!((0.0..=8.0).contains(&up_in) && (0.0..=8.0).contains(&down_in), "depth into the button: up {up_in}, down {down_in}");
 	assert!((up_in - down_in).abs() <= 3.0, "up {up_in} px, down {down_in} px");
 }
+
+/// [b26 T, review B24 B m3] A click on the selected row of the JP slot list presses Circle (steer_goal's confirm), on PAL Cross.
+#[test]
+fn a_click_on_the_selected_slot_row_presses_the_discs_confirm_button() {
+	let mut m = root();
+	m.id = 0x1e;
+	m.items.push(Item { addr: 0x900, slot: 0, rect: [0, 0, 0, 0], kind: Kind::Label { rows: Vec::new(), rowh: 12.0, cursor: 0 }, texts: vec![0x4f27, 0x5232, 0x4ee0], planet_texts: Vec::new() });
+	let press = |m: &MenuSnap| {
+		let mut st = State::default();
+		st.pos = Some((200.0, 60.0));
+		st.cursor(200.0, 110.0);
+		st.click();
+		(0..40).fold(0u16, |bits, _| bits | st.step(Some(m), 0))
+	};
+	m.cur = 0x20;
+	assert_eq!(press(&m) & (CIRCLE | CROSS), CROSS, "PAL");
+	crate::retail::disc::tests::as_jp(|| assert_eq!(press(&m) & (CIRCLE | CROSS), CIRCLE, "JP"));
+}

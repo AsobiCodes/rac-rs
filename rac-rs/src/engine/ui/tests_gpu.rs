@@ -33,6 +33,8 @@ fn page() -> Vec<Prim> {
 
 #[test]
 fn the_pipelines_are_built_once_and_a_closed_menu_frees_only_the_window_size_objects() {
+	// [b24 H] `draw` reads and writes the UI pass's process-wide slots and scene flag: one lock with every test that does.
+	let _lock = crate::overlay::ui_text::test_lock();
 	let Some((device, queue)) = device() else {
 		eprintln!("no Vulkan device: skipped");
 		return;
@@ -88,6 +90,8 @@ fn the_pipelines_are_built_once_and_a_closed_menu_frees_only_the_window_size_obj
 
 #[test]
 fn an_unchanged_scene_keeps_its_instances_and_any_change_builds_them_again() {
+	// [b24 H] `draw` reads and writes the UI pass's process-wide slots and scene flag: one lock with every test that does.
+	let _lock = crate::overlay::ui_text::test_lock();
 	// [b107 RV4-F3] `gpu_last.rs`: the same prims on the same window are not built or uploaded again.
 	let Some((device, queue)) = device() else {
 		eprintln!("no Vulkan device: skipped");

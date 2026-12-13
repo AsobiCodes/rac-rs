@@ -6,7 +6,7 @@
 //! before ReShade and the frame generation inputs, the MSAA colour target is resolved into a copy and a full-screen triangle writes
 //! the curve of the copy back into every sample; the HUD pass then draws the HUD, the retail overlay and the item previews over it
 //! unchanged. At 50 / 50 nothing here runs and the frame is the frame of before (no pass, no target, the same pipelines).
-//! Split view: no `splitview::fx` gate on purpose (a picture setting for either Lighting, not an Enhanced effect; picture_adjust.rs).
+//! Split view: picture_adjust::frame_k suppresses grading in the Classic pass, including the upscaler copy.
 
 use super::*;
 use std::sync::Mutex;

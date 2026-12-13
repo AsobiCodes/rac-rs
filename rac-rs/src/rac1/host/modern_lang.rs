@@ -17,6 +17,10 @@ fn stale(loaded: Option<usize>, want: usize) -> bool {
 /// The text index the in-level text bank should hold now (the game's language when a retail game is up, else the settings'). A free
 /// function over the two fields it reads, so the level load (which holds `&mut self.gpu`) can call it.
 pub(super) fn text_lang(retail: Option<&crate::retail::Retail>, settings_lang: u8) -> usize {
+	// Japan: one language (text bank slot 0, PC words English), whatever the settings say.
+	if crate::retail::disc::jp() {
+		return 0;
+	}
 	pick(retail.and_then(|r| r.game_lang()), settings_lang)
 }
 

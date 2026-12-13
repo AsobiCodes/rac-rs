@@ -37,7 +37,12 @@ pub(super) const MAPB: usize = MAPQ + 3;
 pub(super) const GRID: usize = MAPQ + 4;
 pub(super) const SHAPE2: usize = MAPQ + 5;
 pub(super) const MAPZN: usize = MAPQ + 6;
-pub(super) const ROWS: usize = MAPQ + 7;
+/// [b133 WL] `SEGN` rows from `SEG`: per light k < `SEGN` its half segment (xyz) and its squared length (w; 0 = a point): flit.wgsl
+/// lights a surface from the nearest point of the segment (weapon-effect beams / arcs / trails, wfx/lamp.rs). The weapon lights come
+/// first in the list (flitlist.rs `with_shots`) and are at most `FX_LIGHTS`, so they always have a row.
+pub(super) const SEG: usize = MAPQ + 7;
+pub(super) const SEGN: usize = super::partfx::FX_LIGHTS;
+pub(super) const ROWS: usize = SEG + SEGN;
 const TAIL: usize = ROWS - 2 * flitlist::MAX;
 const MASKS: usize = flitlist::CELLS * flitlist::CELLS / 4;
 
@@ -113,6 +118,10 @@ pub(super) fn rows(list: &[Light], sh: Shape, shw: &Shadows, eye: [f32; 3]) -> F
 		// shader uses only its square otherwise).
 		out.lights[2 * k] = [l.pos[0], l.pos[1], l.pos[2], if l.fire { -l.reach } else { l.reach }];
 		out.lights[2 * k + 1] = [l.rgb[0], l.rgb[1], l.rgb[2], l.rs.clamp(0.0, 7.9) + 8.0 * slot_code(l, shw)];
+		let s = l.seg;
+		if k < SEGN && s != [0.0; 3] {
+			*out.row_mut(SEG + k) = [s[0], s[1], s[2], s[0] * s[0] + s[1] * s[1] + s[2] * s[2]];
+		}
 	}
 	*out.row_mut(SHAPE) = [sh.near.max(0.0), sh.debug, sh.sheen.max(0.0), sh.deep.max(0.0)];
 	let (cls, wq) = fire_code(shw);
@@ -270,7 +279,7 @@ mod tests {
 	}
 
 	fn l(x: f32, group: Option<u8>) -> Light {
-		Light { pos: [x, 2.0, 3.0], reach: 10.0, rgb: [1.0, 0.5, 0.1], rs: 1.5, group, fire: group.is_some(), area: 1.0, flick: 1.0, alt: None, small: false, carried: false }
+		Light { pos: [x, 2.0, 3.0], reach: 10.0, rgb: [1.0, 0.5, 0.1], rs: 1.5, group, fire: group.is_some(), area: 1.0, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] }
 	}
 
 	#[test]
@@ -369,6 +378,7 @@ mod tests {
 		assert!(s.contains(&format!("const FLS_MAPS: u32 = {MAPS}u;")) && s.contains(&format!("const FLS_MAPQ: u32 = {MAPQ}u;")) && s.contains(&format!("const FLS_SIZE: u32 = {MAPSZ}u;")));
 		assert!(s.contains(&format!("const FLS_MAPF: u32 = {MAPF}u;")) && s.contains(&format!("const FLS_BIAS: u32 = {MAPB}u;")));
 		assert!(s.contains(&format!("const FLS_MAPN: u32 = {MAPZN}u;")));
+		assert!(w.contains(&format!("const FLIT_SEG: u32 = {SEG}u;")) && w.contains(&format!("const FLIT_SEGN: u32 = {SEGN}u;")));
 		assert_eq!(MAPN, super::super::sunshadow::omni::MAX_LIGHTS);
 	}
 

@@ -68,6 +68,8 @@ mod layer;
 pub mod layout;
 pub mod live_settings;
 pub mod load;
+mod manifest_check; // [b21 L] which key (id / folder name) OmniLoader gives a mod folder
+pub mod old_loader; // [b17 L] an old loader library: native mods refused
 #[cfg(target_os = "linux")]
 pub use load::loader_present;
 pub mod lock;

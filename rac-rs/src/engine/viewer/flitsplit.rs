@@ -429,7 +429,7 @@ mod tests {
 	use super::*;
 
 	fn fl(x: f32, y: f32, g: u8) -> Light {
-		Light { pos: [x, y, 1.0], reach: 12.0, rgb: [1.0, 0.5, 0.1], rs: 1.0, group: Some(g), fire: true, area: 4.0, flick: 1.0, alt: None, small: false, carried: false }
+		Light { pos: [x, y, 1.0], reach: 12.0, rgb: [1.0, 0.5, 0.1], rs: 1.0, group: Some(g), fire: true, area: 4.0, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] }
 	}
 
 	fn wide() -> Vec<Light> {

@@ -52,6 +52,8 @@ pub struct Pack {
 	/// Materials and original reflection classes that take a gentler added sheen.
 	pub metal_subdued_textures: &'static [u64],
 	pub metal_subdued_classes: &'static [u32],
+	/// [PC] Original texture identities (`viewer::metal_texture_hash`, sorted) of terrain that is frozen water: its draws take the frozen-ice look (viewer/icefx/frozen.wgsl; Lighting Enhanced, only on a level whose `Looks::ice_keys` are not empty).
+	pub ice_textures: &'static [u64],
 	/// The smoke puffs of the effect pool the volumetric smoke (viewer/volsmoke.rs) turns into volumes (engine/smoke_rows.rs); none = no smoke volumes.
 	pub smoke: &'static [crate::smoke_rows::SmokeRow],
 	/// [PC] Snow & sand (viewer/groundfx): the terrain textures that are snow or sand, by texture identity (engine/ground_rows.rs);
@@ -66,6 +68,8 @@ pub struct Pack {
 	/// Which draws of a level are fire (engine/fire_option.rs `FireRow`, viewer/firefx.rs): fx table keys of the level's fire quads, particle
 	/// texture keys of flames and explosions. None = the retail look, whatever the Fire option says.
 	pub fire_rows: fn(usize) -> &'static [crate::fire_option::FireRow],
+	/// [PC] b126 B0: which retail weapon effects of level `n` the weapon-effect kit draws, and how (viewer/wfx). None = the retail look.
+	pub wfx_rows: fn(usize) -> &'static [crate::viewer::wfx::rows::WfxRow],
 	/// Moby classes of a level that are fire (a fireball's sphere, a pilot flame): their meshes draw as flames while Fire is on
 	/// (viewer/gpu/moby_fire.rs). None = the retail look.
 	pub fire_mobys: fn(usize) -> &'static [u32],
@@ -117,6 +121,9 @@ pub struct Pack {
 	/// The sharp HUD keeps a Z buffer for overlay prims (gscap/draw/hd_z.rs; R&C2: the vendor's 3D weapon model). Off = the record
 	/// word stays 0 and `k_hd` draws in send order as before (R&C1 pixel-identical; its vendor may have the same see-through model).
 	pub hud_z: bool,
+	/// [b118 C1] The exact world depth pre-pass (viewer/worldz.rs) when RAC_WORLDZ is unset. R&C2: on (Aranos level pass -0.7 ms,
+	/// picture identical); R&C1: off (it has no world batch: +0.3 ms on Kerwan, and a foliage alpha edge differs).
+	pub world_z: bool,
 }
 
 /// [PC] A game's size options (`Pack::reset_sizes`; R&C1: rac1/retail/pcext/ui_bridge.rs `reset_sizes`).
@@ -171,11 +178,13 @@ pub static NONE: Pack = Pack {
 	metal_textures: &[],
 	metal_subdued_textures: &[],
 	metal_subdued_classes: &[],
+	ice_textures: &[],
 	smoke: &[],
 	ground: &[],
 	smoke_quads: |_| &[],
 	shot_lights: &[],
 	fire_rows: |_| &[],
+	wfx_rows: |_| &[],
 	fire_mobys: |_| &[],
 	far: (crate::viewer::RETAIL_FAR, crate::viewer::RETAIL_FAR_RAW),
 	player: "player",
@@ -197,6 +206,7 @@ pub static NONE: Pack = Pack {
 	diag_detail: false,
 	scene_msaa_default: 0,
 	hud_z: false,
+	world_z: false,
 };
 
 fn classic() -> Graphics {

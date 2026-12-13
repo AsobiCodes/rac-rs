@@ -17,6 +17,9 @@ use crate::retail::menu_model::extra::read_at;
 use crate::retail::menu_model::Page;
 use crate::retail::mouse_menu::{self, Kind, MenuSnap};
 
+#[path = "mastery_import.rs"]
+pub(crate) mod mastery_import;
+
 /// Window reference of the computed words (written as a shift: a window reference, not a RAM address).
 const COMPUTED_PAGE: u32 = 0xe4;
 pub const COMPUTED: u32 = COMPUTED_PAGE << 16;
@@ -141,6 +144,9 @@ pub fn text_advance() -> f32 {
 
 /// The engine's value reader: fills `out` for a span inside the computed block and answers true; false for every other reference.
 pub fn read(ram: &[u8], reference: u32, out: &mut [u8]) -> bool {
+	if mastery_import::read(reference, out) {
+		return true;
+	}
 	read_with(reference, out, |w| match w {
 		2 => crate::omni_upgrade::read_request(),
 		3 => weapon_cursor(ram) as u32,

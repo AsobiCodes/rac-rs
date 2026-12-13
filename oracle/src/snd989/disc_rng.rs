@@ -178,12 +178,12 @@ mod tests {
 
     #[test]
     fn usa_disc_module_state() {
-        disc_state("RC2_USA_ISO", "dev-only/rac2/usa/disc/Ratchet & Clank - Going Commando (USA) (v2.00).iso");
+        disc_state("RC2_USA_ISO", "./rac2/usa/disc/Ratchet & Clank - Going Commando (USA) (v2.00).iso");
     }
 
     #[test]
     fn pal_disc_module_state() {
-        disc_state("RC2_PAL_ISO", "E:/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso");
+        disc_state("RC2_PAL_ISO", "./Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It)/Ratchet & Clank 2 (Europe, Australia) (En,Fr,De,Es,It).iso");
     }
 
     #[test]
@@ -208,8 +208,8 @@ mod tests {
     #[test]
     #[ignore]
     fn real_states() {
-        let r2 = ["0000", "0300", "0500"].map(|n| format!("dev-only/rac2/states/fg1/{n}/iopMemory.bin"));
-        let r1 = ["dev-only/oracle/states/fg1/0_0001/iopMemory.bin".to_string()];
+        let r2 = ["0000", "0300", "0500"].map(|n| format!("./rac2/states/fg1/{n}/iopMemory.bin"));
+        let r1 = ["./oracle/states/fg1/0_0001/iopMemory.bin".to_string()];
         for (p, is_r2) in r2.iter().map(|p| (p, true)).chain(r1.iter().map(|p| (p, false))) {
             let Ok(iop) = std::fs::read(p) else { eprintln!("skip {p}"); continue };
             let cos = sine_head();

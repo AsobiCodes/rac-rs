@@ -119,6 +119,11 @@ pub fn filter(m: &ee_oracle::Machine, front: bool, pad: u16) -> u16 {
 	}
 }
 
+/// Use the same host and pad priming as opening Display from the Options list.
+pub(crate) fn request_pc_options() {
+	request(Open { tab: Tab::Display, front: false });
+}
+
 fn request(open: Open) {
 	if let Ok(mut r) = REQUEST.lock() {
 		r.get_or_insert(open);
@@ -239,6 +244,7 @@ mod tests {
 
 	#[test]
 	fn request_stays_one_until_taken() {
+		let _guard = crate::retail::menu_model::cmd::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 		take_open();
 		request(Open { tab: Tab::Graphics, front: false });
 		request(Open { tab: Tab::Camera, front: true });

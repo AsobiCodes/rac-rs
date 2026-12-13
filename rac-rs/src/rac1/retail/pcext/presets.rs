@@ -23,7 +23,7 @@ const NAMES: [&str; 4] = ["Low", "Medium", "High", "Custom"];
 const PRESETS: [&str; 3] = ["low", "medium", "high"];
 /// The keys of a preset, in the file's order.
 #[cfg(test)]
-const KEYS: [&str; 20] = ["lighting", "draw", "smoothing", "hud", "ao", "shadows", "water", "particles", "sunrays", "vegetation", "gi", "waves", "fog", "clouds", "texfilter", "fur", "fire", "smoke", "snow", "surfdetail"];
+const KEYS: [&str; 22] = ["lighting", "draw", "smoothing", "hud", "ao", "shadows", "water", "particles", "sunrays", "vegetation", "gi", "waves", "fog", "clouds", "texfilter", "fur", "fire", "smoke", "snow", "surfdetail", "lavalook", "weaponfx"];
 
 /// The values of one preset as levels (`pcopts` numbering: 0 Off / Classic .. 3 High; draw 0 Low .. 2 High).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,10 +132,42 @@ fn detail_level_in(table: &str, name: &str) -> u8 {
 	table.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == key).and_then(|(_, v)| rac_engine::detail_option::parse(v.trim())).unwrap_or(rac_engine::detail_option::MAX)
 }
 
-/// `with_snow` with the Surface detail level checked too: a preset whose `surfdetail` line differs from the live setting is Custom.
-fn with_live(p: u8, snow: u8, detail: u8) -> u8 {
+/// [b133 LV2] The Lava level (0 Original, 1 Enhanced) of Low, Medium, High: the `lavalook` lines of the table (a live engine setting like
+/// Snow & sand, no Graphics row byte). A missing or broken line = Enhanced.
+fn lava_levels() -> [u8; 3] {
+	static L: OnceLock<[u8; 3]> = OnceLock::new();
+	*L.get_or_init(|| PRESETS.map(|name| lava_level_in(TABLE, name)))
+}
+
+/// `name.lavalook` in a preset table text (a missing or broken line = Enhanced).
+fn lava_level_in(table: &str, name: &str) -> u8 {
+	let key = format!("{name}.{}", rac_engine::lava_option::KEY);
+	table.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == key).and_then(|(_, v)| rac_engine::lava_option::parse(v.trim())).unwrap_or(true) as u8
+}
+
+/// [b133 WD] The Weapon effects level (0 Original, 1 Enhanced) of Low, Medium, High: the `weaponfx` lines of the table (a live engine
+/// setting, no Graphics row byte). A missing or broken line = Enhanced (`wfx_option::DEFAULT`).
+fn wfx_levels() -> [u8; 3] {
+	static L: OnceLock<[u8; 3]> = OnceLock::new();
+	*L.get_or_init(|| PRESETS.map(|name| wfx_level_in(TABLE, name)))
+}
+
+/// `name.weaponfx` in a preset table text (a missing or broken line = Enhanced).
+fn wfx_level_in(table: &str, name: &str) -> u8 {
+	let key = format!("{name}.{}", rac_engine::wfx_option::KEY);
+	table.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == key).and_then(|(_, v)| rac_engine::wfx_option::parse(v.trim())).unwrap_or(rac_engine::wfx_option::DEFAULT) as u8
+}
+
+/// `with_snow` with the Surface detail, Lava and Weapon effects levels checked too: a preset whose `surfdetail`, `lavalook` or `weaponfx` line differs from the live setting is Custom.
+fn with_live(p: u8, snow: u8, detail: u8, lava: u8, wfx: u8) -> u8 {
+	// [b134 EN] a key the options file does not hold yet (a file from before the row) matches any preset
+	with_live_in(p, snow, detail, lava, wfx, rac_engine::ui::live::unset(rac_engine::lava_option::KEY), rac_engine::ui::live::unset(rac_engine::wfx_option::KEY))
+}
+
+/// `with_live` with the two "key missing from the file" answers given (they match any preset level).
+fn with_live_in(p: u8, snow: u8, detail: u8, lava: u8, wfx: u8, lava_unset: bool, wfx_unset: bool) -> u8 {
 	let p = with_snow(p, snow);
-	if p < 3 && detail_levels()[p as usize] != detail { 3 } else { p }
+	if p < 3 && (detail_levels()[p as usize] != detail || (lava_levels()[p as usize] != lava && !lava_unset) || (wfx_levels()[p as usize] != wfx && !wfx_unset)) { 3 } else { p }
 }
 
 /// The built-in table, parsed once (a broken file cannot get past the unit test; the fallback is the default picture three times).
@@ -197,6 +229,8 @@ pub(super) fn apply_preset(mem: &mut Mem, s: &mut St, p: u8) {
 	// [b91 P] Snow & sand is set BEFORE apply_graphics: that call saves the options file at once, so the preset's `snow=` is in the same save.
 	rac_engine::snow_option::set_from_ui(&mut s.opts, snow_levels()[p as usize] as i32);
 	rac_engine::detail_option::set_from_ui(&mut s.opts, detail_levels()[p as usize] as i32); // [b104 BM-1] Surface detail, same save
+	rac_engine::lava_option::set_from_ui(&mut s.opts, lava_levels()[p as usize] as i32); // [b133 LV2] Lava, same save
+	rac_engine::wfx_option::set_from_ui(&mut s.opts, wfx_levels()[p as usize] as i32); // [b133 WD] Weapon effects, same save
 	apply_graphics(s, g, true);
 	pcctl::set_hud(mem, v.hud_sharp);
 	eprintln!("retail: PC options: preset {}", NAMES[p as usize]);
@@ -222,7 +256,7 @@ pub(super) fn detect_now() -> u8 {
 	let p = detect(g, super::HUD_SHARP.load(Ordering::Relaxed), super::texfilter::get());
 	// [b90 G] Snow & sand is part of a preset too (it is no Graphics row byte, so it is compared here)
 	// [b104 BM-1] Surface detail too
-	with_live(p, rac_engine::snow_option::setting(), rac_engine::detail_option::setting())
+	with_live(p, rac_engine::snow_option::setting(), rac_engine::detail_option::setting(), rac_engine::lava_option::setting() as u8, rac_engine::wfx_option::setting() as u8)
 }
 
 /// The Preset byte the title page last wrote (0xff = its page has not been opened): a press there is the value item changing that
@@ -255,7 +289,7 @@ pub(super) fn choose_title(mem: &mut Mem, s: &mut St) {
 /// Worker, the end of `pcext::sync`: the Preset row shows the preset that matches the rows now.
 pub(super) fn show(mem: &mut Mem, s: &St) {
 	let (Some(g), Some(sharp)) = (s.glast, pcctl::hud_sharp(mem)) else { return };
-	pcctl::preset_show(mem, &ROWS, GTAB, with_live(detect(g, sharp, s.opts.texfilter.unwrap_or(true)), rac_engine::snow_option::setting(), rac_engine::detail_option::setting()));
+	pcctl::preset_show(mem, &ROWS, GTAB, with_live(detect(g, sharp, s.opts.texfilter.unwrap_or(true)), rac_engine::snow_option::setting(), rac_engine::detail_option::setting(), rac_engine::lava_option::setting() as u8, rac_engine::wfx_option::setting() as u8));
 }
 
 #[cfg(test)]
@@ -266,14 +300,14 @@ mod tests {
 		(swap_rows(PcOptions::new().graphics_rows()), PcOptions::new().hud_sharp())
 	}
 
-	/// The file has the 60 lines (the launcher's 45 plus each preset's `fur`, `fire`, `smoke`, `snow`, `surfdetail`, last), preset by preset in the launcher's key order, and nothing else but comments.
+	/// The file has the 66 lines (the launcher's 45 plus each preset's `fur`, `fire`, `smoke`, `snow`, `surfdetail`, `lavalook`, `weaponfx`, last), preset by preset in the launcher's key order, and nothing else but comments.
 	#[test]
 	fn the_table_file_is_complete_and_in_the_launchers_order() {
 		let lines: Vec<&str> = TABLE.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-		assert_eq!(lines.len(), 60);
+		assert_eq!(lines.len(), 66);
 		for (i, l) in lines.iter().enumerate() {
 			let (k, v) = l.split_once('=').expect("key=value");
-			assert_eq!(k, format!("{}.{}", PRESETS[i / 20], KEYS[i % 20]), "line {i}");
+			assert_eq!(k, format!("{}.{}", PRESETS[i / 22], KEYS[i % 22]), "line {i}");
 			assert!(!v.is_empty() && v == v.trim());
 		}
 		let t = parse(TABLE).expect("parses");
@@ -322,7 +356,7 @@ mod tests {
 		};
 		let theirs = launcher_lines(&std::fs::read_to_string(&path).unwrap());
 		let ours: Vec<String> = TABLE.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect();
-		assert_eq!(theirs.len(), 54, "the launcher table at {} was read", path.display());
+		assert_eq!(theirs.len(), 66, "the launcher table at {} was read", path.display());
 		assert_eq!(ours, theirs, "assets/gfx_presets.txt and the launcher's TABLE differ");
 	}
 
@@ -403,7 +437,7 @@ mod tests {
 	/// Fur / Fire / Smoke levels (0 Off, 1 Low, 2 Medium, 3 High) those rows hold. The table is in HANDOFF_FIX3.md "B12 cases".
 	#[test]
 	fn the_launcher_cases_for_a_file_without_the_effect_keys() {
-		let v04 = |preset: &str| -> String { TABLE.lines().filter_map(|l| l.trim().strip_prefix(&format!("{preset}."))).filter(|l| !["fur=", "fire=", "smoke=", "snow=", "surfdetail="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect() };
+		let v04 = |preset: &str| -> String { TABLE.lines().filter_map(|l| l.trim().strip_prefix(&format!("{preset}."))).filter(|l| !["fur=", "fire=", "smoke=", "snow=", "surfdetail=", "lavalook=", "weaponfx="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect() };
 		let shown = |text: &str| {
 			let o = PcOptions::parse(text);
 			let g = furopt::rows(&o);
@@ -481,9 +515,32 @@ high.snow=high", "low"), 0);
 		assert_eq!(detail_level_in("high.surfdetail=off", "low"), rac_engine::detail_option::MAX, "a missing line = Detail + Bump");
 		let (s, d) = (snow_levels(), detail_levels());
 		for p in 0..3u8 {
-			assert_eq!(with_live(p, s[p as usize], d[p as usize]), p, "preset {p} with its own levels");
-			assert_eq!(with_live(p, s[p as usize], (d[p as usize] + 1) % 3), 3, "preset {p} with another Surface detail is Custom");
+			assert_eq!(live_set(p, s[p as usize], d[p as usize], lava_levels()[p as usize], wfx_levels()[p as usize]), p, "preset {p} with its own levels");
+			assert_eq!(live_set(p, s[p as usize], (d[p as usize] + 1) % 3, lava_levels()[p as usize], wfx_levels()[p as usize]), 3, "preset {p} with another Surface detail is Custom");
 		}
-		assert_eq!(with_live(3, s[0], d[0]), 3);
+		assert_eq!(live_set(3, s[0], d[0], 0, 0), 3);
+		assert_eq!(lava_levels(), [0, 1, 1], "Low Original, Medium and High Enhanced");
+		assert_eq!(live_set(2, s[2], d[2], 0, 1), 3, "a differing Lava level is Custom");
+		// [b133 WD] Weapon effects: Low Original, Medium / High Enhanced (= a new file); a differing level is Custom.
+		assert_eq!(wfx_levels(), [0, 1, 1]);
+		assert_eq!(wfx_levels()[2], rac_engine::wfx_option::from_opts(&PcOptions::parse("")) as u8, "High = a new player's setting");
+		assert_eq!(wfx_level_in("high.weaponfx=bogus", "high"), 1, "a broken line = Enhanced");
+		assert_eq!(live_set(2, s[2], d[2], 1, 0), 3, "a differing Weapon effects level is Custom");
+		assert_eq!(live_set(0, s[0], d[0], 0, 0), 0, "Low with Original weapon effects stays Low");
+	}
+
+	/// The levels as the tests know them: both keys present in the file.
+	fn live_set(p: u8, snow: u8, detail: u8, lava: u8, wfx: u8) -> u8 {
+		with_live_in(p, snow, detail, lava, wfx, false, false)
+	}
+
+	/// [b134 EN] A file without the `lavalook` / `weaponfx` keys keeps its preset: a missing key matches any level.
+	#[test]
+	fn missing_keys_keep_the_low_preset() {
+		let (s, d) = (snow_levels(), detail_levels());
+		assert_eq!(live_set(0, s[0], d[0], 1, 1), 3, "Low with both new rows Enhanced and the keys present is Custom");
+		assert_eq!(with_live_in(0, s[0], d[0], 1, 1, true, true), 0, "both keys missing: still Low");
+		assert_eq!(with_live_in(0, s[0], d[0], 1, 1, true, false), 3, "only the lava key missing: the weapon row still differs");
+		assert_eq!(with_live_in(0, s[0], (d[0] + 1) % 3, 1, 1, true, true), 3, "a differing Surface detail is Custom anyway");
 	}
 }

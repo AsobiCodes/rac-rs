@@ -52,7 +52,29 @@ pub(super) fn orb_queue(level: u32) -> Option<(u32, u32, u32)> {
 		(0x16e180, 0x16e280, 0x2db4f0), // 17 veldin orbit
 		(0x16e280, 0x16e380, 0x2e39a0), // 18 veldin finale
 	];
-	(*crate::retail::disc::pick(&Q, &Q_USA)).get(level as usize).copied()
+/// Japan twin of `Q` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+	const Q_JP: [(u32, u32, u32); 19] = [
+		(0x16d980, 0x16da80, 0x2db878), // 0 veldin
+		(0x16dd80, 0x16de80, 0x303b88), // 1 novalis
+		(0x16df00, 0x16e000, 0x2e6268), // 2 aridia
+		(0x16da00, 0x16db00, 0x2d4aa0), // 3 kerwan
+		(0x16da80, 0x16db80, 0x2dd9b8), // 4 eudora
+		(0x16dd80, 0x16de80, 0x30d828), // 5 rilgar
+		(0x16e080, 0x16e180, 0x2ea028), // 6 nebula g34
+		(0x16d980, 0x16da80, 0x306118), // 7 umbris
+		(0x16e100, 0x16e200, 0x2fd400), // 8 batalia
+		(0x16da80, 0x16db80, 0x2fcaa8), // 9 gaspar
+		(0x16dd80, 0x16de80, 0x2cdb78), // 10 orxon
+		(0x16e300, 0x16e400, 0x303ed8), // 11 pokitaru
+		(0x16dd80, 0x16de80, 0x2fba80), // 12 hoven
+		(0x16dc00, 0x16dd00, 0x2fe6a0), // 13 oltanis orbit
+		(0x16e080, 0x16e180, 0x2f7ba8), // 14 oltanis
+		(0x16df00, 0x16e000, 0x2deff0), // 15 quartu
+		(0x16dd00, 0x16de00, 0x2da3b8), // 16 kalebo iii
+		(0x16e200, 0x16e300, 0x2dd580), // 17 veldin orbit
+		(0x16e300, 0x16e400, 0x2e5948), // 18 veldin finale
+	];
+	(*crate::retail::disc::pick3(&Q, &Q_USA, &Q_JP)).get(level as usize).copied()
 }
 
 /// The ground blob queue (Eudora moby_shadow FUN_0024cba8 fills it, shadow_queue_draw FUN_001ebec8 draws it; count
@@ -62,7 +84,7 @@ pub(super) fn orb_queue(level: u32) -> Option<(u32, u32, u32)> {
 fn blob_queue(m: &ee_oracle::Machine, level: u32) -> Vec<([f32; 3], f32, [f32; 3])> {
 	let Some((fns, _, _)) = orb_queue(level) else { return Vec::new() };
 	let t = fns + 0x800;
-	(0..m.rd32(0x15f434).min(0x20)).map(|i| (m.rdv3(t + 0x20 * i), m.rdf(t + 0x20 * i + 0xc), m.rdv3(t + 0x20 * i + 0x10))).collect()
+	(0..m.rd32(va(0x15f434u32)).min(0x20)).map(|i| (m.rdv3(t + 0x20 * i), m.rdf(t + 0x20 * i + 0xc), m.rdv3(t + 0x20 * i + 0x10))).collect()
 }
 
 /// The nanotech orbs retail draws this field: the queue entries whose fn is the level's orb draw. Each takes what the
@@ -72,9 +94,9 @@ pub(super) fn orb_draws(m: &ee_oracle::Machine, level: u32) -> Vec<crate::partic
 	let Some((fns, args, orb_fn)) = orb_queue(level) else { return Vec::new() };
 	if std::env::var_os("RAC_QUEUE_LOG").is_some() {
 		let q = |f: u32, n: u32| (0..m.rd32(n).min(0x40)).map(|i| (m.rd32(f + 4 * i), m.rd32(f + 0x100 + 4 * i))).map(|(f, a)| format!("{f:x}:{a:x}")).collect::<Vec<_>>().join(" ");
-		eprintln!("retail: queue A [{}] B [{}]", q(fns, 0x15f424), q(fns + 0x200, 0x15f428));
+		eprintln!("retail: queue A [{}] B [{}]", q(fns, va(0x15f424u32)), q(fns + 0x200, va(0x15f428u32)));
 	}
-	(0..m.rd32(0x15f424).min(0x40))
+	(0..m.rd32(va(0x15f424u32)).min(0x40))
 		.filter(|&i| m.rd32(fns + 4 * i) == orb_fn)
 		.filter_map(|i| {
 			let a = m.rd32(args + 4 * i) & 0x01ff_ffff;
@@ -104,7 +126,12 @@ fn effect_pool(level: u32) -> Option<(u32, u32)> {
 		0x1b1880, 0x1b1d00, 0x1b1e80, 0x1b1980, 0x1b1a00, 0x1b1d00, 0x1b2000, 0x1b1900, 0x1b2080, 0x1b1a00, 0x1b1d00, 0x1b2280, 0x1b1d00, 0x1b1b80, 0x1b1f80, 0x1b1e80, 0x1b1d00, 0x1b2180,
 		0x1b2280,
 	];
-	let bm = *(*crate::retail::disc::pick(&BITMAP, &BITMAP_USA)).get(level as usize)?;
+/// Japan twin of `BITMAP` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+	const BITMAP_JP: [u32; 19] = [
+		0x1b1a00, 0x1b1e00, 0x1b1f80, 0x1b1a80, 0x1b1b00, 0x1b1e80, 0x1b2100, 0x1b1a00, 0x1b2180, 0x1b1b00, 0x1b1e00, 0x1b2380, 0x1b1e00, 0x1b1c80, 0x1b2100, 0x1b1f80, 0x1b1e00, 0x1b2280,
+		0x1b2380,
+	];
+	let bm = *(*crate::retail::disc::pick3(&BITMAP, &BITMAP_USA, &BITMAP_JP)).get(level as usize)?;
 	Some((if matches!(level, 0 | 5 | 14 | 16) { va(0x16012c) } else { va(0x1600ec) }, bm))
 }
 
@@ -197,6 +224,9 @@ pub struct RetailFx {
 	/// [PC] Weapon lights (rac1/weapon_lights.rs): the Tesla Claw beam points (`queue_b::tesla_points`) and the Blaster bolts
 	/// (`shot_mobys`) of this field; empty while the feature is off (`shot_rows::wanted`).
 	pub shots: Vec<rac_engine::shot_rows::ShotPoint>,
+	/// [PC] [b134 F2] The Blaster bolts (class 305: (class, address, place)) of this field for the weapon-effect kit (wfx_blaster.rs); the
+	/// snapshot's moby list keeps only mobys with a model, and the bolt has none. Empty while the kit wants no points.
+	pub bolts: Vec<(u32, u32, [f32; 3])>,
 	/// [PC] Fire: the thrown bombs that went off this field (bomb_blast.rs), for the ground fire after explosions; set by `snap`.
 	pub blasts: Vec<crate::fxpool::BlastPoint>,
 	/// [PC] Fire: the player's explosive shots of this field (blast_gate.rs): only explosions born near one leave a ground fire; set by `snap`.
@@ -289,6 +319,8 @@ const MINE_RETICLE_FN: [u32; 19] = [0x2a95f8, 0, 0, 0, 0x29b780, 0, 0, 0x2d2688,
 
 /// `MINE_RETICLE_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const MINE_RETICLE_FN_USA: [u32; 19] = [0x2a9c50, 0, 0, 0, 0x29be58, 0, 0, 0x2d2d60, 0, 0x2c8c78, 0x29b508, 0, 0, 0x2be6f0, 0, 0x29f7c8, 0, 0, 0x2ac4b8];
+/// Japan twin of `MINE_RETICLE_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const MINE_RETICLE_FN_JP: [u32; 19] = [0x2abaa8, 0, 0, 0, 0x29dc60, 0, 0, 0x2d4ae8, 0, 0x2caa50, 0x29d270, 0, 0, 0x2c0530, 0, 0x2a1560, 0, 0, 0x2ae250];
 
 /// The level's class-203 landing-marker draw (Eudora FUN_002b5ba8, queued by FUN_002b64e0): the bomb marker's body
 /// (`q.py diff:0x29eec8@eudora:0x2b5ba8@eudora`: only the pvar offsets differ) on pvar +0x20 (centre) / +0x30 (normal).
@@ -303,6 +335,11 @@ const MARKER203_FN_USA: [u32; 19] = [
 	0x2c31c0, 0x2d8e28, 0x2c2bd0, 0x2b4c28, 0x2b6280, 0x2eee48, 0x2d03c8, 0x2ec2d0, 0x2cc1c8, 0x2e3f80, 0x2b4a80, 0x2e8fa8, 0x2db5a0, 0x2dcfe0, 0x2d1de0,
 	0x2be7d8, 0x2bdad0, 0x2c1200, 0x2c5a28,
 ];
+/// Japan twin of `MARKER203_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const MARKER203_FN_JP: [u32; 19] = [
+	0x2c5080, 0x2dac08, 0x2c49d8, 0x2b6a00, 0x2b80f0, 0x2f0ca8, 0x2d2188, 0x2ee0c0, 0x2cdfa8, 0x2e5dc0, 0x2b6850, 0x2ead80, 0x2dd408, 0x2dee88, 0x2d3c48,
+	0x2c05d8, 0x2bf920, 0x2c30e8, 0x2c7828,
+];
 
 /// The level's ship ground shadow callback (Eudora FUN_0027ee90; twins by twins.py, level order as `orb_queue`).
 const SHIP_SHADOW_FN: [u32; 19] = [
@@ -314,6 +351,11 @@ const SHIP_SHADOW_FN: [u32; 19] = [
 const SHIP_SHADOW_FN_USA: [u32; 19] = [
 	0x28e670, 0x2a2130, 0x28dde0, 0x27afb8, 0x27f568, 0x2b6dc0, 0x29b768, 0x2b5318, 0x2969f8, 0x2aafc0, 0x27f170, 0x2b1568, 0x2a4ef8, 0x298a80, 0x2949e8,
 	0x27c5b8, 0x287548, 0x2868d0, 0x28e218,
+];
+/// Japan twin of `SHIP_SHADOW_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const SHIP_SHADOW_FN_JP: [u32; 19] = [
+	0x290720, 0x2a4100, 0x28fdd8, 0x27cf80, 0x2815c8, 0x2b8e10, 0x29d718, 0x2b72f8, 0x2989c8, 0x2acff0, 0x281130, 0x2b3530, 0x2a6f50, 0x29aa40, 0x296a40,
+	0x27e5a8, 0x289588, 0x2889a8, 0x290208,
 ];
 
 /// The words the frame's last step writes for the next frame's draw (Novalis FUN_00218c70 OV:9936-9971 = Eudora
@@ -351,14 +393,14 @@ impl SwapWords {
 		let part_far = m.rd32(va(0x1600fc + small)) as i32 as f32 / 4096.0;
 		if under_log() {
 			let flag = m.rd32(va(0x167414u32.wrapping_add_signed(*LEVEL_SHIFT.get(level as usize)?)));
-			eprintln!("UNDER_LOG level {level} flag {flag:#x} part_far {part_far} fog_far {} grp {:#x} f640 {} state {:#x} hero_z {}", m.rdf(b + 4) / 1024.0, m.rd32(0x1413dc), m.rdf(0x13f640), m.rd32(0x1413d4), m.rdf(0x13f3d8));
+			eprintln!("UNDER_LOG level {level} flag {flag:#x} part_far {part_far} fog_far {} grp {:#x} f640 {} state {:#x} hero_z {}", m.rdf(b + 4) / 1024.0, m.rd32(va(0x1413dcu32)), m.rdf(va(0x13f640u32)), m.rd32(va(0x1413d4u32)), m.rdf(va(0x13f3d8u32)));
 		}
 		Some(SwapWords {
 			fog_rgb: [m.rd32(b + 0x18) as u8, m.rd32(b + 0x1c) as u8, m.rd32(b + 0x20) as u8],
 			fog: [m.rdf(b) / 1024.0, m.rdf(b + 4) / 1024.0, m.rdf(b + 0x10), m.rdf(b + 0x14)],
 			part_far,
 			under: m.rd32(va(0x167414u32.wrapping_add_signed(*LEVEL_SHIFT.get(level as usize)?))) & 0xff != 0 && (part_far - 64.0).abs() < 0.5,
-			surf: matches!(m.rd32(0x1413dc), 0x11 | 0x12).then(|| m.rdf(0x13f640)).filter(|z| z.is_finite()),
+			surf: matches!(m.rd32(va(0x1413dcu32)), 0x11 | 0x12).then(|| m.rdf(va(0x13f640u32))).filter(|z| z.is_finite()),
 		})
 	}
 }
@@ -384,6 +426,11 @@ const GLOW_FN: [u32; 19] = [
 const GLOW_FN_USA: [u32; 19] = [
 	0x207d40, 0x229440, 0x218598, 0x200ed0, 0x1fb320, 0x2362a8, 0x21fba0, 0x22fba8, 0x21a0b8, 0x227a20, 0x1fb3a8, 0x238e98, 0x22a528, 0x213828, 0x21ac30,
 	0x200bc0, 0x205da0, 0x204c98, 0x210238,
+];
+/// Japan twin of `GLOW_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const GLOW_FN_JP: [u32; 19] = [
+	0x209300, 0x22a980, 0x219ad8, 0x202410, 0x1fc8e0, 0x237868, 0x2210e0, 0x2310e8, 0x21b5f8, 0x228f60, 0x1fc8e8, 0x23a3d8, 0x22bae8, 0x214d68, 0x21c1f0,
+	0x202100, 0x207360, 0x2062d8, 0x211778,
 ];
 
 /// The level's two landing-marker draws (bomb and Glove of Doom; one body, Eudora FUN_0029eec8 / FUN_002bc450).
@@ -431,6 +478,28 @@ const RETICLE_FN_USA: [[u32; 2]; 19] = [
 	[0x2a9a80, 0x2c6530],
 	[0x2af458, 0x2ca660],
 ];
+/// Japan twin of `RETICLE_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const RETICLE_FN_JP: [[u32; 2]; 19] = [
+	[0x2aea48, 0x2c9d10],
+	[0x2c4138, 0x2df898],
+	[0x2ae3a0, 0x2c9668],
+	[0x2a03c8, 0x2bb690],
+	[0x2a13a8, 0x2be9f0],
+	[0x2d9db8, 0x2f5938],
+	[0x2bb6b8, 0x2d6e18],
+	[0x2d7a88, 0x2f2d50],
+	[0x2b6f20, 0x2d2c38],
+	[0x2cd9f0, 0x2eaa50],
+	[0x2a0218, 0x2bb4e0],
+	[0x2d4748, 0x2efa10],
+	[0x2c6780, 0x2e2098],
+	[0x2c70b8, 0x2e4d20],
+	[0x2bd610, 0x2da0c0],
+	[0x2a5f40, 0x2c5900],
+	[0x2a92e8, 0x2c45b0],
+	[0x2ab900, 0x2c8470],
+	[0x2b11f0, 0x2cc4b8],
+];
 
 /// Clank's bulb glow in the list `hero_glows` makes (the slot-3 item light: size bits 0x3d6978d5, colour 0x280000c0).
 pub fn is_bulb_glow(g: &([f32; 3], f32, f32, u32)) -> bool {
@@ -446,28 +515,28 @@ pub fn is_bulb_glow(g: &([f32; 3], f32, f32, u32)) -> bool {
 pub(super) fn hero_glows(m: &ee_oracle::Machine, out: &mut Vec<([f32; 3], f32, f32, u32)>) {
 	let bias = f32::from_bits(0x3da3_d70a);
 	let at = |dz: f32| {
-		let mut p = m.rdv3(0x1410d0);
+		let mut p = m.rdv3(va(0x1410d0u32));
 		p[2] += dz;
 		p
 	};
-	match m.rd8(0x1413f4) {
+	match m.rd8(va(0x1413f4u32)) {
 		3 => {
-			let w = m.rd32(0x141634);
+			let w = m.rd32(va(0x141634u32));
 			for i in 0..3 {
-				out.push((m.rdv3(0x1410a0 + 0x10 * i), f32::from_bits(0x3e4c_cccd), bias, w));
+				out.push((m.rdv3(va(0x1410a0u32) + 0x10 * i), f32::from_bits(0x3e4c_cccd), bias, w));
 			}
 		}
 		0 => {
-			let kind = if m.rd32(0x1404f4) == 2 { m.rd32(0x1404f8) } else { u32::MAX };
-			if (kind == 3 || kind == 2) && m.rd16(0x141628) == 0 {
+			let kind = if m.rd32(va(0x1404f4u32)) == 2 { m.rd32(va(0x1404f8u32)) } else { u32::MAX };
+			if (kind == 3 || kind == 2) && m.rd16(va(0x141628u32)) == 0 {
 				out.push((at(0.015), f32::from_bits(0x3d69_78d5), bias, 0x2800_00c0));
 			}
-			for i in 0..(m.rd16(0x141200) as i16).max(0) as u32 {
-				out.push((m.rdv3(0x141120 + 0x10 * i), m.rdf(0x1411c0 + 4 * i), m.rdf(0x1411e0 + 4 * i), m.rd32(0x1411a0 + 4 * i)));
+			for i in 0..(m.rd16(va(0x141200u32)) as i16).max(0) as u32 {
+				out.push((m.rdv3(va(0x141120u32) + 0x10 * i), m.rdf(va(0x1411c0u32) + 4 * i), m.rdf(va(0x1411e0u32) + 4 * i), m.rd32(va(0x1411a0u32) + 4 * i)));
 			}
 		}
 		2 => out.push((at(-0.07), 0.25, bias, 0x3000_00c0)),
-		1 => out.push((at(if m.rd8(0x15edb3) == 0 { -0.02 } else { -0.01 }), m.rdf(0x14097c), bias, m.rd32(0x141650))),
+		1 => out.push((at(if m.rd8(va(0x15edb3u32)) == 0 { -0.02 } else { -0.01 }), m.rdf(va(0x14097cu32)), bias, m.rd32(va(0x141650u32)))),
 		_ => {}
 	}
 }
@@ -478,6 +547,24 @@ pub(super) fn hero_glows(m: &ee_oracle::Machine, out: &mut Vec<([f32; 3], f32, f
 /// +0xa6, slot +0x20 (0xfd.. = dead or free), stride 0x100, the end word the start of the last slot (bounded as
 /// `ram_globals::moby_span`: a garbage table word never reads past the end of RAM).
 fn shot_mobys(m: &ee_oracle::Machine, level: u32, out: &mut Vec<rac_engine::shot_rows::ShotPoint>) {
+	walk_mobys(m, level, |a, class| {
+		if let Some(&(_, tag)) = crate::weapon_lights::MOBY_POINTS.iter().find(|r| r.0 == class) {
+			out.push(rac_engine::shot_rows::ShotPoint { tag, id: a >> 8, pos: m.rdv3(a + 0x10), rgb: None });
+		}
+	});
+}
+
+/// [PC] [b134 F2] The live Blaster bolts (class 305) of the moby table, without the snapshot's "has a model" filter.
+fn bolt_mobys(m: &ee_oracle::Machine, level: u32, out: &mut Vec<(u32, u32, [f32; 3])>) {
+	walk_mobys(m, level, |a, class| {
+		if class == crate::wfx_blaster::BLASTER_SHOT {
+			out.push((class, a, m.rdv3(a + 0x10)));
+		}
+	});
+}
+
+/// Calls `f(address, class)` for every live moby slot (class +0xa6, slot +0x20 < 0xfd, stride 0x100).
+fn walk_mobys(m: &ee_oracle::Machine, level: u32, mut f: impl FnMut(u32, u32)) {
 	let (s, e) = table(level);
 	let (mut a, e) = (m.rd32(s) & 0x01ff_ffff, m.rd32(e) & 0x01ff_ffff);
 	if a == 0 || e < a || e - a > 0x100 * 4096 || e > 0x01ff_ff00 {
@@ -485,10 +572,7 @@ fn shot_mobys(m: &ee_oracle::Machine, level: u32, out: &mut Vec<rac_engine::shot
 	}
 	while a <= e {
 		if m.rd8(a + 0x20) < 0xfd {
-			let class = m.rd16(a + 0xa6) as u32;
-			if let Some(&(_, tag)) = crate::weapon_lights::MOBY_POINTS.iter().find(|r| r.0 == class) {
-				out.push(rac_engine::shot_rows::ShotPoint { tag, id: a >> 8, pos: m.rdv3(a + 0x10), rgb: None });
-			}
+			f(a, m.rd16(a + 0xa6) as u32);
 		}
 		a += 0x100;
 	}
@@ -503,6 +587,9 @@ pub(super) fn queue_fx(m: &ee_oracle::Machine, level: u32) -> RetailFx {
 	if rac_engine::shot_rows::wanted() {
 		out.shots = queue_b::tesla_points(m, level);
 		shot_mobys(m, level, &mut out.shots);
+	}
+	if rac_engine::viewer::wfx::feed::wanted() {
+		bolt_mobys(m, level, &mut out.bolts);
 	}
 	out.arcs = arc_draws(m, level);
 	out.class_uv = asset_feed::class_uv(m, level);
@@ -556,27 +643,27 @@ pub(super) fn queue_fx(m: &ee_oracle::Machine, level: u32) -> RetailFx {
 		}
 	}
 	out.blobs = blob_queue(m, level);
-	out.hero = Some(m.rdv3(0x13f3d0));
+	out.hero = Some(m.rdv3(va(0x13f3d0u32)));
 	if let Some((fns, args, _)) = orb_queue(level) {
 		let li = level as usize;
 		let mut glow_done = false;
-		for i in 0..m.rd32(0x15f424).min(0x40) {
+		for i in 0..m.rd32(va(0x15f424u32)).min(0x40) {
 			let f = m.rd32(fns + 4 * i);
-			if f == (*crate::retail::disc::pick(&GLOW_FN, &GLOW_FN_USA))[li] && !glow_done {
+			if f == (*crate::retail::disc::pick3(&GLOW_FN, &GLOW_FN_USA, &GLOW_FN_JP))[li] && !glow_done {
 				glow_done = true;
 				hero_glows(m, &mut out.glows);
 				out.hero_glows = out.glows.len();
-			} else if (*crate::retail::disc::pick(&RETICLE_FN, &RETICLE_FN_USA))[li].contains(&f) || (f != 0 && (*crate::retail::disc::pick(&MINE_RETICLE_FN, &MINE_RETICLE_FN_USA))[li] == f) {
+			} else if (*crate::retail::disc::pick3(&RETICLE_FN, &RETICLE_FN_USA, &RETICLE_FN_JP))[li].contains(&f) || (f != 0 && (*crate::retail::disc::pick3(&MINE_RETICLE_FN, &MINE_RETICLE_FN_USA, &MINE_RETICLE_FN_JP))[li] == f) {
 				let pv = m.rd32((m.rd32(args + 4 * i) & 0x01ff_ffff) + 0x78) & 0x01ff_ffff;
 				if pv != 0 {
 					out.reticles.push(crate::game::Reticle { pos: m.rdv3(pv + 0x10), normal: m.rdv3(pv + 0x20) });
 				}
-			} else if (*crate::retail::disc::pick(&MARKER203_FN, &MARKER203_FN_USA))[li] == f {
+			} else if (*crate::retail::disc::pick3(&MARKER203_FN, &MARKER203_FN_USA, &MARKER203_FN_JP))[li] == f {
 				let pv = m.rd32((m.rd32(args + 4 * i) & 0x01ff_ffff) + 0x78) & 0x01ff_ffff;
 				if pv != 0 {
 					out.reticles.push(crate::game::Reticle { pos: m.rdv3(pv + 0x20), normal: m.rdv3(pv + 0x30) });
 				}
-			} else if (*crate::retail::disc::pick(&SHIP_SHADOW_FN, &SHIP_SHADOW_FN_USA))[li] == f {
+			} else if (*crate::retail::disc::pick3(&SHIP_SHADOW_FN, &SHIP_SHADOW_FN_USA, &SHIP_SHADOW_FN_JP))[li] == f {
 				out.ship_shadows.extend(ship_shadow(m, level, m.rd32(args + 4 * i) & 0x01ff_ffff));
 			}
 		}
@@ -604,5 +691,5 @@ pub fn draw_queue(level: u32) -> Option<(u32, u32)> {
 /// Effects layer claimed set (retail/efx_draw.rs): the queue-A callbacks `snap` itself turns into mirror geometry.
 pub(super) fn claims(level: u32, f: u32) -> bool {
 	let li = level as usize;
-	li < 19 && f != 0 && ((*crate::retail::disc::pick(&GLOW_FN, &GLOW_FN_USA))[li] == f || (*crate::retail::disc::pick(&RETICLE_FN, &RETICLE_FN_USA))[li].contains(&f) || (*crate::retail::disc::pick(&MINE_RETICLE_FN, &MINE_RETICLE_FN_USA))[li] == f || (*crate::retail::disc::pick(&MARKER203_FN, &MARKER203_FN_USA))[li] == f || (*crate::retail::disc::pick(&SHIP_SHADOW_FN, &SHIP_SHADOW_FN_USA))[li] == f)
+	li < 19 && f != 0 && ((*crate::retail::disc::pick3(&GLOW_FN, &GLOW_FN_USA, &GLOW_FN_JP))[li] == f || (*crate::retail::disc::pick3(&RETICLE_FN, &RETICLE_FN_USA, &RETICLE_FN_JP))[li].contains(&f) || (*crate::retail::disc::pick3(&MINE_RETICLE_FN, &MINE_RETICLE_FN_USA, &MINE_RETICLE_FN_JP))[li] == f || (*crate::retail::disc::pick3(&MARKER203_FN, &MARKER203_FN_USA, &MARKER203_FN_JP))[li] == f || (*crate::retail::disc::pick3(&SHIP_SHADOW_FN, &SHIP_SHADOW_FN_USA, &SHIP_SHADOW_FN_JP))[li] == f)
 }

@@ -139,6 +139,13 @@ const NG_PLUS: &str = "reloc omni_ngplus entry 0x272ee0 len 0x2fc\nmhash 0x40e1f
 mask 0x80 0x3ffffff\nmask 0x94 0x3ffffff\nmask 0xb0 0x3ffffff\nmask 0xc8 0x3ffffff\nmask 0xdc 0x3ffffff\nmask 0x110 0x3ffffff\nmask 0x120 0x3ffffff\n\
 mask 0x130 0xffff\nmask 0x138 0xffff\nmask 0x174 0x3ffffff\nmask 0x190 0x3ffffff\nmask 0x1e4 0x3ffffff\nmask 0x1fc 0x3ffffff\nmask 0x298 0xffff\n\
 mask 0x2a4 0x3ffffff\n";
+/// The New Game+ function on the JAPAN disc (Kerwan 0x275520, 0x35c bytes, once in each of the 19 levels): JP rewrote it (two more
+/// calls, other registers), so the PAL spec cannot match; it is recompiled on JP only since the function list was filled
+/// (scratch_jp rc1/tools/fill_gaps_jp.py), spec from mkspec1_seed.py.
+const NG_PLUS_JP: &str = "reloc omni_ngplus_jp entry 0x275520 len 0x35c\nmhash 0xa128c385152a94ed\nmask 0x50 0x3ffffff\nmask 0x6c 0x3ffffff\n\
+mask 0x80 0x3ffffff\nmask 0x94 0x3ffffff\nmask 0xb0 0x3ffffff\nmask 0xc8 0x3ffffff\nmask 0xdc 0x3ffffff\nmask 0xf8 0x3ffffff\nmask 0x114 0x3ffffff\n\
+mask 0x140 0x3ffffff\nmask 0x150 0x3ffffff\nmask 0x160 0xffff\nmask 0x168 0xffff\nmask 0x1a4 0x3ffffff\nmask 0x1c0 0x3ffffff\nmask 0x214 0x3ffffff\n\
+mask 0x22c 0x3ffffff\nmask 0x244 0x3ffffff\nmask 0x25c 0x3ffffff\nmask 0x2c4 0x3ffffff\nmask 0x2d4 0x3ffffff\nmask 0x2f8 0xffff\nmask 0x304 0x3ffffff\n";
 
 const MASK: u32 = 0x01ff_ffff;
 
@@ -155,6 +162,40 @@ fn va(pal: u32) -> u32 {
 	crate::retail::disc::va(pal)
 }
 
+/// JAPAN: the binding's absolute data addresses (bases, field addresses: hero, items, bolts, ... in the numbering of our PAL disc, the
+/// binding's "ntsc" layout) mapped to the JP executable's, set as the pack's absolute mapper on JP only (retail/worker.rs; engine
+/// game_ext.rs `set_abs_map`, applied once to the binding in load.rs). Pure (no disc switch): the JP core table (disc_map_jp.rs `CORE`,
+/// mapped as `disc::va` maps a core address: `d`); below 0x100000 nothing moves; at or above the end of the executable's data
+/// (`exe_data_end`, the overlay part: the binding reaches it through the window) the address is kept; a hole of the table = None.
+pub fn jp_abs(pal: u32) -> Option<u32> {
+	let a = pal & 0x01ff_ffff;
+	if a < 0x10_0000 || a >= RAC1_BASE.exe_data_end {
+		return Some(pal);
+	}
+	let core = crate::retail::disc_map_jp::CORE;
+	let i = core.partition_point(|s| s.lo <= a);
+	let s = core.get(i.checked_sub(1)?).filter(|s| a < s.hi && s.kind == 0)?; // kind 0 only, like omni_jp_data.rs `proven` (review JP4 #2)
+	Some((pal & !0x01ff_ffff) | (a as i64 + s.d as i64) as u32)
+}
+
+/// JAPAN: the mods' overlay window (engine omni/window.rs) has no JP sections in R&C1's data map, so the engine would answer the
+/// PAL address of the level loaded now. Set as the pack's window mapper on JP only (retail/worker.rs): the PAL answer is mapped
+/// once more by the JP level map (`va_level_checked`); a span must stay contiguous on JP too, a hole fails like an unreadable address.
+pub fn jp_window(ram: &[u8], reference: u32, len: u32) -> Option<u32> {
+	use rac_engine::omni::window::{translate, OVERLAY_WINDOW};
+	let word = rd(ram, game().level_word) as i32;
+	let pal = translate(false, word, OVERLAY_WINDOW + reference, len)?;
+	let level = if (0..=18).contains(&word) { word as usize } else { 19 };
+	let at = crate::retail::disc::va_level_checked(level, pal)?;
+	if len > 1 {
+		let last = crate::retail::disc::va_level_checked(level, pal + (len - 1))?;
+		if last.wrapping_sub(at) != len - 1 {
+			return None;
+		}
+	}
+	Some(at)
+}
+
 /// The open pause page: the page-menu engine's current page id (`mouse_menu`), in the page-menu mode inside a level.
 fn pause_page(ram: &[u8], level_word: i32, mode: u32) -> Option<u32> {
 	use crate::retail::mouse_menu;
@@ -169,7 +210,7 @@ fn camera(ram: &[u8], level: u32) -> Option<([f32; 3], [f32; 3], [f32; 3], f32)>
 	crate::retail::camera::view_in_ram(ram, level)
 }
 
-pub static RAC1: Game = Game {
+const RAC1_BASE: Game = Game {
 	id: c"rac1",
 	binding: BINDING,
 	funcs: FUNCS,
@@ -225,6 +266,47 @@ pub static RAC1: Game = Game {
 	camera,
 	card: card::events,
 };
+
+/// R&C1's mod-host words on PAL / USA (their core addresses are the same on both discs).
+pub static RAC1: Game = RAC1_BASE;
+
+/// The `Game` of the disc that runs. Japan (J1F): the core moves (disc_map_jp.rs `CORE`), so the words the engine reads
+/// without `va` are mapped once here (exit_word / mode_word go through `g.va` in the engine; the overlay part starts 0x100
+/// higher: `exe_data_end`). `seg_record` stays a reference address: raycast.rs maps it through the `jp L` sections.
+pub fn game() -> &'static Game {
+	if !crate::retail::disc::jp() {
+		return &RAC1;
+	}
+	static JP: std::sync::OnceLock<Game> = std::sync::OnceLock::new();
+	JP.get_or_init(|| Game {
+		level_word: va(RAC1_BASE.level_word),
+		exe_data_end: RAC1_BASE.exe_data_end + 0x100,
+		vblank_wait: va(RAC1_BASE.vblank_wait),
+		hero_cell: va(RAC1_BASE.hero_cell),
+		hero_state: va(RAC1_BASE.hero_state),
+		hero_pos: va(RAC1_BASE.hero_pos),
+		attach_matrices: va(RAC1_BASE.attach_matrices),
+		pad_words: RAC1_BASE.pad_words.map(va),
+		// [OR1] a reference address: raycast.rs maps it through the `jp L` sections (data_disc = Jp); va_level here mapped it twice
+		seg_record: RAC1_BASE.seg_record,
+		ng_plus: NG_PLUS_JP,
+		data_map: crate::omni_jp_data::text(), // [OR1] + the `jp L` sections of the native mods' relocate_data
+		..RAC1_BASE
+	})
+}
+
+/// main.rs, before the host runs: the record of the disc in `iso` (the `view` image; None = no image named). The engine keeps the
+/// FIRST record it is handed (`omni::game::set` is a OnceLock), so a PAL record set before the disc is known stayed on Japan and
+/// script mods read PAL core addresses there (review J1 M1). Japan sets the disc from the image here (`ver::from_iso`, the same
+/// call `retail/session.rs` makes later); PAL / USA keep the default disc and get `RAC1` as before.
+pub fn game_of_iso(iso: Option<&str>) -> &'static Game {
+	if let Some(iso) = iso {
+		if ee_oracle::ver::detect(iso) == Some(ee_oracle::ver::Disc::Jp) {
+			ee_oracle::ver::from_iso(iso);
+		}
+	}
+	game()
+}
 
 /// Tests of the host that run with R&C1's part (rac1/engine_tests/omni_*.rs).
 #[cfg(test)]

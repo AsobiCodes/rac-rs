@@ -17,7 +17,7 @@ const TABLE_A: usize = 0x1605a0;
 const TABLE_D: usize = 0x1605b0;
 
 fn at(img: &[u8], va: usize, len: usize) -> Option<&[u8]> {
-	if crate::retail::disc::usa() {
+	if crate::retail::disc::moved() {
 		return crate::retail::disc::ov_bytes(img, va, len);
 	}
 	img.get(va.checked_sub(IMAGE_BASE)?..)?.get(..len)

@@ -14,7 +14,8 @@ fn fnv(d: &Drawing) -> u64 {
 
 #[test]
 fn names_are_spelled_exactly() {
-	for (i, want) in ["Scrolt", "korixx", "reTokyo", "khalifax10", "DeSynkro", "DarkBlaze", "Smoe05", "eardrummer", "Chris", "Ryan Palmer", "fleece", "Justintime4u2bu", "Ga", "THUND3R_WOLF", "MK", "Ratchetenjoyer", "Tonyswan", "Luke4600"].iter().enumerate() {
+	for (i, want) in ["Scrolt", "korixx", "reTokyo", "khalifax10", "DeSynkro", "DarkBlaze", "Smoe05", "eardrummer", "Chris", "Ryan Palmer", "fleece", "Justintime4u2bu", "Ga", "THUND3R_WOLF", "MK", "Ratchetenjoyer", "Tonyswan", "Luke4600",
+		"Sakkechu99", "Vagelis Kokkalis", "AFFENGURKENJEANS", "Bed Light", "Rob", "Tyler", "S", "CrystalFissure", "You are a good man", "AlexShepard", "Yuri Solomon", "yidg", "Daino Selvatico", "robotboy280", "lombax", "ShallaCfw"].iter().enumerate() {
 		let d = scenes::draw(i);
 		assert_eq!(d.name, *want);
 		assert_eq!(ROSTER[i].name, *want);

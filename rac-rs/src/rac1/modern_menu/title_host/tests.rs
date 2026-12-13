@@ -546,3 +546,58 @@ fn the_entry_belongs_to_the_root_page_and_to_one_style() {
 	assert!(!title_quit::focus() && !title_quit::ask(), "a style switch starts fresh");
 	set_up(false);
 }
+
+/// [b25] Review B24 B m1: on the New Game slot cards Tab presses the list's second button, "continue without saving" (PAL / USA
+/// Circle, Japan Cross: `menu_keys::screen(..).alt`); the PAL pad's Circle stays these pages' Back, Japan's pad Cross is the second
+/// button as in retail (JP 0x225884), and Enter takes the card with each disc's own select button.
+#[test]
+fn tab_on_the_slot_cards_continues_without_saving() {
+	use crate::retail::menu_model::view::SlotView;
+	use crate::retail::mouse_menu::{Item, Kind};
+	let _w = world();
+	let slots: Vec<Option<SlotView>> = (0..5).map(|i| Some(SlotView { level: i, name: "Kerwan", bolts: 10, hours: 0, minutes: 39, date: "01/01/26".into() })).collect();
+	let r: Vec<(String, bool)> = Vec::new();
+	let mut f = facts(Page::NewGame, &r, 1, None);
+	(f.slots, f.targets) = (&slots, Vec::new());
+	let mut m = snap(8, &[(0x4f00, true); 4], 1);
+	(m.front, m.id) = (true, 0x1f);
+	let legend = |texts: &[u16]| Item { addr: 0x1d4f68, slot: 4, rect: [0, 0, 10, 10], kind: Kind::Label { rows: vec![(5.0, false)], rowh: 5.0, cursor: 0 }, texts: texts.to_vec(), planet_texts: Vec::new() };
+	m.items.push(legend(&[0x4f27, 0x5232, 0x4ee0]));
+	let show_ng = |m: &MenuSnap| {
+		*lock() = Some(State { primed: true, ..State::default() });
+		UP.store(true, Ordering::Relaxed);
+		end(build(&f), Some(m), 1, WIN, false);
+	};
+	show_ng(&m);
+	assert!(key(KeyCode::Tab, true, false), "the page takes Tab");
+	assert!(!key(KeyCode::Tab, false, false), "the release goes on to the game");
+	assert_eq!(pulses(), vec![CIRCLE], "PAL: Tab = Circle = continue without saving");
+	assert!(key(KeyCode::Enter, true, false));
+	assert_eq!(pulses(), vec![CROSS], "PAL: Enter takes the card with Cross");
+	assert!(key(KeyCode::Escape, true, false));
+	let esc = pulses();
+	pad(CIRCLE);
+	pad(0);
+	assert_eq!(pulses(), esc, "PAL: the pad's Circle stays Back (as Esc)");
+	// A slot list without the continue row: Tab keeps its old meaning (no second button to press).
+	let mut plain = snap(8, &[(0x4f00, true); 4], 1);
+	(plain.front, plain.id) = (true, 0x1f);
+	plain.items.push(legend(&[0x4f27, 0x4ee0]));
+	show_ng(&plain);
+	let _ = key(KeyCode::Tab, true, false);
+	assert!(!pulses().contains(&CIRCLE), "no continue row: Tab presses nothing of it");
+	crate::retail::disc::tests::as_jp(|| {
+		show_ng(&m);
+		assert!(key(KeyCode::Tab, true, false));
+		assert_eq!(pulses(), vec![CROSS], "JP: Tab = Cross = continue without saving");
+		assert!(key(KeyCode::Enter, true, false));
+		assert_eq!(pulses(), vec![CIRCLE], "JP: Enter takes the card with Circle (card_bit)");
+		pad(CROSS);
+		pad(0);
+		assert_eq!(pulses(), vec![CROSS], "JP: the pad's Cross is the second button, as retail");
+		pad(CIRCLE);
+		pad(0);
+		assert_eq!(pulses(), vec![CIRCLE], "JP: the pad's Circle takes the card");
+	});
+	set_up(false);
+}

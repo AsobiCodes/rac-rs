@@ -32,10 +32,12 @@ mod props;
 mod propcut;
 mod small;
 pub(super) mod bounds;
+pub(super) mod walls;
 mod view;
 mod grow;
 pub(super) mod omni;
 pub(super) mod omni_mom;
+pub(super) mod tiles;
 #[cfg(test)]
 mod omni_msm;
 
@@ -341,7 +343,8 @@ pub(super) fn write_uniforms(u: &mut Uniforms, f: Option<&SunFrame>) {
 	u.sun_bias = [bias(0), bias(1), bias(2), RES as f32];
 	u.sun_texel = [c[0].texel, c[1].texel, c[2].texel, 0.0];
 	// Receivers: PCF kernel side, map uv scale (the drawn corner of the map; 1.0 at High), cascades read.
-	u.sun_q = [f.q.pcf as f32, f.q.res as f32 / RES as f32, f.q.cascades as f32, 0.0];
+	// [PC] build 118 C3: + 0.5 = the receivers take the min / max tile test (tiles.rs `write_flag`).
+	u.sun_q = [f.q.pcf as f32, f.q.res as f32 / RES as f32, tiles::write_flag(f.q.cascades, tiles::ready()), 0.0];
 }
 
 /// The key light of a blended light pair: rows as `Gpu::light_rows` gives them (colour A + wrap, to-light A, colour B + wrap,
@@ -415,6 +418,8 @@ enum Src {
 	TfragsPlain,
 	TiesPlain,
 	ShrubsPlain,
+	/// [b137 E] The world batch on an objects level: its wall faces only (`vs_sh_wall`), no roofs / floors.
+	WorldWalls,
 	/// [PC] lane nsun: the moby draws whose texture goes below the cut (propcut.rs); `Props`, `Clip` and `Debris` cast depth-only.
 	PropsCut,
 	ClipCut,
@@ -426,6 +431,7 @@ impl Src {
 	fn name(self) -> &'static str {
 		match self {
 			Src::World => "world",
+			Src::WorldWalls => "world_walls",
 			Src::Tfrags => "tfrags",
 			Src::Ties => "ties",
 			Src::Props => "props",
@@ -467,6 +473,8 @@ struct Scratch {
 pub struct SunShadow {
 	/// [PC] lane dlit: the fire / weapon lights' cube shadows (omni.rs), drawn with these pipelines into the map's last layer.
 	pub(super) omni: omni::Omni,
+	/// [PC] build 118 C3: the cascades' dilated min / max depth tiles (tiles.rs), group 0 binding `tiles::BINDING`.
+	tiles: tiles::SunTiles,
 	tex: wgpu::Texture,
 	layers: [wgpu::TextureView; CASCADES],
 	/// The whole array, sampled by the world shaders (bound in the level's group 0 with `cmp`).
@@ -614,24 +622,25 @@ impl SunShadow {
 		let (pipeline_plain, pipeline_plain_grow, pipeline_moby_tcut) = (make_cut("vs_sh_shrub", None), make_cut("vs_sh_grow", None), make_cut("vs_sh_grow", Some("fs_sh_tfrag")));
 		let pipeline_props_cut = skin_layout.zip(array_layout).map(|(sl, al)| propcut::pipeline(device, &ulayout, sl, al));
 		let omni = omni::Omni::new(device, &ulayout, atlas);
+		let tiles = tiles::SunTiles::new(device, &array, tex.width(), CASCADES as u32);
 		let arr_fill = array_layout.map(|al| array_fill(device, al));
-		SunShadow { omni, tex, layers, array, cmp, ubuf, ubind, pipeline, pipeline_props, pipeline_shrub, pipeline_tfrag, pipeline_tie, pipeline_plain, pipeline_plain_grow, pipeline_moby_tcut, pipeline_props_cut, arr_fill, scratch: Scratch::default(), indirect: None, cap: 0, dir: None, scene_id: 0, rise: MIN_RISE, roof_ref: None, last: None, soft_off: super::volfog::soft::off_buffer(device) }
+		SunShadow { omni, tiles, tex, layers, array, cmp, ubuf, ubind, pipeline, pipeline_props, pipeline_shrub, pipeline_tfrag, pipeline_tie, pipeline_plain, pipeline_plain_grow, pipeline_moby_tcut, pipeline_props_cut, arr_fill, scratch: Scratch::default(), indirect: None, cap: 0, dir: None, scene_id: 0, rise: MIN_RISE, roof_ref: None, last: None, soft_off: super::volfog::soft::off_buffer(device) }
 	}
 
 	/// The level's group-0 entries: `ubuf` at binding 0, the cascades and their compare sampler at 1 and 2, at 3 the fog's no-Z
 	/// texel buffer of size 0 (the level pass binds the real one: `entries_soft`), at 4..9 the metal look's sources (metalenv.rs), at 10 the fire maps' moment cubes (omni_mom.rs).
-	pub(super) fn entries<'a>(&'a self, ubuf: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv) -> [wgpu::BindGroupEntry<'a>; 11] {
+	pub(super) fn entries<'a>(&'a self, ubuf: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv) -> [wgpu::BindGroupEntry<'a>; 12] {
 		self.entries_soft(ubuf, &self.soft_off, metal, false)
 	}
 
 	/// `entries` of the level pass's group (the planar floor reflection at binding 9, metalenv.rs `entries_for`).
-	pub(super) fn entries_level<'a>(&'a self, ubuf: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv) -> [wgpu::BindGroupEntry<'a>; 11] {
+	pub(super) fn entries_level<'a>(&'a self, ubuf: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv) -> [wgpu::BindGroupEntry<'a>; 12] {
 		self.entries_soft(ubuf, &self.soft_off, metal, true)
 	}
 
 	/// `entries` with the fog's no-Z texel buffer `soft` (volfog/soft.rs `Soft::prepare`) at binding 3; `level` = the level pass's
 	/// group (metalenv.rs `entries_for`: the planar floor reflection at binding 9).
-	pub(super) fn entries_soft<'a>(&'a self, ubuf: &'a wgpu::Buffer, soft: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv, level: bool) -> [wgpu::BindGroupEntry<'a>; 11] {
+	pub(super) fn entries_soft<'a>(&'a self, ubuf: &'a wgpu::Buffer, soft: &'a wgpu::Buffer, metal: &'a super::metalenv::MetalEnv, level: bool) -> [wgpu::BindGroupEntry<'a>; 12] {
 		let [m4, m5, m6, m7, m8, m9] = metal.entries_for(level);
 		[
 			wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
@@ -641,6 +650,8 @@ impl SunShadow {
 			m4, m5, m6, m7, m8, m9,
 			// [PC] fire light v2 stage 4: the fire maps' moment cubes (omni_mom.rs, flitshadow.wgsl `fls_mom`).
 			wgpu::BindGroupEntry { binding: omni_mom::BINDING, resource: wgpu::BindingResource::TextureView(&self.omni.mom.cube) },
+			// [PC] build 118 C3: the cascades' min / max tiles (tiles.rs, sunrecv.wgsl `sun_tile`).
+			wgpu::BindGroupEntry { binding: tiles::BINDING, resource: wgpu::BindingResource::TextureView(&self.tiles.view) },
 		]
 	}
 
@@ -765,7 +776,8 @@ impl SunShadow {
 		let roof_z = f.and_then(|f| f.small.and(f.roof_z)).filter(|_| casters.is_some()); // [PC] b103 W6: overhead ties cast nothing (small.rs `tie_over`)
 		for (k, c) in cs.iter().enumerate() {
 			let pr = pre.map(|p| &p[k / omni::FACES]);
-			if casters.is_none() {
+			let terrain_small = small.is_some_and(|s| s.terrain);
+			if casters.is_none() || terrain_small {
 				// tfrag_ranges[i]: 0 far, 1 mid, 2 near. A fragment casts with the LOD `Gpu::cull_tfrags` drew it with this frame (its
 				// receiving surface: a coarser mesh lying above the drawn one shadowed it in dots and jagged bands that came and went as
 				// the camera moved); an undrawn one (off screen) with the near mesh.
@@ -776,7 +788,7 @@ impl SunShadow {
 				if let Some(f) = f {
 					diag::near_ray(scene, f, k, c);
 				}
-				let tf = omni::ix(scene.tfrag_set.len(), pr.map(|r| &r.tf[..])).map(|i| (i, &scene.tfrag_set[i])).filter(|(_, t)| c.touches(t.cull.centre, t.cull.radius) && !seen_out(t.cull.centre, t.cull.radius) && !hidden(t.cull.occ)).flat_map(|(i, _)| {
+				let tf = omni::ix(scene.tfrag_set.len(), pr.map(|r| &r.tf[..])).map(|i| (i, &scene.tfrag_set[i])).filter(|(_, t)| c.touches(t.cull.centre, t.cull.radius) && !seen_out(t.cull.centre, t.cull.radius) && !hidden(t.cull.occ) && !small::tie_over(t.cull.centre[2] - t.cull.radius, roof_z)).flat_map(|(i, _)| {
 					let lod = tlod(i);
 					scene.tfrag_draws[scene.tfrag_ranges[i][lod].start as usize..scene.tfrag_ranges[i][lod].end as usize].iter()
 				});
@@ -802,6 +814,13 @@ impl SunShadow {
 			if casters.is_none() {
 				whole(cut_l, &scene.world.draws, &|_| true);
 				push(args, runs, k, Src::World, cut_l);
+			} else if terrain_small && super::gfxq::sun_world() && self.pipeline_plain.is_some() && scene.walls.is_some() {
+				// [b138 SH] one draw over the wall-triangle list (walls.rs, per triangle), not the whole world batch.
+				cut_l.clear();
+				cut_l.push((0, scene.walls.as_ref().map_or(0, |w| w.count), 0));
+				push(args, runs, k, Src::WorldWalls, cut_l);
+			}
+			if casters.is_none() {
 				if self.pipeline_shrub.is_some() && scene.sun_tex().is_some() && grow::shrubs_cast(k) {
 					let sh = omni::ix(scene.shrub_cull.len(), pr.map(|r| &r.shrub[..])).map(|i| (i, &scene.shrub_cull[i])).filter(|(i, s)| c.touches(s.centre, s.radius) && !seen_out(s.centre, s.radius) && !box_out(c, scene.sun_bb.shrubs.get(*i).and_then(|b| b.as_ref()))).flat_map(|(i, _)| scene.shrubs.draws[scene.shrub_ranges[i].0.clone()].iter());
 					split(&mut { sh }, SHRUB_OPAQUE, true, cut_l, plain_l);
@@ -880,6 +899,8 @@ impl SunShadow {
 				self.draw_runs(&mut pass, &mut Bound::default(), scene, skin, ind, runs, k, (cut, mcut));
 			}
 		}
+		// [PC] build 118 C3: the tiles follow every write of the cascade layers (tiles.rs).
+		self.tiles.encode(enc, f.q.res, f.q.cascades as u32);
 		let _ = &self.tex;
 	}
 
@@ -895,7 +916,7 @@ impl SunShadow {
 		}
 		for &(_, src, off, n) in runs.iter().filter(|r| r.0 == k) {
 			let batch = match src {
-				Src::World => &scene.world,
+				Src::World | Src::WorldWalls => &scene.world,
 				Src::Tfrags | Src::TfragsPlain => &scene.tfrags,
 				Src::Ties | Src::TiesPlain => &scene.ties,
 				Src::Props | Src::PropsCut => &scene.props,
@@ -932,6 +953,10 @@ impl SunShadow {
 					Some(p) => pass.set_pipeline(p),
 					None => continue,
 				},
+				(Src::WorldWalls, _, _) => match &self.pipeline_plain {
+					Some(p) => pass.set_pipeline(p),
+					None => continue,
+				},
 				(Src::ShrubsPlain, _, _) => match &self.pipeline_plain_grow {
 					Some(p) => pass.set_pipeline(p),
 					None => continue,
@@ -951,7 +976,7 @@ impl SunShadow {
 				_ => pass.set_pipeline(&self.pipeline),
 			}
 			pass.set_vertex_buffer(0, batch.vbuf.slice(..));
-			pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+			pass.set_index_buffer(if let (Src::WorldWalls, Some(w)) = (src, &scene.walls) { w.ibuf.slice(..) } else { batch.ibuf.slice(..) }, wgpu::IndexFormat::Uint32);
 			pass.multi_draw_indexed_indirect(ind, off, n);
 			crate::viewer::passtime::lap_with(pass, || format!("sun c{k} {}", src.name()));
 		}

@@ -53,7 +53,7 @@ VU0_EXTRA = {
     'prog1': (1408, [0x1a70], '57d096bfb37402861c94168de5aee4eed2efc772a465435c42ecbe675f1bd5eb'),
     'prog9hi': (752, [0xf450], 'f92033827dd132fa121e9303eecd4742fe79a39424cba78ddcdb2834c8c42be9'),
 }
-VU0_BASE = {'prog1': 0, 'prog9hi': 0xc80}
+VU0_BASE = {'prog1b': 0, 'prog1': 0, 'prog9hi': 0xc80}
 
 # Nanotech orb mesh (PAR-2a, FUN_002d91b8): name, element type, vec width, count, byte size, offset in level 0's overlay section, SHA-256.
 # The tables sit in the Veldin overlay data (RAM 0x1e1440 ..), not in the boot ELF.
@@ -91,12 +91,12 @@ class IsoDisc:
         return self.f.read(n)
 
 
-BOOT_NAMES = {'SCES_509.16': 0, 'SCUS_971.99': 0xc0}   # boot ELF -> shift of the orb tables in the Veldin overlay section
+BOOT_NAMES = {'SCES_509.16': 0, 'SCUS_971.99': 0xc0, 'SCPS_150.37': 0x6d0}   # boot ELF -> shift of the orb tables in the Veldin overlay section
 ORB_SHIFT = 0
 
 
 def boot_elf(d):
-    """SCES_509.16 (PAL) or SCUS_971.99 (USA) via a minimal ISO9660 walk (root directory record); sets ORB_SHIFT."""
+    """SCES_509.16 (PAL), SCUS_971.99 (USA) or SCPS_150.37 (JP v1.02) via a minimal ISO9660 walk (root directory record); sets ORB_SHIFT."""
     global ORB_SHIFT
     pvd = d.bytes(16, ISO_SEC)
     assert pvd[1:6] == b'CD001', 'not an ISO9660 image'
@@ -114,7 +114,7 @@ def boot_elf(d):
                 ORB_SHIFT = shift
                 return d.bytes(u32(dirdata, o + 2), u32(dirdata, o + 10))
         o += ln
-    raise FileNotFoundError('neither SCES_509.16 nor SCUS_971.99 on the disc image')
+    raise FileNotFoundError('none of SCES_509.16, SCUS_971.99, SCPS_150.37 on the disc image')
 
 
 def wad_decompress(data):
@@ -321,6 +321,9 @@ def main():
     txt = vu_disasm.render(open(os.path.join(bins, 'prog0.bin'), 'rb').read(), 0)[0]
     with open(os.path.join(bins, 'prog0.s'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(txt)
+    # R1 never uploads the R2-only microprogram.
+    with open(os.path.join(out0,'vu0_prog1b.rs'),'w',encoding='utf8',newline='\n') as stub:
+        stub.write(vu0_stub('prog1b'))
     vu0_known = []
     for name in VU0_EXTRA:
         b = cut(elf, name)

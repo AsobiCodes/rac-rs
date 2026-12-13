@@ -52,7 +52,7 @@ pub(super) fn tie_over(bottom: f32, roof_z: Option<f32>) -> bool {
 mod tests {
 	use super::*;
 
-	const S: SmallCasters = SmallCasters { tie: 4.0, moby: 3.0, roof: f32::INFINITY };
+	const S: SmallCasters = SmallCasters { tie: 4.0, moby: 3.0, roof: f32::INFINITY, terrain: false };
 
 	#[test]
 	fn overhead_ties_cast_nothing() {
@@ -95,7 +95,7 @@ mod tests {
 
 	#[test]
 	fn no_cap_takes_every_tie_and_slot() {
-		let all = SmallCasters { tie: f32::INFINITY, moby: f32::INFINITY, roof: f32::INFINITY };
+		let all = SmallCasters { tie: f32::INFINITY, moby: f32::INFINITY, roof: f32::INFINITY, terrain: false };
 		assert!(tie_casts(false, Some(all), 500.0) && !tie_casts(false, Some(all), f32::NAN));
 		assert!(slot_casts(false, Some(f32::INFINITY), Some(400.0)) && slot_casts(false, Some(f32::INFINITY), None), "a big moby, and one whose size is not known");
 	}

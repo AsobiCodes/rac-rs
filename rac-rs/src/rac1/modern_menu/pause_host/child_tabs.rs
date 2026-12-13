@@ -8,6 +8,7 @@ use super::{open_map, select_quiet, State};
 use crate::retail::menu_model::{resolve, submit, submit_quiet, Command, Intent};
 use crate::modern_menu::pause::{branch, main_page};
 use crate::retail::menu_model::pages::Page;
+use rac_engine::ui::input::Action;
 use rac_engine::ui::kit::Scale;
 
 /// Fields the tab switch lets page changes skip their flight (`mouse_instant::skip_page_changes`): the Back, the Select and the open.
@@ -33,6 +34,10 @@ impl Pending {
 	pub(super) fn test(tab: usize, since: u64) -> Pending {
 		Pending { tab, since, backed: None, from_list: false }
 	}
+
+	pub(super) fn tab(&self) -> usize {
+		self.tab
+	}
 }
 
 /// The tab under window point (x, y) on a child page without a message box; None on the root page (its tabs are the list itself).
@@ -51,11 +56,61 @@ pub(super) fn start(st: &mut State, tab: usize, now: u64) {
 	if tab >= b.screen.menu.len() || (branch(b.page) == Some(tab) && main_page(tab) == Some(b.page)) {
 		return;
 	}
+	if let Some(extra) = b.extra(tab) {
+		st.pending = None;
+		return super::open_extra(extra);
+	}
 	if tab == b.map_tab && b.ach.is_none() {
 		return open_map(st); // Select closes the pause menu from this page too: no way back to the root first
 	}
 	st.pending = Some(Pending { tab, since: now, backed: None, from_list: false });
 	poll(st, now);
+}
+
+/// [b126 Q2f] The tab a shoulder press asks for from tab `own` among `n` tabs: L1 / Q the previous, R1 / E the next, both wrapping
+/// (Achievements now wraps to Weapons).
+pub(super) fn bumper_tab(own: usize, n: usize, next: bool) -> Option<usize> {
+	(n > 0).then(|| if next { (own + 1) % n } else { (own + n - 1) % n })
+}
+
+/// [b126 Q2f] Where L1 / R1 switch the tabs: (own tab, tab count, the achievements list is up) on a child page that draws the tab bar
+/// with its LB / RB keys. Not the root (its tab bar is the list the arrows walk), not a message box (it takes only its own buttons),
+/// not Quick Select (retail's L1 / R1 turn its ring [C: ingame_pause_menu.md, FUN_00279d78]), not the Controls table while a capture
+/// waits or just ended (the press is the capture's).
+fn bumper_page(st: &State, now: u64) -> Option<(usize, usize, bool)> {
+	let b = st.built.as_ref()?;
+	if b.ach.is_some() {
+		return Some((super::ExtraTab::Achievements.index(b.map_tab + 1), b.screen.menu.len(), true));
+	}
+	if b.root || !b.buttons.is_empty() || b.page == Page::QuickSelect || (b.keys.is_some() && super::keys::busy(st, now)) {
+		return None;
+	}
+	Some((branch(b.page)?, b.screen.menu.len(), false))
+}
+
+/// [b126 Q2f, rac-rs2#28 class on R&C1] A new L1 / R1 (Q / E, Tab) press on a child page: the previous / next tab, the same switch as
+/// a click on that tab (`start`; on the achievements list: close it, then `after_list`). True = the press was taken (the caller then
+/// registers no key repeat and nothing else acts on it); also while a switch runs (no second switch, and the root's own tab step must
+/// not move retail's cursor under the switch's Select). The game never sees the shoulder: the worker's `filter` hides every pad bit but
+/// Start / Select / R3 while the page is up, and `EAT` keeps a held one from gameplay after the page went (the Map tab).
+pub(super) fn bump(st: &mut State, a: Action, now: u64) -> bool {
+	let next = match a {
+		Action::TabPrev => false,
+		Action::TabNext => true,
+		_ => return false,
+	};
+	if st.pending.is_some() {
+		return true;
+	}
+	let Some((own, n, ach)) = bumper_page(st, now) else { return false };
+	let Some(tab) = bumper_tab(own, n, next) else { return true };
+	if ach {
+		crate::achievements::close();
+		after_list(st, tab, now);
+	} else {
+		start(st, tab, now);
+	}
+	true
 }
 
 /// A tab click on the achievements page (`ach.rs`), which has just closed the list (review R22 m6): it waits while the list is the
@@ -101,7 +156,9 @@ pub(super) fn poll(st: &mut State, now: u64) {
 	}
 	if b.root {
 		st.pending = None;
-		if b.target(p.tab).is_some() {
+		if b.buttons.is_empty() && (p.tab == b.map_tab || b.extra(p.tab).is_some()) {
+			super::select(st, p.tab, true, now);
+		} else if b.target(p.tab).is_some() {
 			select_quiet(st, p.tab, now);
 		}
 		return;

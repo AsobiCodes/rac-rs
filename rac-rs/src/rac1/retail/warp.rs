@@ -116,6 +116,11 @@ const FLAME_DRAW_USA: [u32; 19] = [
 	0x28efc8, 0x2a2ab8, 0x28e738, 0x27b910, 0x27fec0, 0x2b7718, 0x29c0c0, 0x2b5c70, 0x297350, 0x2ab918, 0x27fac8, 0x2b1ec0, 0x2a5850, 0x2993d8, 0x295370,
 	0x27cf10, 0x287ea0, 0x287228, 0x28eb70,
 ];
+/// Japan twin of `FLAME_DRAW` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const FLAME_DRAW_JP: [u32; 19] = [
+	0x291078, 0x2a4a88, 0x290730, 0x27d8d8, 0x281f20, 0x2b9768, 0x29e070, 0x2b7c50, 0x299320, 0x2ad948, 0x281a88, 0x2b3e88, 0x2a78a8, 0x29b398, 0x2973c8,
+	0x27ef00, 0x289ee0, 0x289300, 0x290b60,
+];
 
 /// The address a `lui` at `f + hi` forms with the addiu at `f + lo` on the same register (None when the code differs).
 fn lui_addiu(m: &ee_oracle::Machine, f: u32, hi: u32, lo: u32) -> Option<u32> {
@@ -141,11 +146,11 @@ fn lui_addiu(m: &ee_oracle::Machine, f: u32, hi: u32, lo: u32) -> Option<u32> {
 /// ORACLE_CALL 0x1160d8 / Kerwan rand_below 0x246258: the 8 calls from 0x27b368 always end the field) [C], so they are
 /// recovered from the end-of-field rand state by stepping the LCG back (`rand_back`).
 pub(super) fn flames(m: &ee_oracle::Machine, level: u32) -> Vec<crate::particles::WorldQuad> {
-	let (Some((fns, args, _)), Some(&f)) = (super::orb_queue(level), (*crate::retail::disc::pick(&FLAME_DRAW, &FLAME_DRAW_USA)).get(level as usize)) else { return Vec::new() };
+	let (Some((fns, args, _)), Some(&f)) = (super::orb_queue(level), (*crate::retail::disc::pick3(&FLAME_DRAW, &FLAME_DRAW_USA, &FLAME_DRAW_JP)).get(level as usize)) else { return Vec::new() };
 	if m.rd32(f) != 0x27bd_fea0 {
 		return Vec::new();
 	}
-	let ty = m.rd16(0x13e056) as i16;
+	let ty = m.rd16(va(0x13e056u32)) as i16;
 	let (hi, lo) = match ty {
 		1 => (0x50, 0x58),
 		2 => (0x64, 0x68),
@@ -154,15 +159,15 @@ pub(super) fn flames(m: &ee_oracle::Machine, level: u32) -> Vec<crate::particles
 	let (Some(eng), Some(uvs), Some(cor)) = (lui_addiu(m, f, hi, lo), lui_addiu(m, f, 0xa0, 0xa8), lui_addiu(m, f, 0x184, 0x18c)) else { return Vec::new() };
 	let gp = if matches!(level, 0 | 5 | 14 | 16) { 0x166c40u32 } else { 0x166c00 };
 	let n = (m.rd32(va(gp.wrapping_sub(0x6700)).wrapping_add(4 * ty as u32)) as i32).clamp(0, 8) as u32;
-	let ship = m.rd32(0x13e030) & 0x01ff_ffff;
+	let ship = m.rd32(va(0x13e030u32)) & 0x01ff_ffff;
 	if ship == 0 {
 		return Vec::new();
 	}
 	let rows = [m.rdv3(ship + 0xc0), m.rdv3(ship + 0xd0), m.rdv3(ship + 0xe0)];
 	let uv: [[f32; 2]; 4] = std::array::from_fn(|k| [m.rdf(uvs + 8 * k as u32), m.rdf(uvs + 8 * k as u32 + 4)]);
-	let mobys: Vec<u32> = (0..m.rd32(0x15f424).min(0x40)).filter(|&i| m.rd32(fns + 4 * i) == f).map(|i| m.rd32(args + 4 * i) & 0x01ff_ffff).filter(|&a| a != 0).collect();
+	let mobys: Vec<u32> = (0..m.rd32(va(0x15f424u32)).min(0x40)).filter(|&i| m.rd32(fns + 4 * i) == f).map(|i| m.rd32(args + 4 * i) & 0x01ff_ffff).filter(|&a| a != 0).collect();
 	let calls = mobys.iter().filter(|&&a| m.rd16(a + 0xb2) != 0).count() * n as usize;
-	let mut draws = rand_back(m.rd32((m.rd32(0x12f76c) & 0x01ff_ffff) + 0x58), calls).into_iter();
+	let mut draws = rand_back(m.rd32((m.rd32(va(0x12f76cu32)) & 0x01ff_ffff) + 0x58), calls).into_iter();
 	let mut out = Vec::new();
 	for a in mobys {
 		let base = m.rd8(a + 0xbc) as u32;
@@ -184,12 +189,12 @@ pub(super) fn flames(m: &ee_oracle::Machine, level: u32) -> Vec<crate::particles
 		}
 		if std::env::var_os("RAC_SCENE_LOG").is_some() {
 			static LAST: AtomicU32 = AtomicU32::new(0);
-			let now = m.rd32((m.rd32(0x12f76c) & 0x01ff_ffff) + 0x58);
+			let now = m.rd32((m.rd32(va(0x12f76cu32)) & 0x01ff_ffff) + 0x58);
 			let mut x = LAST.swap(now, Ordering::Relaxed);
 			let steps = (0..=4096).find(|_| x == now || { x = x.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039); false });
 			// Stream counter: Novalis DAT_0016cc94, Kerwan DAT_0016c914 (OV:103215), Eudora 0x16c994 [C Ghidra].
 			eprintln!("retail: ship flame rand steps since last field {steps:?}");
-			eprintln!("retail: ship flame sub {} counter {} moby {a:#x} class {} bc {base} b2 {} engines {n} base {b:?} q0 {:?}", m.rd32(0x13e050), m.rd32(match level { 1 => va(0x16cc94), 3 => va(0x16c914), _ => va(0x16c994) }) as i32, m.rd16(a + 0xa6), m.rd16(a + 0xb2), out.last().map(|q| (q.pos, q.uv)));
+			eprintln!("retail: ship flame sub {} counter {} moby {a:#x} class {} bc {base} b2 {} engines {n} base {b:?} q0 {:?}", m.rd32(va(0x13e050u32)), m.rd32(match level { 1 => va(0x16cc94), 3 => va(0x16c914), _ => va(0x16c994) }) as i32, m.rd16(a + 0xa6), m.rd16(a + 0xb2), out.last().map(|q| (q.pos, q.uv)));
 		}
 	}
 	out
@@ -225,7 +230,7 @@ pub(super) fn track_overlay(known: Option<(u32, u64)>, level: u32, sig: u64) -> 
 
 /// The warp state of this field: Some only in mode 6, substate 4. Call once per field (it tracks `OV_LEVEL`).
 pub fn read(m: &ee_oracle::Machine, mode: u32, level: u32) -> Option<WarpRam> {
-	let sub = if mode == 6 { m.rd32(SHIP_STATE) } else { 0 };
+	let sub = if mode == 6 { m.rd32(va(SHIP_STATE)) } else { 0 };
 	if !(mode == 6 && (4..=6).contains(&sub)) {
 		let known = match OV_LEVEL.load(Ordering::Relaxed) {
 			u32::MAX => None,
@@ -271,16 +276,16 @@ fn read_departed(m: &ee_oracle::Machine, level: u32) -> Option<WarpRam> {
 	};
 	let d = *LEVEL_SHIFT.get(ov as usize)?;
 	let at = |a: u32| va(a.wrapping_add_signed(d));
-	let ty = m.rd32(0x13e088) as usize;
+	let ty = m.rd32(va(0x13e088u32)) as usize;
 	if ty > 4 {
 		return None;
 	}
 	let mut hist = [([0.0; 3], [0.0; 3]); 32];
 	for (i, h) in hist.iter_mut().enumerate() {
-		*h = (m.rdv3(0x13e0f0 + 16 * i as u32), m.rdv3(0x13e2f0 + 16 * i as u32));
+		*h = (m.rdv3(va(0x13e0f0u32) + 16 * i as u32), m.rdv3(va(0x13e2f0u32) + 16 * i as u32));
 	}
 	let dr = m.rdv3(va(0x160530));
-	let (from, to, kerwan) = (m.rd32(0x15ed88) as usize, m.rd32(0x15ed84) as usize, m.rd8(0x13dd43) != 0);
+	let (from, to, kerwan) = (m.rd32(va(0x15ed88u32)) as usize, m.rd32(va(0x15ed84u32)) as usize, m.rd8(va(0x13dd43u32)) != 0);
 	let actors: Vec<_> = (0..m.rd32(at(0x16cca4)).min(8)).filter_map(|i| {
 		let p = m.rd32(at(0x16cdd8) + 4 * i) & 0x01ff_ffff;
 		(p != 0).then(|| (m.rd16(p + 0xa6) as u32, m.rdv3(p + 0x10), m.rdf(p + 0x2c), ([m.rd8(p + 0x3c), m.rd8(p + 0x3d), m.rd8(p + 0x3e)], m.rd32(p + 0x38))))
@@ -293,19 +298,19 @@ fn read_departed(m: &ee_oracle::Machine, level: u32) -> Option<WarpRam> {
 	};
 	Some(WarpRam {
 		ty,
-		seg: m.rd32(0x13e08c),
+		seg: m.rd32(va(0x13e08cu32)),
 		tick: m.rd32(at(0x16cc94)),
 		cc98: m.rd32(at(0x16cc98)),
 		end: m.rd32(at(0x16cca0)),
-		fade: m.rdf(0x15f3fc),
+		fade: m.rdf(va(0x15f3fcu32)),
 		drift: [dr[0], dr[1], dr[2], m.rdf(va(0x16053c))],
-		head: (m.rd32(0x13e080) & 31) as usize,
-		count: m.rd32(0x13e084).min(32) as usize,
+		head: (m.rd32(va(0x13e080u32)) & 31) as usize,
+		count: m.rd32(va(0x13e084u32)).min(32) as usize,
 		hist,
 		from,
 		to,
 		kerwan,
-		mk: (m.rd8(0x13e056) as usize).min(2),
+		mk: (m.rd8(va(0x13e056u32)) as usize).min(2),
 		cam: read_cam(m, ov),
 		lights: (0..12u32).map(|k| std::array::from_fn(|q| {
 			let r = at(0x1802c0) + k * 0x40 + 16 * q as u32;
@@ -322,7 +327,7 @@ fn read_departed(m: &ee_oracle::Machine, level: u32) -> Option<WarpRam> {
 			}
 			super::scene_seq(m, p, m.rd16(p + 0xa6) as u32).map(|b| (super::Clock::read(m, p), b))
 		}).collect(),
-		load: (m.rd32(0x13d364) as i32, m.rd32(0x13d36c) as i32),
+		load: (m.rd32(va(0x13d364u32)) as i32, m.rd32(va(0x13d36cu32)) as i32),
 		cam_rows: super::camera_globals(ov).map_or([[0.0; 3]; 3], |(_, b, _)| [m.rdv3(b), m.rdv3(b + 0x10), m.rdv3(b + 0x20)]),
 		actors,
 		gloss,

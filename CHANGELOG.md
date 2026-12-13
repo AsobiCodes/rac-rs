@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.0
+
+- Adds support for Japanese discs, new upgrade animations and updated explosion and electrical effects.
+- Veldin has 16 new supporter drawings. Enable Supporter drawings in Graphics to see all 34. Gold purchases also play the new upgrade animation without a mod. With the optional unified mod, legacy progress is imported once per save slot. The 4× enemy setting excludes the sharks and nests tied to Skid’s mission. If a save already contains duplicates, reload a save from before that encounter.
+- Optional Arsenal Mastery now lets you switch between damage per level and node unlocks with shared XP. Enable only the unified version.
+
 ## v0.6.0
 
 - Updating from v0.5.1 keeps your saves and settings. The two mods (Arsenal Mastery and Arsenal Mastery 2016) arrive switched off; the mod loader file is replaced by the new one.

@@ -96,7 +96,7 @@ pub fn flatten(m: &MenuSnap) -> Vec<(u32, u32)> {
 	out
 }
 
-fn symbol(bit: u16) -> Symbol {
+pub(super) fn symbol(bit: u16) -> Symbol {
 	match bit {
 		CROSS => Symbol::Cross,
 		CIRCLE => Symbol::Circle,

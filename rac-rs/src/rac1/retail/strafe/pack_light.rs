@@ -6,6 +6,8 @@
 //! mean of its firing nozzles (moved with the pack while strafing, `exhaust_shift`), a little below them where the flames burn.
 //! Draw only; RAM is not written.
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use super::pack_fx::{EXHAUST, FIRING, THRUSTER_PACK};
 use crate::fxpool::FlameLight;
 
@@ -63,7 +65,7 @@ const WORN_PACK: u32 = 0x1404d0;
 /// This field's Thruster-Pack light (at most one) into `out` (cleared first): none without the Thruster-Pack (`*0x1404d0`, class
 /// 608) or while it does not fire.
 pub fn flame_lights(m: &ee_oracle::Machine, out: &mut Vec<FlameLight>) {
-	let span = crate::retail::ram_globals::machine_span(m, m.rd8(crate::retail::ram_globals::LEVEL) as u32);
+	let span = crate::retail::ram_globals::machine_span(m, m.rd8(crate::retail::disc::va(crate::retail::ram_globals::LEVEL)) as u32);
 	lights_in(m, span, |a| super::exhaust_shift(m, a), out);
 }
 
@@ -71,7 +73,7 @@ pub fn flame_lights(m: &ee_oracle::Machine, out: &mut Vec<FlameLight>) {
 /// an exhaust's pack is its pvar +8, its state byte +0x20; `shift` = the strafing move of a nozzle (strafe.rs `turn_parts`).
 fn lights_in<R: Rd + ?Sized>(m: &R, span: Option<(u32, u32)>, shift: impl Fn(u32) -> Option<[f32; 3]>, out: &mut Vec<FlameLight>) {
 	out.clear();
-	let pack = m.r32(WORN_PACK) & 0x01ff_ffff;
+	let pack = m.r32(va(WORN_PACK)) & 0x01ff_ffff;
 	if pack == 0 || m.r16(pack + 0xa6) != THRUSTER_PACK {
 		return;
 	}

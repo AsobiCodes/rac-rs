@@ -1,0 +1,444 @@
+en	ja	where	max_px	note
+# R&C1's Japanese UI words (engine ui::ja, format in src/engine/ui/ja/table.rs). Filled from scratch_jp/ja/strings_rc1.tsv.
+Camera  {a}	カメラ  {a}	rac1/frontend.rs:933		template (format!)
+Classic	クラシック	rac1/frontend.rs:933 rac1/modern_menu/rows_camera.rs:7 rac1/modern_menu/text.rs:15 ...		T5
+Modern	モダン	rac1/frontend.rs:933 rac1/retail/pcext/mstyle.rs:26 rac1/retail/pcext/texts.rs:65 ...		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Off	オフ	rac1/frontend.rs:935 rac1/modern_menu/text.rs:13 rac1/retail/pcdisp.rs:263 ...		T5
+On	オン	rac1/frontend.rs:935 rac1/modern_menu/text.rs:14 rac1/retail/pcext.rs:540 ...		T5
+Smooth motion  {a}	なめらかな うごき  {a}	rac1/frontend.rs:935		template (format!)
+Jump	ジャンプ	rac1/kbm_actions.rs:107 rac1/retail/help_ctl_text.rs:11		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+OmniWrench	オムレンチ	rac1/kbm_actions.rs:108		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Fire weapon	ぶきを うつ	rac1/kbm_actions.rs:109 rac1/retail/help_ctl_text.rs:16		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Quick Select	クイックチェンジ	rac1/kbm_actions.rs:110		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Look around (L1)	みまわす (L1)	rac1/kbm_actions.rs:111		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Crouch (R1)	しゃがむ (R1)	rac1/kbm_actions.rs:112		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Look around (L2)	みまわす (L2)	rac1/kbm_actions.rs:113		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Crouch (R2)	しゃがむ (R2)	rac1/kbm_actions.rs:114		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Map (R3)	マップ (R3)	rac1/kbm_actions.rs:116		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Pause	ポーズ	rac1/kbm_actions.rs:117		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Map	マップ	rac1/kbm_actions.rs:118 rac1/modern_menu/pause.rs:29 rac1/retail/help_ctl_text.rs:19		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Move forward	まえに すすむ	rac1/kbm_actions.rs:119		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Move back	うしろに さがる	rac1/kbm_actions.rs:120		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Move left	ひだりに いどう	rac1/kbm_actions.rs:121		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Move right	みぎに いどう	rac1/kbm_actions.rs:122		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Camera up	カメラ うえ	rac1/kbm_actions.rs:123		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Camera down	カメラ した	rac1/kbm_actions.rs:124		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Camera left	カメラ ひだり	rac1/kbm_actions.rs:125		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Camera right	カメラ みぎ	rac1/kbm_actions.rs:126		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+D-pad up	ほうこうキー うえ	rac1/kbm_actions.rs:127		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+D-pad down	ほうこうキー した	rac1/kbm_actions.rs:128		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+D-pad left	ほうこうキー ひだり	rac1/kbm_actions.rs:129		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+D-pad right	ほうこうキー みぎ	rac1/kbm_actions.rs:130		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Aim (PC)	ねらう (PC)	rac1/kbm_actions.rs:131		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Zoom in (PC)	ズームイン (PC)	rac1/kbm_actions.rs:132		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Zoom out (PC)	ズームアウト (PC)	rac1/kbm_actions.rs:133		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Ship fire	シップの こうげき	rac1/kbm_actions.rs:134		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+THANK YOU!	ありがとう!	rac1/kofi/achieve.rs:86		literal in ?
+Not used while an upscaler runs: the Upscaler sets the render size.	アップスケーラー しようちゅうは つかいません。 アップスケーラーが レンダーサイズを きめます。	rac1/modern_menu/dead.rs:20		T5
+No effect while Fur is Off.	けなみが オフのときは こうかが ありません。	rac1/modern_menu/dead.rs:33		T5
+No effect while Strafe aiming is Off.	ストレイフ エイムが オフのときは こうかが ありません。	rac1/modern_menu/dead.rs:46		T5
+Paused	ポーズちゅう	rac1/modern_menu/pause.rs:24		T5
+Current site	げんざいち	rac1/modern_menu/pause.rs:25		T5
+Achievements are off for this session: Debug mode was on	この セッションでは じっせきは オフです: デバッグモードが オンでした	rac1/modern_menu/pause_ach.rs:22		T5
+Locked	みたっせい	rac1/modern_menu/pause_ach.rs:28		T5
+Unlocked	たっせい	rac1/modern_menu/pause_ach.rs:29		T5
+Hidden achievement	ひみつの じっせき	rac1/modern_menu/pause_ach.rs:30		T5
+Keep playing to find out	プレイを つづけて みつけよう	rac1/modern_menu/pause_ach.rs:31		T5
+Bronze	ブロンズ	rac1/modern_menu/pause_ach.rs:33		T5
+Silver	シルバー	rac1/modern_menu/pause_ach.rs:34		T5
+Gold	ゴールド	rac1/modern_menu/pause_ach.rs:35		T5
+Platinum	プラチナ	rac1/modern_menu/pause_ach.rs:36		T5
+Action	アクション	rac1/modern_menu/pause_keys.rs:24		T5
+Primary	メイン	rac1/modern_menu/pause_keys.rs:25		T5
+Secondary	サブ	rac1/modern_menu/pause_keys.rs:26		T5
+Actions	アクション	rac1/modern_menu/pause_keys.rs:29		T5
+More buttons	そのほかの ボタン	rac1/modern_menu/pause_keys.rs:30		T5
+Movement	いどう	rac1/modern_menu/pause_keys.rs:31 rac1/retail/pcctl_kbm.rs:26		T5
+Camera	カメラ	rac1/modern_menu/pause_keys.rs:32 rac1/modern_menu/rows_camera.rs:17 rac1/modern_menu/tabs.rs:35 ...		T5
+D-pad	ほうこうキー	rac1/modern_menu/pause_keys.rs:33 rac1/retail/pcctl_kbm.rs:28		T5
+PC extras	PC ついか	rac1/modern_menu/pause_keys.rs:34		T5
+Controller	コントローラ	rac1/modern_menu/pause_keys.rs:35 rac1/modern_menu/pause_keys.rs:62 rac1/modern_menu/tabs.rs:38		T5
+Controller D-pad	コントローラの ほうこうキー	rac1/modern_menu/pause_keys.rs:36		T5
+Reset	リセット	rac1/modern_menu/pause_keys.rs:37 rac1/retail/pcctl.rs:261		T5
+Press a key or mouse button	キーか マウスボタンを おしてください	rac1/modern_menu/pause_keys.rs:39		T5
+Press a button	ボタンを おしてください	rac1/modern_menu/pause_keys.rs:40 rac1/retail/pcctl.rs:233		T5
+Mouse up/down	マウス じょうげ	rac1/modern_menu/pause_keys.rs:42 rac1/retail/pcmouseinv.rs:38 rac1/retail/pcmouseinv.rs:105		T5
+Mouse left/right	マウス さゆう	rac1/modern_menu/pause_keys.rs:43 rac1/retail/pcmouseinv.rs:39 rac1/retail/pcmouseinv.rs:105		T5
+Like camera	カメラと おなじ	rac1/modern_menu/pause_keys.rs:46 rac1/retail/pcmouseinv.rs:44 rac1/retail/pcmouseinv.rs:105		T5
+Normal	ふつう	rac1/modern_menu/pause_keys.rs:47 rac1/modern_menu/rows_system.rs:7 rac1/retail/pcmouseinv.rs:45 ...		T5
+Inverted	ぎゃくてん	rac1/modern_menu/pause_keys.rs:48 rac1/retail/pcmouseinv.rs:46 rac1/retail/pcmouseinv.rs:105		T5
+Clear	けす	rac1/modern_menu/pause_keys.rs:51		T5
+Pause must keep at least one key or button.	ポーズには キーか ボタンが 1つ ひつようです。	rac1/modern_menu/pause_keys.rs:53		T5
+Device	デバイス	rac1/modern_menu/pause_keys.rs:60		T5
+Keyboard & mouse	キーボードと マウス	rac1/modern_menu/pause_keys.rs:61		T5
+Sticks: left = move, right = camera (fixed)	スティック: ひだり = いどう、 みぎ = カメラ (こてい)	rac1/modern_menu/pause_keys.rs:65		T5
+Upgrade	アップグレード	rac1/modern_menu/pause_upgrade.rs:16		T5
+Lock-on strength	ロックオンの つよさ	rac1/modern_menu/rows_camera.rs:101 rac1/retail/pcext/lockstr.rs:28		T5
+How strongly the aim snaps to enemies while strafing. 100% = full lock-on; lower = you must aim closer to an enemy before it locks; 0% = no lock-on.	ストレイフちゅうに ねらいが てきに すいつく つよさ。 100% = かんぜんな ロックオン、 ひくいほど てきの ちかくを ねらわないと ロックしない、 0% = ロックオン なし。	rac1/modern_menu/rows_camera.rs:103		T5
+Modern 2.0	モダン 2.0	rac1/modern_menu/rows_camera.rs:11		T5
+Original	オリジナル	rac1/modern_menu/rows_camera.rs:11 rac1/modern_menu/rows_display.rs:10 rac1/retail/pcctl.rs:247 ...		T5
+Applies while Lock-on is Auto or On. Lock-on is {a} now.	ロックオンが オートか オンのときに ききます。 いまの ロックオン: {a}	rac1/modern_menu/rows_camera.rs:124		T5 template (format! holes)
+Switch Lock-on to Auto	ロックオンを オートにする	rac1/modern_menu/rows_camera.rs:130		T5
+Refill all ammo	だんやくを ぜんぶ ほじゅう	rac1/modern_menu/rows_camera.rs:136 rac1/retail/pcext/texts.rs:67		T5
+At a vendor, one button fills the ammo of every weapon.	ショップで ボタン1つで すべての ぶきの だんやくを ほじゅうします。	rac1/modern_menu/rows_camera.rs:138		T5
+Menu style	メニューの スタイル	rac1/modern_menu/rows_camera.rs:154 rac1/retail/pcext/texts.rs:121		T5
+Modern is this menu. Original brings back the game's own screens and keeps this page for the PC options. Classic also brings back the original-style option pages.	モダンは この メニューです。 オリジナルは ゲームほんらいの がめんに もどし、 PCオプションは この ページに のこします。 クラシックは オプションの ページも オリジナルふうに もどします。	rac1/modern_menu/rows_camera.rs:156		T5
+Classic is the original camera and controls. Static is the mouse camera. Smooth is the mouse camera with a gentle follow.	クラシックは オリジナルの カメラと そうさです。 こていは マウスカメラ。 なめらかは やさしく ついてくる マウスカメラです。	rac1/modern_menu/rows_camera.rs:19		T5
+Camera speed	カメラの はやさ	rac1/modern_menu/rows_camera.rs:33		T5
+How fast the stick turns the camera. 50 is the original Fast setting.	スティックで カメラが まわる はやさ。 50が オリジナルの「はやい」です。	rac1/modern_menu/rows_camera.rs:35		T5
+Mouse speed	マウスの はやさ	rac1/modern_menu/rows_camera.rs:51 rac1/retail/pcext/mousespeed.rs:26		T5
+How fast the mouse turns the camera. Separate from the stick speed.	マウスで カメラが まわる はやさ。 スティックとは べつです。	rac1/modern_menu/rows_camera.rs:53		T5
+Strafe aiming	ストレイフ エイム	rac1/modern_menu/rows_camera.rs:69 rac1/retail/pcext/texts.rs:66		T5
+Smooth	なめらか	rac1/modern_menu/rows_camera.rs:7 rac1/retail/pcext.rs:400 rac1/retail/pcext.rs:504 ...		T5
+Static	こてい	rac1/modern_menu/rows_camera.rs:7 rac1/retail/pcext.rs:400 rac1/retail/pcext.rs:504 ...		T5
+Hold the right mouse button to strafe. Raised lifts the camera and shows the aim circle, Shoulder aims over the shoulder, Steady keeps the camera as it is, like Ratchet & Clank 2.	マウスの みぎボタンを おしつづけて ストレイフ。 たかめは カメラを あげて ねらいの わを だします。 かたごしは かたごしに ねらいます。 そのままは カメラを うごかしません (ラチェット&クランク2と おなじ)。	rac1/modern_menu/rows_camera.rs:71		T5
+Raised	たかめ	rac1/modern_menu/rows_camera.rs:8 rac1/retail/pcext.rs:401 rac1/retail/pcext.rs:612 ...		T5
+Shoulder	かたごし	rac1/modern_menu/rows_camera.rs:8 rac1/retail/pcext.rs:401 rac1/retail/pcext.rs:612 ...		T5
+Steady	そのまま	rac1/modern_menu/rows_camera.rs:8 rac1/retail/pcext.rs:401 rac1/retail/pcext.rs:612		T5
+Lock-on	ロックオン	rac1/modern_menu/rows_camera.rs:85 rac1/retail/pcext/camopts.rs:58		T5
+Aim help while strafing. Auto is on with a controller or with Steady, and off with keyboard and mouse.	ストレイフちゅうの ねらいの てだすけ。 オートは コントローラか「そのまま」で オン、 キーボードと マウスでは オフ。	rac1/modern_menu/rows_camera.rs:87		T5
+Sharp	シャープ	rac1/modern_menu/rows_display.rs:10 rac1/retail/pcctl.rs:241 rac1/retail/pcext.rs:532 ...		T5
+Sharp draws the HUD at your screen resolution. Original keeps the PS2 look.	シャープは HUDを がめんの かいぞうどで えがきます。 オリジナルは PS2の みためです。	rac1/modern_menu/rows_display.rs:105		T5
+HUD position	HUDの いち	rac1/modern_menu/rows_display.rs:119 rac1/retail/pcdisp.rs:255		T5
+Auto	オート	rac1/modern_menu/rows_display.rs:12 rac1/retail/pcmore.rs:52		row text (English-only t())
+4:3 keeps the HUD where the original game has it. Corners moves the top boxes (nanotech, bolts and ammo) to the screen corners on wide screens.	4:3は HUDを オリジナルの いちに おきます。 すみは うえの ボックス (ナノテック、 ボルト、 だんやく) を ワイドがめんの すみに うつします。	rac1/modern_menu/rows_display.rs:121		T5
+Corners	すみ	rac1/modern_menu/rows_display.rs:13 rac1/retail/pcdisp.rs:260 rac1/retail/pcdisp.rs:239		T5
+HUD scale	HUDの おおきさ	rac1/modern_menu/rows_display.rs:135 rac1/retail/pcdisp.rs:256 rac1/retail/pcdisp.rs:209		T5
+Size of the top HUD boxes. 100% is the original size.	うえの HUDボックスの おおきさ。 100%が オリジナルです。	rac1/modern_menu/rows_display.rs:137		T5
+Display mode	ひょうじモード	rac1/modern_menu/rows_display.rs:19 rac1/retail/pcext/texts.rs:80		T5
+Play in a window or on the whole screen.	ウィンドウか フルスクリーンで プレイします。	rac1/modern_menu/rows_display.rs:21		T5
+Aspect ratio	アスペクトひ	rac1/modern_menu/rows_display.rs:36 rac1/retail/pcmore.rs:42		T5
+Auto fills the window. Another shape draws the game in the largest box of that shape, with black bars around it (ReShade is off while they show). 4:3 is the shape of the original PS2 picture.	オートは ウィンドウ いっぱいに えがきます。 ほかの かたちは その かたちの いちばん おおきい わくに えがき、 まわりは くろい おびに なります (おびの あいだ ReShadeは オフ)。 4:3は PS2の オリジナルの がめんの かたちです。	rac1/modern_menu/rows_display.rs:38		T5
+Render scale	レンダースケール	rac1/modern_menu/rows_display.rs:52 rac1/retail/pcdisp.rs:258 rac1/retail/pcdisp.rs:209		T5
+Draws the picture at this size of the window, then fits it to the window. Below 100% runs faster, above 100% looks sharper.	ウィンドウに たいして この おおきさで えがき、 ウィンドウに あわせます。 100%より したは はやく、 うえは より シャープに なります。	rac1/modern_menu/rows_display.rs:54		T5
+FPS limit	FPSの じょうげん	rac1/modern_menu/rows_display.rs:68 rac1/retail/pcdisp.rs:257 rac1/retail/pcdisp.rs:209		T5
+Fullscreen	フルスクリーン	rac1/modern_menu/rows_display.rs:7 rac1/retail/pcext.rs:577 rac1/retail/pcext/texts.rs:82		T5
+Windowed	ウィンドウ	rac1/modern_menu/rows_display.rs:7 rac1/retail/pcext.rs:577 rac1/retail/pcext/texts.rs:81		T5
+The most frames a second the game draws. Display matches your monitor, Off removes the limit.	1びょうに えがく フレームの さいだいすう。 ひょうじは モニターに あわせ、 オフは せいげん なし。	rac1/modern_menu/rows_display.rs:70		T5
+Display	ひょうじ	rac1/modern_menu/rows_display.rs:8 rac1/modern_menu/tabs.rs:49 rac1/retail/pcdisp.rs:262 ...		T5
+Frame smoothing	フレームスムージング	rac1/modern_menu/rows_display.rs:84 rac1/retail/pcext/texts.rs:88		T5
+Draws in-between frames so motion looks smooth on fast monitors. The game itself still runs at its original speed.	あいだの フレームを えがいて、 はやい モニターで うごきを なめらかに します。 ゲームそのものは オリジナルの はやさで うごきます。	rac1/modern_menu/rows_display.rs:86		T5
+Fur shading for Ratchet. Off is the original look.	ラチェットの けなみ。 オフは オリジナルの みためです。	rac1/modern_menu/rows_effects.rs:101		T5
+Fur style	けなみの タイプ	rac1/modern_menu/rows_effects.rs:115 rac1/retail/pcext/texts.rs:110		T5
+Two looks for the fur: Soft or Fluffy.	けなみの 2つの みため: やわらか か ふわふわ。	rac1/modern_menu/rows_effects.rs:117		T5
+Snow & sand	ゆきと すな	rac1/modern_menu/rows_effects.rs:132		T5
+Knee-deep snow and sand that take footprints and kick up powder. Fire melts snow, rockets leave craters in sand. Off is the original ground.	あしあとが つき、 こなが まう ひざまでの ゆきと すな。 ほのおで ゆきが とけ、 ロケットで すなに クレーターが できます。 オフは オリジナルの じめんです。	rac1/modern_menu/rows_effects.rs:134		T5
+Particles	パーティクル	rac1/modern_menu/rows_effects.rs:15 rac1/retail/pcext/texts.rs:85		T5
+Surface detail	ひょうめんの ディテール	rac1/modern_menu/rows_effects.rs:151		T5
+Weapon effects	ぶきの エフェクト	rac1/modern_menu/rows_effects.rs:172		T5
+New looks for weapon shots, flames and impacts. Original is the game's own look.	ぶきの ショット・ほのお・ヒットに あたらしい みため。 オリジナルは ゲームほんらいの みため。	rac1/modern_menu/rows_effects.rs:174		T5
+Fine grain and relief on walls and floors.	かべと ゆかの こまかい きめと おうとつ。	rac1/modern_menu/rows_effects.rs:153		T5
+Classic keeps the original sparks and explosions. Low to High use the improved effects.	クラシックは オリジナルの ひばなと ばくはつ。 ひくい〜たかいは あたらしい エフェクトを つかいます。	rac1/modern_menu/rows_effects.rs:17		T5
+Applies while Metal is not Off. Metal is {a} now.	メタルが オフ いがいの ときに ききます。 いまの メタル: {a}	rac1/modern_menu/rows_effects.rs:175		T5 template (format! holes)
+Switch Metal On	メタルを オンにする	rac1/modern_menu/rows_effects.rs:181		T5
+Metal	メタル	rac1/modern_menu/rows_effects.rs:35 rac1/retail/pcctl.rs:310		T5
+Shiny metal: reflections of the sky and the scene, and sharp highlights. Low to High = sharper floor reflections, slower.	ひかる きんぞく: そらと けしきの はんしゃ、 するどい ハイライト。 ひくい〜たかい = ゆかの はんしゃが シャープに なり、 おもく なります。	rac1/modern_menu/rows_effects.rs:37		T5
+Metal reflections	メタルの はんしゃ	rac1/modern_menu/rows_effects.rs:51 rac1/retail/pcmrefl.rs:26		T5
+How strongly metal mirrors the sky and the scene. 100% = the full shiny look; lower = more matte; 0% = no reflections. Highlights from lights stay.	きんぞくが そらと けしきを うつす つよさ。 100% = ピカピカの みため、 ひくいほど つやけし、 0% = はんしゃ なし。 ライトの ハイライトは のこります。	rac1/modern_menu/rows_effects.rs:53		T5
+Fluffy	ふわふわ	rac1/modern_menu/rows_effects.rs:6 rac1/retail/pcext.rs:590 rac1/retail/pcext/texts.rs:112		T5
+Soft	やわらか	rac1/modern_menu/rows_effects.rs:6 rac1/retail/pcext.rs:590 rac1/retail/pcext/texts.rs:111		T5
+Fire	ほのお	rac1/modern_menu/rows_effects.rs:67 rac1/retail/pcext/texts.rs:114		T5
+Realistic flames for weapons, effects and burning buildings. Off is the original fire.	ぶき、 エフェクト、 もえる たてものの リアルな ほのお。 オフは オリジナルの ほのおです。	rac1/modern_menu/rows_effects.rs:69		T5
+Smoke	けむり	rac1/modern_menu/rows_effects.rs:83 rac1/retail/pcext/texts.rs:115		T5
+Volumetric smoke from fires and explosions. Off is the original smoke.	ほのおと ばくはつから でる りったいてきな けむり。 オフは オリジナルの けむりです。	rac1/modern_menu/rows_effects.rs:85		T5
+Detail	ディテール	rac1/modern_menu/rows_effects.rs:9		T5
+Detail + Bump	ディテール+バンプ	rac1/modern_menu/rows_effects.rs:9		T5
+Fur	けなみ	rac1/modern_menu/rows_effects.rs:99 rac1/retail/pcext/texts.rs:109		T5
+Needs the Upscaler of its maker. Upscaler is {a} now.	おなじ メーカーの アップスケーラーが ひつようです。 いまの アップスケーラー: {a}	rac1/modern_menu/rows_fgen.rs:21		T5 template (format! holes)
+Switch the Upscaler to {a}	アップスケーラーを {a}にする	rac1/modern_menu/rows_fgen.rs:29		T5 template (format! holes)
+Adds generated frames for smoother motion; a little more input lag. Follows the Upscaler (DLSS or FSR). Paused with black bars (Aspect ratio) or a non-Desktop fullscreen Resolution.	フレームを つくって うごきを なめらかに します (にゅうりょくが すこし おくれます)。 アップスケーラー (DLSS か FSR) に したがいます。 くろい おび (アスペクトひ) や デスクトップ いがいの フルスクリーン かいぞうどでは とまります。	rac1/modern_menu/rows_fgen.rs:39		T5
+Supporter drawings	サポーターの え	rac1/modern_menu/rows_game.rs:112 rac1/retail/pcsupp.rs:17		T5
+Shows the children's drawings made for the Ko-fi supporters on the walls of Ratchet's garage on Veldin. Works with any Lighting.	Ko-fiの サポーターのために こどもたちが かいた えを、 ベルディンの ラチェットの ガレージの かべに かざります。 どの ライティングでも つかえます。	rac1/modern_menu/rows_game.rs:114		T5
+Wrench throw	レンチなげ	rac1/modern_menu/rows_game.rs:15		T5
+Classic: Ratchet stands still until the wrench is back. Moving: he can move once it leaves his hand, and it flies where he aims.	クラシック: レンチが もどるまで ラチェットは うごけません。 うごける: てから はなれたら うごけて、 レンチは ねらった ほうへ とびます。	rac1/modern_menu/rows_game.rs:17		T5
+Quick Select pauses the game	クイックチェンジで ポーズ	rac1/modern_menu/rows_game.rs:32		T5
+While the Quick Select ring is open, enemies, shots and the world stand still. Off: the world keeps moving, as in the original.	クイックチェンジの わが ひらいている あいだ、 てき、 たま、 せかいが とまります。 オフ: オリジナルと おなじく せかいは うごきつづけます。	rac1/modern_menu/rows_game.rs:39		T5
+Auto-equip gadgets	ガラメカを じどうで そうび	rac1/modern_menu/rows_game.rs:54		T5
+Fire at a Versa-Target, a Hydrodisplacer pad or a Trespasser lock to use that gadget; then your weapon comes back. Off: as in the original.	スイングターゲット、 アクアタンクの だい、 シリンダーロックを うつと その ガラメカを つかい、 そのあと ぶきに もどります。 オフ: オリジナルと おなじ。	rac1/modern_menu/rows_game.rs:61		T5
+Fast travel	ファストトラベル	rac1/modern_menu/rows_game.rs:75 rac1/retail/pcmore.rs:48		T5
+Skips the flight through space between planets and after loading a save: the takeoff and the story movies stay, the landing follows as soon as the planet is loaded. Off: as in the original.	わくせいの あいだと セーブの ロードごの うちゅうひこうを とばします。 りりくと ストーリーの ムービーは のこり、 わくせいの ロードが おわれば すぐ ちゃくりくします。 オフ: オリジナルと おなじ。	rac1/modern_menu/rows_game.rs:77		T5
+Moving	うごける	rac1/modern_menu/rows_game.rs:9		T5
+Craters	クレーター	rac1/modern_menu/rows_game.rs:92		T5
+A crater an explosion digs in sand or dirt is real ground: you and the enemies step down into it. Off keeps craters a picture only. Needs Snow & sand on.	ばくはつで すなや つちに できた クレーターは ほんものの じめんに なり、 じぶんも てきも その なかへ おりられます。 オフは クレーターを みためだけに します。「ゆきと すな」の オンが ひつようです。	rac1/modern_menu/rows_game.rs:94		T5
+Lush	ゆたか	rac1/modern_menu/rows_graphics.rs:10 rac1/retail/pcext.rs:582 rac1/retail/pcext/texts.rs:92		T5
+Moderate	ひかえめ	rac1/modern_menu/rows_graphics.rs:10 rac1/retail/pcext.rs:582 rac1/retail/pcext/texts.rs:90		T5
+Shafts of light around the sun and bright skies.	たいようと あかるい そらの まわりの ひかりの すじ。	rac1/modern_menu/rows_graphics.rs:101		T5
+Draw distance	びょうが きょり	rac1/modern_menu/rows_graphics.rs:118 rac1/retail/pcext/texts.rs:104		T5
+How far into the distance the level is drawn.	ステージを どこまで とおくまで えがくか。	rac1/modern_menu/rows_graphics.rs:120		T5
+Culling	カリング	rac1/modern_menu/rows_graphics.rs:134 rac1/retail/pcext/texts.rs:98		T5
+Skips drawing what the camera cannot see. On is faster and looks the same.	カメラから みえない ものを えがきません。 オンは はやく、 みためは おなじです。	rac1/modern_menu/rows_graphics.rs:136		T5
+Vegetation	しょくぶつ	rac1/modern_menu/rows_graphics.rs:150 rac1/retail/pcext/texts.rs:89		T5
+Extra grass and plants on the planets. Off is the original.	わくせいに くさと しょくぶつを ふやします。 オフは オリジナルです。	rac1/modern_menu/rows_graphics.rs:152		T5
+Preset	プリセット	rac1/modern_menu/rows_graphics.rs:16 rac1/retail/pcctl.rs:245		T5
+Water	みず	rac1/modern_menu/rows_graphics.rs:166 rac1/retail/pcext/texts.rs:83		T5
+Classic is the original water. Low to High use the improved water with reflections; Medium and High add moving waves.	クラシックは オリジナルの みず。 ひくい〜たかいは はんしゃの ある あたらしい みずで、 ふつうと たかいは うごく なみも くわえます。	rac1/modern_menu/rows_graphics.rs:168		T5
+Low, Medium and High set the graphics rows in one go. Change any row yourself and the preset shows Custom.	ひくい、 ふつう、 たかいで グラフィックの こうもくを まとめて せっていします。 どれかを じぶんで かえると プリセットは カスタムに なります。	rac1/modern_menu/rows_graphics.rs:18		T5
+Volumetric fog	りったい フォグ	rac1/modern_menu/rows_graphics.rs:182 rac1/retail/pcext/texts.rs:106		T5
+Classic is the original fog. Low to High give the fog depth, so light shines through it.	クラシックは オリジナルの フォグ。 ひくい〜たかいは フォグに おくゆきを だし、 ひかりが さしこみます。	rac1/modern_menu/rows_graphics.rs:184		T5
+Volumetric clouds	りったい くも	rac1/modern_menu/rows_graphics.rs:198 rac1/retail/pcext/texts.rs:107		T5
+Classic is the original sky. Low to High add 3D clouds.	クラシックは オリジナルの そら。 ひくい〜たかいは 3Dの くもを くわえます。	rac1/modern_menu/rows_graphics.rs:200		T5
+Lighting	ライティング	rac1/modern_menu/rows_graphics.rs:32 rac1/retail/pcext/texts.rs:74		T5
+Classic is the original PS2 lighting. Enhanced is the new PC lighting. The effects below need it.	クラシックは PS2の オリジナルの ライティング。 きょうかは あたらしい PCの ライティングで、 したの エフェクトに ひつようです。	rac1/modern_menu/rows_graphics.rs:34		T5
+Ambient occlusion	AO (すみの かげ)	rac1/modern_menu/rows_graphics.rs:51 rac1/retail/pcext/texts.rs:78		T5
+Soft shadows in corners, creases and under objects.	すみや すきま、 ものの したの やわらかい かげ。	rac1/modern_menu/rows_graphics.rs:53		T5
+Dynamic shadows	うごく かげ	rac1/modern_menu/rows_graphics.rs:67 rac1/retail/pcext/texts.rs:79		T5
+Real-time shadows cast by the level and the characters.	ステージと キャラクターが おとす リアルタイムの かげ。	rac1/modern_menu/rows_graphics.rs:69		T5
+Global illumination	GI (かんせつこう)	rac1/modern_menu/rows_graphics.rs:83 rac1/retail/pcext/texts.rs:100		T5
+Light bounces off walls and floors; fire and weapon shots light up what is nearby.	ひかりが かべや ゆかに はねかえり、 ほのおや ぶきの たまが まわりを てらします。	rac1/modern_menu/rows_graphics.rs:85		T5
+Enhanced	きょうか	rac1/modern_menu/rows_graphics.rs:9 rac1/retail/pcext/texts.rs:77		T5
+Sun rays	ひかりの すじ	rac1/modern_menu/rows_graphics.rs:99 rac1/retail/pcext/texts.rs:86		T5
+Desktop	デスクトップ	rac1/modern_menu/rows_picture.rs:11		T5
+Resolution	かいぞうど	rac1/modern_menu/rows_picture.rs:19 rac1/modern_menu/tabs.rs:29		T5
+Desktop: in a window, the window keeps the size you give it; in fullscreen, the screen's own size. In a window, another size sets the window to it (a size bigger than the screen's free area acts as Desktop). In fullscreen the game is drawn at that size and scaled to the screen; Frame Generation pauses then.	デスクトップ: ウィンドウでは きめた おおきさの まま、 フルスクリーンでは がめんの おおきさ。 ウィンドウで ほかの おおきさを えらぶと ウィンドウが その おおきさに なります (がめんの あきより おおきいと デスクトップと おなじ)。 フルスクリーンでは その おおきさで えがいて がめんに あわせ、 フレームせいせいは とまります。	rac1/modern_menu/rows_picture.rs:21		T5
+Brightness	あかるさ	rac1/modern_menu/rows_picture.rs:37		T5
+Lifts or darkens the shadows and mid-tones of the game picture. Black and white stay as they are; the HUD and menus are not changed. 50 is the original picture.	ゲームがめんの かげと ちゅうかんの トーンを あかるく または くらく します。 くろと しろは そのまま、 HUDと メニューは かわりません。 50が オリジナルです。	rac1/modern_menu/rows_picture.rs:39		T5
+Contrast	コントラスト	rac1/modern_menu/rows_picture.rs:53		T5
+Spreads the game picture's tones apart (above 50) or brings them closer to grey (below 50). The HUD and menus are not changed. 50 is the original picture.	ゲームがめんの トーンを ひろげ (50より うえ) または はいいろに ちかづけます (50より した)。 HUDと メニューは かわりません。 50が オリジナルです。	rac1/modern_menu/rows_picture.rs:55		T5
+Button glyphs	ボタンの マーク	rac1/modern_menu/rows_system.rs:108 rac1/retail/glyphs.rs:424		T5
+The button pictures shown in prompts and menus. Letters shows A B X Y, the Switch set swaps the letters like a Switch pad.	メッセージと メニューに でる ボタンの え。 もじは A B X Y を だし、 Switchは Switchの パッドのように もじを いれかえます。	rac1/modern_menu/rows_system.rs:110		T5
+Skip intro	オープニングを とばす	rac1/modern_menu/rows_system.rs:128 rac1/retail/pcctl.rs:243		T5
+Skips the logos and the opening movies when the game starts.	ゲームを はじめるときの ロゴと オープニングムービーを とばします。	rac1/modern_menu/rows_system.rs:130		T5
+Start skips cutscenes	STARTで ムービーを とばす	rac1/modern_menu/rows_system.rs:144 rac1/retail/pcctl.rs:244		T5
+Pressing Start during a cutscene skips it. Off plays every cutscene to the end.	ムービーちゅうに STARTを おすと とばします。 オフは すべての ムービーを さいごまで ながします。	rac1/modern_menu/rows_system.rs:146		T5
+Renderer	レンダラー	rac1/modern_menu/rows_system.rs:24 rac1/modern_menu/tabs.rs:20 rac1/retail/pcctl.rs:242		T5
+The graphics system the game draws with. Vulkan is the default. Try DirectX 12 if the game does not start or stutters.	ゲームが えがくのに つかう グラフィックの しくみ。 ひょうじゅんは Vulkan。 ゲームが はじまらないときや カクつくときは DirectX 12を ためしてください。	rac1/modern_menu/rows_system.rs:26		T5
+Left / Right	さゆうのうごき	rac1/modern_menu/rows_system.rs:44		T5
+Turns the camera sideways with the right stick. Reversed swaps the direction.	みぎスティックで カメラを よこに まわします。 ぎゃくてんで むきが ぎゃくに なります。	rac1/modern_menu/rows_system.rs:46		T5
+Up / Down	じょうげのうごき	rac1/modern_menu/rows_system.rs:60		T5
+Tilts the camera up and down with the right stick. Reversed swaps the direction.	みぎスティックで カメラを うえしたに かたむけます。 ぎゃくてんで むきが ぎゃくに なります。	rac1/modern_menu/rows_system.rs:62		T5
+Reversed	ぎゃくてん	rac1/modern_menu/rows_system.rs:7		T5
+Stick dead zone	スティックの あそび	rac1/modern_menu/rows_system.rs:76 rac1/retail/pcinput.rs:217		T5
+How far a stick must move before the game notices it. High ignores small drifts of a worn stick.	ゲームが スティックに きづくまでの うごきの おおきさ。 たかいと すりへった スティックの ちいさな ずれを むしします。	rac1/modern_menu/rows_system.rs:78		T5
+Letters	もじ	rac1/modern_menu/rows_system.rs:9 rac1/retail/glyphs.rs:426		T5
+Letters (Switch)	もじ (Switch)	rac1/modern_menu/rows_system.rs:9 rac1/retail/glyphs.rs:428		T5
+Quick Select mouse	クイックチェンジ マウス	rac1/modern_menu/rows_system.rs:92 rac1/retail/pcinput.rs:215		T5
+Opens the Quick Select ring with the mouse and picks a weapon by moving the mouse.	マウスで クイックチェンジの わを ひらき、 マウスを うごかして ぶきを えらびます。	rac1/modern_menu/rows_system.rs:94		T5
+Switch the Upscaler on	アップスケーラーを オンにする	rac1/modern_menu/rows_upscale.rs:103		T5
+Native AA (100%)	ネイティブAA (100%)	rac1/modern_menu/rows_upscale.rs:19		T5
+Quality (67%)	クオリティ (67%)	rac1/modern_menu/rows_upscale.rs:20		T5
+Balanced (59%)	バランス (59%)	rac1/modern_menu/rows_upscale.rs:21		T5
+Performance (50%)	パフォーマンス (50%)	rac1/modern_menu/rows_upscale.rs:22		T5
+Ultra performance (33%)	ウルトラパフォーマンス (33%)	rac1/modern_menu/rows_upscale.rs:23		T5
+Upscaler	アップスケーラー	rac1/modern_menu/rows_upscale.rs:35 rac1/retail/pcmore.rs:44		T5
+Draws the game smaller, then scales it up to the window: faster and nearly as sharp. With Off, Render scale applies. Upscaling by AMD FidelityFX Super Resolution (FSR) and NVIDIA DLSS.	ゲームを ちいさく えがいて ウィンドウまで ひきのばします: はやくて ほぼ おなじ シャープさ。 オフでは レンダースケールが ききます。 アップスケーリングは AMD FidelityFX Super Resolution (FSR) と NVIDIA DLSS です。	rac1/modern_menu/rows_upscale.rs:38		T5
+Upscale quality	アップスケールの しつ	rac1/modern_menu/rows_upscale.rs:52		T5
+The size the game is drawn at before the upscaler, in percent of the window. Lower is faster and softer.	アップスケーラーの まえに えがく おおきさ (ウィンドウの %)。 ひくいほど はやく、 やわらかく なります。	rac1/modern_menu/rows_upscale.rs:54		T5
+Frame Generation	フレームせいせい	rac1/modern_menu/rows_upscale.rs:76 rac1/retail/pcfgen.rs:32		T5
+Applies while an upscaler runs. Upscaler is {a} now.	アップスケーラー しようちゅうに ききます。 いまの アップスケーラー: {a}	rac1/modern_menu/rows_upscale.rs:95		T5 template (format! holes)
+Ship	スペースシップ	rac1/modern_menu/ship.rs:30		T5
+Galactic map	ガラクティック・マップ	rac1/modern_menu/ship.rs:31		T5
+You are here	げんざいち	rac1/modern_menu/ship.rs:32		T5
+Blast off to {a}	{a}へ しゅっぱつ	rac1/modern_menu/ship.rs:33		T5 template (format! holes)
+Blast off	しゅっぱつ	rac1/modern_menu/ship.rs:34		T5
+Land on {a}	{a}に ちゃくりく	rac1/modern_menu/ship.rs:35		T5 template (format! holes)
+Gold bolts found	みつけた ゴールデンボルト	rac1/modern_menu/ship.rs:37		T5
+Status	じょうきょう	rac1/modern_menu/ship.rs:39		T5
+Visited	ほうもんずみ	rac1/modern_menu/ship.rs:40		T5
+Not visited yet	まだ いっていない	rac1/modern_menu/ship.rs:41		T5
+Modern 1.0	モダン 1.0	rac1/modern_menu/style.rs:90		literal in set
+Screen	がめん	rac1/modern_menu/tabs.rs:17 rac1/modern_menu/tabs.rs:24 rac1/retail/pcctl.rs:269		T5
+Picture	がぞう	rac1/modern_menu/tabs.rs:26 rac1/retail/pcctl.rs:266		T5
+Quality	ひんしつ	rac1/modern_menu/tabs.rs:28		T5
+Lighting and shadows	ライティングと かげ	rac1/modern_menu/tabs.rs:30		T5
+World	ワールド	rac1/modern_menu/tabs.rs:31		T5
+Effects	エフェクト	rac1/modern_menu/tabs.rs:32 rac1/retail/pcctl.rs:267		T5
+Mouse	マウス	rac1/modern_menu/tabs.rs:36		T5
+Aiming	エイム	rac1/modern_menu/tabs.rs:37		T5
+Gameplay	ゲームプレイ	rac1/modern_menu/tabs.rs:41 rac1/retail/pcctl.rs:272		T5
+Vendor	ショップ	rac1/modern_menu/tabs.rs:42		T5
+Start	スタート	rac1/modern_menu/tabs.rs:43		T5
+Menus	メニュー	rac1/modern_menu/tabs.rs:44		T5
+Extras	おまけ	rac1/modern_menu/tabs.rs:45		T5
+Graphics	グラフィック	rac1/modern_menu/tabs.rs:50 rac1/retail/pcext/texts.rs:71		T5
+Game	ゲーム	rac1/modern_menu/tabs.rs:52 rac1/retail/pcext/tabrows.rs:56		T5
+Most effects need Enhanced lighting	ほとんどの エフェクトには きょうかライティングが ひつよう	rac1/modern_menu/tabs.rs:70		T5
+This only shows with Lighting set to Enhanced. Lighting is {a} now.	ライティングが きょうかの ときだけ ひょうじされます。 いまの ライティング: {a}	rac1/modern_menu/tabs.rs:71		T5 template (format! holes)
+Switch Lighting to Enhanced	ライティングを きょうかにする	rac1/modern_menu/tabs.rs:72		T5
+Classic menus from the next time you open Options	つぎに オプションを ひらくと クラシックメニュー	rac1/modern_menu/tabs.rs:75		T5
+Original game screens; these options stay on the Graphics and Camera rows	ゲームほんらいの がめん。 これらの オプションは グラフィックと カメラの こうもくに のこります	rac1/modern_menu/tabs.rs:75		T5
+Paused - Options	ポーズ - オプション	rac1/modern_menu/tabs.rs:78		T5
+Options	オプション	rac1/modern_menu/tabs.rs:79		T5
+Saved automatically	じどうで セーブされます	rac1/modern_menu/tabs.rs:80		T5
+Now	いま	rac1/modern_menu/tabs.rs:81		T5
+Default	ひょうじゅん	rac1/modern_menu/tabs.rs:82		T5
+Speed impact	おもさ	rac1/modern_menu/tabs.rs:83		T5
+High	たかい	rac1/modern_menu/tabs.rs:84 rac1/modern_menu/text.rs:18 rac1/retail/pcext/presets.rs:22 ...		T5
+Low	ひくい	rac1/modern_menu/tabs.rs:84 rac1/modern_menu/text.rs:16 rac1/retail/pcext/presets.rs:22 ...		T5
+Medium	ふつう	rac1/modern_menu/tabs.rs:84 rac1/modern_menu/text.rs:17 rac1/retail/pcext/presets.rs:22 ...		T5
+Look at the game behind	うしろの ゲームを みる	rac1/modern_menu/tabs.rs:85		T5
+View game	ゲームを みる	rac1/modern_menu/tabs.rs:86		T5
+Back to the menu	メニューに もどる	rac1/modern_menu/tabs.rs:87		T5
+Change	かえる	rac1/modern_menu/tabs.rs:88		T5
+Back	もどる	rac1/modern_menu/tabs.rs:89 rac1/modern_menu/title.rs:20		T5
+Reset to default	ひょうじゅんに もどす	rac1/modern_menu/tabs.rs:90		T5
+Switch tab	タブ きりかえ	rac1/modern_menu/tabs.rs:91		T5
+Custom	カスタム	rac1/modern_menu/tabs.rs:93 rac1/retail/pcctl.rs:246 rac1/retail/pcext/presets.rs:22		T5
+Bolts	ボルト	rac1/modern_menu/title.rs:16		T5
+Play time	プレイじかん	rac1/modern_menu/title.rs:17		T5
+Saved	セーブ	rac1/modern_menu/title.rs:18		T5
+Select	えらぶ	rac1/modern_menu/title.rs:19		T5
+Full	まんたん	rac1/modern_menu/vendor_text.rs:10		T5
+Need bolts	ボルトが たりない	rac1/modern_menu/vendor_text.rs:11		T5
+Ammo	だんやく	rac1/modern_menu/vendor_text.rs:13		T5
+Bolt	ボルト	rac1/modern_menu/vendor_text.rs:15		T5
+Price	ねだん	rac1/modern_menu/vendor_text.rs:17		T5
+Fill up {a} ammo	{a}の だんやくを ほじゅう	rac1/modern_menu/vendor_text.rs:18		T5 template (format! holes)
+Ammo is full	だんやくは まんたん	rac1/modern_menu/vendor_text.rs:19		T5
+Buy ammo	だんやくを かう	rac1/modern_menu/vendor_text.rs:20		T5
+Buy weapon	ぶきを かう	rac1/modern_menu/vendor_text.rs:21		T5
+Not enough bolts	ボルトが たりません	rac1/modern_menu/vendor_text.rs:22		T5
+Buy {a}?	{a}を かう?	rac1/modern_menu/vendor_text.rs:23		T5 template (format! holes)
+Buy {a} ammo	{a}の だんやくを かう	rac1/modern_menu/vendor_text.rs:24		T5 template (format! holes)
+How many	いくつ	rac1/modern_menu/vendor_text.rs:25		T5
+Total	ごうけい	rac1/modern_menu/vendor_text.rs:26		T5
+Buy	かう	rac1/modern_menu/vendor_text.rs:27		T5
+Cancel	キャンセル	rac1/modern_menu/vendor_text.rs:28		T5
+Leave	でる	rac1/modern_menu/vendor_text.rs:29		T5
+Buy all ammo	だんやくを ぜんぶ かう	rac1/modern_menu/vendor_text.rs:30		T5
+Fewer	へらす	rac1/modern_menu/vendor_text.rs:31		T5
+More	ふやす	rac1/modern_menu/vendor_text.rs:32		T5
+Refills: {a}	ほじゅう：{a}	rac1/modern_menu/vendor_text.rs:34		T5 template (format! holes)
+each	ずつ	rac1/modern_menu/vendor_text.rs:16		T5 [JP20 X3]
++{num_a} more	ほか {num_a}こ	rac1/modern_menu/vendor_text.rs:36		T5 template (format! holes) [JP20 X3] [b21 V: num hole, words composed in the pack]
+Gadgetron Vendor	ガラクトロン・ショップ	rac1/modern_menu/vendor_text.rs:6		T5
+Weapons and ammo	ぶきと だんやく	rac1/modern_menu/vendor_text.rs:7		T5
+New	あたらしい	rac1/modern_menu/vendor_text.rs:8		T5
+Owned	もっている	rac1/modern_menu/vendor_text.rs:9		T5
+Swing wrench	レンチを ふる	rac1/retail/help_ctl_text.rs:12		T5
+Menu	メニュー	rac1/retail/help_ctl_text.rs:13		T5
+Crouch	しゃがむ	rac1/retail/help_ctl_text.rs:14		T5
+Quick select	クイックチェンジ	rac1/retail/help_ctl_text.rs:15		T5
+Use gadget	ガラメカを つかう	rac1/retail/help_ctl_text.rs:17		T5
+First person targeting	みまわしモードで ねらう	rac1/retail/help_ctl_text.rs:18		T5
+Cross	ばつボタン	rac1/retail/menu_model/text.rs:71		literal in self
+Circle	まるボタン	rac1/retail/menu_model/text.rs:72		literal in self
+Triangle	さんかくボタン	rac1/retail/menu_model/text.rs:73		literal in self
+Square	しかくボタン	rac1/retail/menu_model/text.rs:74		literal in self
+Right stick	みぎスティック	rac1/retail/menu_model/text.rs:79		literal in self
+Left stick	ひだりスティック	rac1/retail/menu_model/text.rs:80		literal in self
+Done	おわり	rac1/retail/pcctl.rs:234		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Reset keyboard	キーボードを リセット	rac1/retail/pcctl.rs:235		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Reset controller	コントローラを リセット	rac1/retail/pcctl.rs:236		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Controls	そうさ	rac1/retail/pcctl.rs:237		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Controls Options	そうさオプション	rac1/retail/pcctl.rs:238		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Page	ページ	rac1/retail/pcctl.rs:239 rac1/retail/pcmods.rs:108		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Debug mode	デバッグモード	rac1/retail/pcctl.rs:248		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Planet warp	わくせいワープ	rac1/retail/pcctl.rs:251		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Free camera	フリーカメラ	rac1/retail/pcctl.rs:252		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+God mode	むてき	rac1/retail/pcctl.rs:253		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Infinite ammo	だんやく むげん	rac1/retail/pcctl.rs:254		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+More effects	そのほかの エフェクト	rac1/retail/pcctl.rs:268		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+System	システム	rac1/retail/pcctl.rs:271		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Keyboard, mouse 1/2	キーボード、 マウス 1/2	rac1/retail/pcctl_kbm.rs:24		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Keyboard, mouse 2/2	キーボード、 マウス 2/2	rac1/retail/pcctl_kbm.rs:25		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Press key or button	キーか ボタンを おす	rac1/retail/pcctl_kbm.rs:33		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Tab: 2nd key, Del: clear	Tab: 2つめの キー、 Del: けす	rac1/retail/pcctl_kbm.rs:36		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Controller 1/3	コントローラ 1/3	rac1/retail/pcctl_pad.rs:23		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Controller 2/3	コントローラ 2/3	rac1/retail/pcctl_pad.rs:24		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Controller 3/3	コントローラ 3/3	rac1/retail/pcctl_pad.rs:25		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Square: 2nd, L3 or Del: clear	しかく: 2つめ、 L3か Del: けす	rac1/retail/pcctl_pad.rs:30		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Sticks are fixed	スティックは こてい	rac1/retail/pcctl_pad.rs:38		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Culling Off: no gain\\x01and heavy PC load.	カリング オフ: とくは なく\\x01PCの ふかが おおきい。	rac1/retail/pcext/cullwarn.rs:28		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+To Desktop	デスクトップへ	rac1/retail/pcext/quitrow.rs:38		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Adjust screen, HUD and renderer	がめん、 HUD、 レンダラーの せってい	rac1/retail/pcext/tabrows.rs:57		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Adjust gameplay, vendor and menus	ゲームプレイ、 ショップ、 メニューの せってい	rac1/retail/pcext/tabrows.rs:58		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Waves	なみ	rac1/retail/pcext/texts.rs:102		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Achievements	じっせき	rac1/retail/pcext/texts.rs:117		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+View your achievements	じっせきを みる	rac1/retail/pcext/texts.rs:118		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Off this session: Debug mode was on	この セッションは オフ: デバッグモード オン	rac1/retail/pcext/texts.rs:124		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Quit to Desktop	ゲームを しゅうりょう	rac1/retail/pcext/texts.rs:129		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Close the game and go to the desktop	ゲームを とじて デスクトップに もどる	rac1/retail/pcext/texts.rs:130		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Quit to Desktop?	ゲームを しゅうりょう?	rac1/retail/pcext/texts.rs:133		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Quit to the desktop? Unsaved progress is lost.	ゲームを しゅうりょうしますか? セーブしていない しんこうは きえます。	rac1/retail/pcext/texts.rs:134		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+\\x10 Buy\\x01\\x13 Refill	\\x10 かう\\x01\\x13 ほじゅう	rac1/retail/pcext/texts.rs:70		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Graphics Options	グラフィックオプション	rac1/retail/pcext/texts.rs:72		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Adjust lighting and shadow settings	ライティングと かげの せってい	rac1/retail/pcext/texts.rs:73		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Needs an upscaler	アップスケーラーが ひつよう	rac1/retail/pcfgen.rs:37		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Not available	つかえません	rac1/retail/pcfgen.rs:40		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Mods	MOD	rac1/retail/pcmods.rs:103		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Mods and texture packs	MODと テクスチャパック	rac1/retail/pcmods.rs:104		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Mods Options	MODオプション	rac1/retail/pcmods.rs:105		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Texture packs	テクスチャパック	rac1/retail/pcmods.rs:106		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Load mods	MODを よみこむ	rac1/retail/pcmods.rs:107		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Packs change at the next planet	パックは つぎの わくせいで かわります	rac1/retail/pcmods.rs:110		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Mods change at the next start	MODは つぎの きどうで かわります	rac1/retail/pcmods.rs:111		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+Quick Select pause	クイックチェンジで ポーズ	rac1/retail/pcmore.rs:46		T5 retail-text bytes (Classic menu; outside the ui::ja choke point)
+None	なし	rac1/retail/prompt_names.rs:11		literal in ?
+Hit Me More!	もっと うって!	rac1/trophies.rs:42		row text (English-only t())
+Obtain the Premium Nanotech upgrade	プラチナ・ナノテックを てにいれる	rac1/trophies.rs:42		row text (English-only t())
+Lombax Magnetic	ロンバックス マグネット	rac1/trophies.rs:43		row text (English-only t())
+Obtain the Magneboots	マグネブーツを てにいれる	rac1/trophies.rs:43		row text (English-only t())
+Obtain the Persuader	ネギリエイダーを てにいれる	rac1/trophies.rs:44		row text (English-only t())
+These are not the droids you're looking for...	さがしている ロボットは これじゃない・・・	rac1/trophies.rs:44		row text (English-only t())
+Obtain the Suck Cannon	サックキャノンを てにいれる	rac1/trophies.rs:45		row text (English-only t())
+Very Sucky	すいこみ じょうず	rac1/trophies.rs:45		row text (English-only t())
+All Qwark'd Up	クォークに してやられた	rac1/trophies.rs:46		row text (English-only t())
+Defeat Captain Qwark's Ship	キャプテン・クォークの ふねを げきついする	rac1/trophies.rs:46		row text (English-only t())
+Bolt Collector	ボルト コレクター	rac1/trophies.rs:47		row text (English-only t())
+Collect 1,000,000 Bolts	1,000,000ボルトを あつめる	rac1/trophies.rs:47		row text (English-only t())
+Gadgeteer	ガラメカ マニア	rac1/trophies.rs:48		row text (English-only t())
+Obtain all regular weapon gadgets	ふつうの ぶきを すべて てにいれる	rac1/trophies.rs:48		row text (English-only t())
+Nano This!	ナノテック!	rac1/trophies.rs:49		row text (English-only t())
+Upgrade to Ultra Nanotech	スーパー・ナノテックに アップグレードする	rac1/trophies.rs:49		row text (English-only t())
+Obtain the R.Y.N.O.	ランチャーNo.8を てにいれる	rac1/trophies.rs:50		row text (English-only t())
+Ultimate Animal	さいきょうの けもの	rac1/trophies.rs:50		row text (English-only t())
+Attain 15 Skill Points to Unlock Sketchbook in Menu	スキルポイントを 15 あつめて おまけメニューの スケッチブックを だす	rac1/trophies.rs:51		row text (English-only t())
+Unlock Sketchbook	スケッチブック かいほう	rac1/trophies.rs:51		row text (English-only t())
+Bolt Commando	ボルト コマンドー	rac1/trophies.rs:52		row text (English-only t())
+Gather All 40 Golden Bolts throughout the game	ゴールデンボルトを 40こ すべて あつめる	rac1/trophies.rs:52		row text (English-only t())
+Defeat Chairman Drek	ドレックを たおす	rac1/trophies.rs:53		row text (English-only t())
+Drek This!	ドレック、 かくご!	rac1/trophies.rs:53		row text (English-only t())
+Obtain all ten gold weapons	ゴールデン・ウェポンを 10こ すべて てにいれる	rac1/trophies.rs:54		row text (English-only t())
+Ratchet, King Midas	おうごんの ラチェット	rac1/trophies.rs:54		row text (English-only t())
+Master all 30 skill points	スキルポイントを 30 すべて あつめる	rac1/trophies.rs:55		row text (English-only t())
+Skillful	スキルマスター	rac1/trophies.rs:55		row text (English-only t())
+Beat the hoverboard challenge in less than 1:35 on Rilgar	キャナルの ホバーボードレースで 1:35より はやく ゴールする	rac1/trophies.rs:56		row text (English-only t())
+Speedy	スピードキング	rac1/trophies.rs:56		row text (English-only t())
+Gadget Master	ガラメカ マスター	rac1/trophies.rs:57		achievement / row text
+Obtain All Ratchet & Clank Trophies	ラチェット&クランクの じっせきを すべて てにいれる	rac1/trophies.rs:57		achievement / row text
+Destroy a fighter or bomber on Novalis	ノバリスで「せんとうき」か「ばくげきき」を げきついする	rac1/trophies.rs:58		row text (English-only t())
+Take Aim	ねらいうち	rac1/trophies.rs:58		row text (English-only t())
+Destroyed three flying transports on Aridia	アリディアで くうちゅうの「ゆそうせん」を 3き はかいする	rac1/trophies.rs:59		row text (English-only t())
+Transported	ゆそうさせん	rac1/trophies.rs:59		row text (English-only t())
+Destroyed	デストロイ・ゼム・オー	rac1/trophies.rs:60		row text (English-only t())
+On Gaspar, blow up all Blarg destroyers	ガスパーで ブラーグ「デストロイヤー」を すべて ふきとばす	rac1/trophies.rs:60		row text (English-only t())
+Shoot a Scream through the sniper hole on Orxon	オークソンで「スクリーマー」を「そげきあな」から うつ	rac1/trophies.rs:61		row text (English-only t())
+Sniper	スナイパー	rac1/trophies.rs:61		row text (English-only t())
+Buried Treasure	かいていおたからさがし	rac1/trophies.rs:62		row text (English-only t())
+Find and destroy all the crates in the ocean on Pokitaru	ポクタルで うみの なかの「はこ」を すべて こわす	rac1/trophies.rs:62		row text (English-only t())
+Magician	トリックキング	rac1/trophies.rs:63		row text (English-only t())
+Score 4500+ on a hoverboard race on Kalebo III	カレボIIIの ホバーボードレースで 4500てん いじょうの「トリックスコア」を かせぐ	rac1/trophies.rs:63		row text (English-only t())
+Kill all Anklebiters on Planet Hoven	ホーベンで くさむらの モンスターを すべて たおす	rac1/trophies.rs:64		row text (English-only t())
+Pest Control	うじゃうじゃ	rac1/trophies.rs:64		row text (English-only t())
+Hey, Over Here!	オニさん、 こちら	rac1/trophies.rs:65		row text (English-only t())
+Lure an enemy into a forcefield on Orxon	オークソンで てきを バリアーに おびきだす	rac1/trophies.rs:65		row text (English-only t())
+Destroy all cargo ships in the base on Orbital Oltanis	オルタニスきどうの ベースで「コンテナせん」を すべて はかいする	rac1/trophies.rs:66		row text (English-only t())
+Sitting Ducks	うごかぬひょうてき	rac1/trophies.rs:66		row text (English-only t())
+Careful Cruise	ちんもくのせんすい	rac1/trophies.rs:67		row text (English-only t())
+Traverse the water region without losing any health on Veldin's Orbital Station	ベルディンきどうの すいちゅうルートを ダメージを うけずに ゴールする	rac1/trophies.rs:67		row text (English-only t())
+Stand between Al's Roboshack Statue's legs on Kerwan	ケルバンで「Mr.アルのロボこうぼう」の かんばんにんぎょうの またを くぐる	rac1/trophies.rs:68		row text (English-only t())
+Strike a Pose!	キメキメポーズ	rac1/trophies.rs:68		row text (English-only t())
+Going Commando	とうろうのおの	rac1/trophies.rs:69		row text (English-only t())
+Kill 10 elite guards with only the wrench on Veldin	ベルディンで「ブラーグスリー」ぶたいを レンチだけで 10ぴき たおす	rac1/trophies.rs:69		row text (English-only t())
+Blow Up 10 Vehicles on Eudora	ユードラで 10だいの「ひこうきかい」を ふきとばす	rac1/trophies.rs:70		row text (English-only t())
+Vehicle Bombardier	じゅうだいじけん	rac1/trophies.rs:70		row text (English-only t())
+Cluck, Cluck	チキンタンク	rac1/trophies.rs:71		row text (English-only t())
+Turn a tank into a chicken on Rilgar	キャナルで せんしゃを メルモビームで チキンにする	rac1/trophies.rs:71		row text (English-only t())
+Destroy Captain Qwark training robot on Kerwan	ケルバンで あんないかんばん「クォーク・ボット」を はかいする	rac1/trophies.rs:72		row text (English-only t())
+Qwarktastic	アンチクォーク	rac1/trophies.rs:72		row text (English-only t())
+Defeat Blarg Station Alien Queen using only the wrench!	BBステーションで エイリアンの ボスを オムレンチだけで たおす!	rac1/trophies.rs:73		row text (English-only t())
+Girl Trouble	レンチヒーロー	rac1/trophies.rs:73		row text (English-only t())
+Twisted Hoverboard	トリックプリンス	rac1/trophies.rs:74		row text (English-only t())
+Destroy all streetlights in Oltanis	オルタニスで まちの「がいとう」を すべて こわす	rac1/trophies.rs:75		row text (English-only t())
+Vandal	まっくらやみ	rac1/trophies.rs:75		row text (English-only t())
+Eat Lead	マウセスト	rac1/trophies.rs:76		row text (English-only t())
+Use a Sand Mouse to destroy all the tanks on Batalia	バタリアで「ロボマウス」に ぜんぶの「タンク」を こわしてもらう	rac1/trophies.rs:76		row text (English-only t())
+2nd key	2つめの キー	rac1/modern_menu/pause_keys.rs:50		T5 (tour b14 fault C)
+{num_a} of {num_b}	{num_a} / {num_b}	rac1/modern_menu/ship.rs:38		T5 template (OF: found / total; tour b14 fault D)
+{num_a} of {num_b} planets found	みつけた わくせい {num_a} / {num_b}	rac1/modern_menu/ship.rs:36		T5 template (FOUND)
+Do a "Twisty McMarx" in the hoverboard race	ホバーボード レースで 「ツイスティ・マクマークス」を きめる	rac1/trophies.rs:74		b18 X: missed by extract.py (escaped quotes)
+restart	さいきどう	rac1/retail/pcrender.rs:48		T5 retail-text bytes (Classic menu; value note " - restart")
+10000 more bolts	ボルトを 10000 ふやす	rac1/retail/pcctl.rs:255		debug key row
+Lava	ラバ	rac1/modern_menu/rows_effects.rs:172		T5 [b133 FX: added for the Lava row]
+Glowing cracks, embers, smoke and light on rock around lava. Original is the game's own look.	ひかる われめ、 ひのこ、 けむり、 そして ようがんの まわりの いわを てらす ひかり。 オリジナルは ゲームほんらいの みためです。	rac1/modern_menu/rows_effects.rs:174		T5 [b133 FX: added for the Lava row]
+Glowing cracks, embers, smoke and light around lava; also toxic sludge and mud. Original is the game's own look.	ひかる われめ、 ひのこ、 けむり、 そして ようがんの まわりの ひかり。 どくの ヘドロと どろも。 オリジナルは ゲームほんらいの みためです。	rac1/modern_menu/rows_effects.rs:175		T5 [b137 L: the Lava row also switches sludge and mud]

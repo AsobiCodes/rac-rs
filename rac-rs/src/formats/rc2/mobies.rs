@@ -58,45 +58,8 @@ pub fn moby_class_ram_part(ram: &[u8], hdr: usize, id: u32, first: usize, count:
 	last
 }
 
-/// R&C2 part table of the class at `hdr` (class header +0x2c = its offset in 16-byte rows from the header; `T`): `T + 2` is the
-/// u16 mask of the parts the class has, part `k`'s entry at `T + 4 + 4k` = [near start, near count, far start, far count] into the
-/// class packet table (pointer at class +0), k < 15. None when the class has no part table [C: SCES_516.07.c FUN_002a6890 area,
-/// scratch_rc2_pic/handoff2.md].
-fn part_table(ram: &[u8], hdr: usize) -> Option<usize> {
-	let t = hdr + *ram.get(hdr + 0x2c)? as usize * 0x10;
-	(*ram.get(hdr + 0x2c)? != 0 && t + 0x40 <= ram.len()).then_some(t)
-}
-
-/// One part of a class: its bit in a moby's part mask and its near-LOD packet range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Part {
-	pub bit: u32,
-	pub first: usize,
-	pub count: usize,
-}
-
-/// The parts of the class at `hdr` that have near packets (empty without a part table).
-pub fn parts(ram: &[u8], hdr: usize) -> Vec<Part> {
-	let Some(t) = part_table(ram, hdr) else { return Vec::new() };
-	let exist = u16::from_le_bytes([ram[t + 2], ram[t + 3]]) & 0x7fff;
-	(0..15u32).filter(|k| exist >> k & 1 != 0).filter_map(|k| {
-		let e = t + 4 + 4 * k as usize;
-		(ram[e + 1] != 0).then_some(Part { bit: k, first: ram[e] as usize, count: ram[e + 1] as usize })
-	}).collect()
-}
-
-/// A moby's part mask (record +0x7c) as the draw uses it: `0x8000 | 1 << k` is a piece (only part `k`), a positive mask is the
-/// intact moby (the base packets and every part whose bit is set). A piece keeps its bits unfiltered (retail draws part
-/// `max(raw & 0x7fff, 1)` without the T+2 filter, SCES_516.07.c 59937-59947: a part the class has no entry for draws nothing, and
-/// a bare 0x8000 means part 0, so a piece never falls back to the whole model); only positive masks are filtered by T+2 (the
-/// parts the class has). 0 for a class without parts and for a positive mask that names none (those draw the whole class).
-pub fn part_mask(ram: &[u8], hdr: usize, raw: u16) -> u16 {
-	let Some(t) = part_table(ram, hdr) else { return 0 };
-	if raw & 0x8000 != 0 {
-		return 0x8000 | (raw & 0x7fff).max(1);
-	}
-	raw & u16::from_le_bytes([ram[t + 2], ram[t + 3]]) & 0x7fff
-}
+mod part_table;
+pub use part_table::{Part, PartLods, PartTable, draw_units, part_mask, parts};
 
 /// The RAM addresses of the TEX0 words the game wrote into the AD texture slots of the class at `hdr` (the near packets, or the
 /// packets `first .. first + count` of `part`), with each word as it is now; untextured slots (-1) are left out. The game streams

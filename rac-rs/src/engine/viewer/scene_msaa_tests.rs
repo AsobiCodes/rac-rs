@@ -73,6 +73,10 @@ fn ms_sources() -> Vec<(&'static str, String)> {
 		("upscale motion", include_str!("upscale/motion.wgsl").to_string()),
 		("upscale slot", include_str!("upscale/slot_gpu.wgsl").to_string()),
 		("reshade passes", include_str!("gpu/reshade/passes.wgsl").to_string()),
+		("weapon effects", include_str!("wfx/wfx.wgsl").to_string()), // [b126]
+		("lava", crate::viewer::lavafx::SHADER.to_string()), // [b133] LV1 / LV3: the scene depth at the run's sample count
+		("rain", include_str!("rainfx/rain.wgsl").to_string()), // [b137] R: the soft depth at the run's sample count
+		("shield", include_str!("shieldfx.wgsl").to_string()), // [b137] S
 	]
 }
 
@@ -135,7 +139,7 @@ fn engine_shaders_validate_at_one_sample() {
 /// No engine shader with a multisampled texture is missing from `ms_sources` (a new one must be added there).
 #[test]
 fn every_multisampled_shader_is_listed() {
-	let listed = ["firebook.wgsl", "firefx.wgsl", "firefx_vol.wgsl", "firesim.wgsl", "firesim_step.wgsl", "gpu/reshade/passes.wgsl", "groundfire.wgsl", "metalcontact.rs", "post.rs", "underwater.rs", "upscale/motion.wgsl", "upscale/slot_gpu.wgsl", "volfog/soft.rs", "waterfx/shader.rs", "waterfx/shore_map.rs", "waterfx/skymap.rs", "scene_msaa.rs", "scene_msaa_tests.rs"];
+	let listed = ["firebook.wgsl", "firefx.wgsl", "firefx_vol.wgsl", "firesim.wgsl", "firesim_step.wgsl", "gpu/reshade/passes.wgsl", "groundfire.wgsl", "metalcontact.rs", "post.rs", "underwater.rs", "upscale/motion.wgsl", "upscale/slot_gpu.wgsl", "volfog/soft.rs", "waterfx/shader.rs", "waterfx/shore_map.rs", "waterfx/skymap.rs", "scene_msaa.rs", "scene_msaa_tests.rs", "wfx/wfx.wgsl", "partfx/pre_depth.rs", "groundfx/layer/replay.rs", "lavafx/lavafx.wgsl", "rainfx/rain.wgsl", "shieldfx.wgsl"]; // [b126] pre_depth and [b128] the blend replay pick their own source by the sample count (their own tests)
 	let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/engine/viewer");
 	let mut found = Vec::new();
 	let mut stack = vec![root.clone()];

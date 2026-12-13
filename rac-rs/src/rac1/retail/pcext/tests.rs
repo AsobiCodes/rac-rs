@@ -60,7 +60,7 @@ fn title_value(sec: usize, label: u32) -> Option<u32> {
 #[test]
 fn eudora_text_rows_and_persistence() {
 	// The renderer flags (GFX, FULLSCREEN) are global: the tests that sync take turns.
-	let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); // the one test lock (also `pcopts::globals_guard`)
+	let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); super::ui_bridge::ui_bridge_tests::reset_globals(); let _ = crate::retail::binds::take_changes_kbm(); // the one test lock (also `pcopts::globals_guard`); then no option or key-binding change an earlier test left (a left-over one makes `sync` write the file)
 	let Some(dir) = state_dir("fg1/4_0159") else { return };
 	let mut m = ee_oracle::Machine::load(&dir);
 	ee_game::register();
@@ -169,7 +169,7 @@ fn eudora_text_rows_and_persistence() {
 fn eudora_debug_mode_row() {
 	use super::super::{debugkeys, devtools, pcctl};
 	use winit::keyboard::KeyCode as K;
-	let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); // the one test lock (also `pcopts::globals_guard`)
+	let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); super::ui_bridge::ui_bridge_tests::reset_globals(); let _ = crate::retail::binds::take_changes_kbm(); // the one test lock (also `pcopts::globals_guard`); then no option or key-binding change an earlier test left (a left-over one makes `sync` write the file)
 	let Some(dir) = state_dir("fg1/4_0159") else { return };
 	let env = ["RAC_DEV_TOOLS", "RAC_DEBUG_KEYS"].iter().any(|n| std::env::var(n).is_ok_and(|v| v == "1"));
 	let quads = || {

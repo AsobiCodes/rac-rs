@@ -13,6 +13,8 @@ pub(super) const DRAW_FLAGS: u32 = 0xf << 16;
 
 /// The metal shading (included in the level `SHADER`); RAC_METAL_WGSL=<file> replaces it at start-up (`with_override`).
 pub(super) const METAL_WGSL: &str = include_str!("metalfx.wgsl");
+/// [PC] b119 M find-out counters (RAC_METAL_DIAG, default off).
+pub(in crate::viewer) mod diag;
 
 /// The level shader with the metal part read from RAC_METAL_WGSL (dev tuning without a rebuild); unset or unreadable = built in.
 pub(super) fn with_override(src: String) -> String {
@@ -48,10 +50,35 @@ pub(super) fn texture_flag(t: Option<&Texture>) -> u32 {
 	if crate::pack::get().metal_textures.is_empty() { return 0; }
 	let Some(t) = t else { return 0; };
 	if t.w.checked_mul(t.h) != Some(t.rgba.len()) { return 0; }
+	metal_word(texture_hash(t))
+}
+
+/// [b138 SH] A scene slot's metal word and ice mark with ONE texture hash (`texture_flag` | `ice_flag` hashed every texture twice).
+pub(super) fn slot_flags(t: Option<&Texture>) -> u32 {
+	let pack = crate::pack::get();
+	let Some(t) = t else { return 0 };
+	if (pack.metal_textures.is_empty() && pack.ice_textures.is_empty()) || t.w.checked_mul(t.h) != Some(t.rgba.len()) { return 0 }
 	let id = texture_hash(t);
+	(if pack.metal_textures.is_empty() { 0 } else { metal_word(id) }) | ice_word(id)
+}
+
+fn ice_word(id: u64) -> u32 {
+	if crate::pack::get().ice_textures.binary_search(&id).is_ok() { SUBDUED_FLAG } else { 0 }
+}
+
+fn metal_word(id: u64) -> u32 {
 	let Ok(row) = crate::pack::get().metal_textures.binary_search_by_key(&id, |r| r.0) else { return 0; };
 	let kind = u32::from(crate::pack::get().metal_textures[row].1 & 3) << KIND_SHIFT;
 	DRAW_FLAG | kind | if crate::pack::get().metal_subdued_textures.binary_search(&id).is_ok() { SUBDUED_FLAG } else { 0 }
+}
+
+/// [PC] The frozen-lake mark of a draw (`Pack::ice_textures`, icefx/frozen.wgsl `frozen_look`): the subdued bit alone, without the metal
+/// flag (`metal_look` ignores it, the shader tests `(i.metal & 3) == 2`). 0 for a texture the pack does not list.
+pub(super) fn ice_flag(t: Option<&Texture>) -> u32 {
+	let ice = crate::pack::get().ice_textures;
+	let Some(t) = t else { return 0 };
+	if ice.is_empty() || t.w.checked_mul(t.h) != Some(t.rgba.len()) { return 0 }
+	ice_word(texture_hash(t))
 }
 
 /// Mark each static world draw by its original texture slot; mip and wrap bits are preserved.

@@ -256,13 +256,20 @@ impl Gpu {
 	/// (0..`MAX_MIRRORS`); each has its own uniform buffer, as all passes of a frame go in one submit.
 	#[allow(clippy::too_many_arguments)]
 	pub(super) fn draw_mirror(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, u: &Uniforms, h: f32, k: usize, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>) {
-		self.draw_mirror_with(enc, scene, u, (h, h), &self.mirror[k], target, ties, "water mirror");
+		let scis = self.waterfx.mirror_scissor(target.0); // [PC] perf (build 118 C4): only what fs_water's mirror taps can reach
+		self.mirror_copy(enc, scene, u, (h, h), &self.mirror[k], target, ties, ("water mirror", scis));
 	}
 
 	/// `draw_mirror` with the uniforms `with` (the metal planar floor reflection, metalplanar.rs, has its own); `label` names the pass;
 	/// `(h, clip)`: the mirror plane's height and the clip plane's (`mirrored_clip`).
 	#[allow(clippy::too_many_arguments)]
-	pub(super) fn draw_mirror_with(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, u: &Uniforms, (h, clip): (f32, f32), with: &Mirror, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>, label: &'static str) {
+	pub(super) fn draw_mirror_with(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, u: &Uniforms, (h, clip): (f32, f32), with: &Mirror, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>, (label, scis): (&'static str, Option<[u32; 4]>)) {
+		self.mirror_copy(enc, scene, u, (h, clip), with, target, ties, (label, scis));
+	}
+
+	/// `draw_mirror_with` cut to the scissor `scis` (x, y, w, h; `None` = the whole target).
+	#[allow(clippy::too_many_arguments)]
+	fn mirror_copy(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, u: &Uniforms, (h, clip): (f32, f32), with: &Mirror, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>, (label, scis): (&'static str, Option<[u32; 4]>)) {
 		let mut mu = *u;
 		mu.view_proj = mirrored_clip(&u.view_proj, h, clip);
 		for r in 0..4 {
@@ -270,7 +277,7 @@ impl Gpu {
 		}
 		mu.eye[2] = 2.0 * h - u.eye[2];
 		let live = scene.props_live_draws(|_| true); // [PC] speed (props_live.rs): the dead slots out of the mirror's props draws
-		self.draw_copy(enc, scene, with, &mu, target, ties, Some(label), Part::All(&live));
+		self.draw_copy(enc, scene, with, &mu, target, ties, (Some(label), scis), Part::All(&live));
 	}
 
 	/// The water bed: the level as the camera sees it, without its water (sky, world, ties, tfrags, hero, mobies), into
@@ -288,15 +295,18 @@ impl Gpu {
 		// [PC] The hero (the marker batch, drawn in the second pass) stays out of the shore map too: as ground at the surface he
 		// calmed the sea for SHORE_D1 round him wherever no bed is seen, so no wave ever reached him (Pokitaru, user 2026-10-24).
 		let split = split.or_else(|| (scene.marker_shown && self.waterfx.shore_split()).then(|| (if scene.props_shown { scene.props_live_draws(|_| true) } else { Vec::new() }, Vec::new())));
+		// [PC] perf (build 118 C4): the bed cut to the water's rectangle (`waterfx/scissor.rs`; full on a geometric sea, whose shore
+		// map reads all of it); the first pass of a split bed stays whole.
+		let scis = self.waterfx.bed_scissor(target.0);
 		match &split {
 			Some((still, moving)) => {
-				self.draw_copy(enc, scene, &self.bed, u, target, ties, None, Part::Still(still));
+				self.draw_copy(enc, scene, &self.bed, u, target, ties, (None, None), Part::Still(still));
 				self.waterfx.sea_waves(enc);
-				self.draw_copy(enc, scene, &self.bed, u, target, ties, None, Part::Moving(moving));
+				self.draw_copy(enc, scene, &self.bed, u, target, ties, (None, scis), Part::Moving(moving));
 			}
 			None => {
 				let live = scene.props_live_draws(|_| true);
-				self.draw_copy(enc, scene, &self.bed, u, target, ties, None, Part::All(&live));
+				self.draw_copy(enc, scene, &self.bed, u, target, ties, (None, scis), Part::All(&live));
 				self.waterfx.sea_waves(enc);
 			}
 		}
@@ -305,7 +315,7 @@ impl Gpu {
 	/// The level drawn again with the uniforms `mu` (through `with`'s buffer); `mirror`: the view is mirrored (winding flips);
 	/// `part`: all of it, or the bed in two passes (`draw_bed`).
 	#[allow(clippy::too_many_arguments)]
-	fn draw_copy(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, with: &Mirror, mu: &Uniforms, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>, mirror: Option<&'static str>, part: Part) {
+	fn draw_copy(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, with: &Mirror, mu: &Uniforms, target: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), ties: Option<&super::bindless::Runs>, (mirror, scis): (Option<&'static str>, Option<[u32; 4]>), part: Part) {
 		let (mirror, label) = (mirror.is_some(), mirror.unwrap_or("water bed"));
 		let mut mu = *mu;
 		mu.keep_tail[0] = 1.0; // [PC] #29: no blend pass here, so a moby's tail texels stay opaque as before (the shader's `fs`)
@@ -329,6 +339,7 @@ impl Gpu {
 			multiview_mask: None,
 		});
 		pass.set_bind_group(0, &with.bind, &[]);
+		if let Some([x, y, w, h]) = scis { pass.set_scissor_rect(x, y, w, h); } // [PC] perf C4 (`waterfx/scissor.rs`)
 		// The mirror flips the winding: front-face culling becomes back-face culling and back.
 		let flip = |c: u8| if mirror { 2 - c as usize } else { c as usize - 1 };
 		if first && !probe("sky") {

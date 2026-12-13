@@ -38,7 +38,7 @@ impl App {
 			if pause_host::up() {
 				pause_host::set_up(false); // the style was switched to Classic while the page was up
 			}
-			return;
+			return; // the F6 badge's page flag is written once per frame by `frame_ui` after every page producer
 		}
 		let lang = self.modern_lang(); // the game's language (host/modern_lang.rs), not the PC settings'
 		if let Some(t) = self.ui_text.as_mut() {
@@ -78,7 +78,13 @@ fn pause_scene(r: &crate::retail::Retail, text: &crate::frontend::Text, lang: us
 		pause_host::close_ach();
 		let hold = crate::modern_menu::hide::closing_hold(crate::modern_menu::hide::Screen::Pause, r.menu_closing(), r.shown_field());
 		pause_host::set_up(was_up && hold);
-		return pause_host::up().then(Vec::new);
+		// [b139 MF2 R78] While retail's own pause backdrop is still the picture (the menu mode presents it), the last modern scene stays up
+		// instead of an empty page (R&C2's `screens_hold::keep`; rules in the engine `ui::page_hold`).
+		let lag = r.menu_presents();
+		if std::env::var_os("RAC_MF2_LOG").is_some() {
+			eprintln!("mf2: field {} up {} hold {} presents {} paused {}", r.shown_field(), pause_host::up(), hold, lag, r.paused());
+		}
+		return pause_host::up().then(|| if lag { pause_host::repeat() } else { Vec::new() });
 	};
 	let strings = Strings(text);
 	let v = view(lm.menu, &strings);

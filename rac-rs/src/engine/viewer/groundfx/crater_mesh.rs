@@ -62,7 +62,7 @@ fn bary(p: &[[f32; 3]; 3], x: f32, y: f32) -> Option<[f32; 3]> {
 /// The ground under crater `c` over `surf`'s listed ground ([b91] K m2: all of it, as the source's; [b90] K1: the ONE rule of
 /// ground_crater.rs `fit`, which the source also runs before it makes a crater, so the collision dents only what this mesh shows).
 pub fn fit(surf: &Surface, c: &Crater) -> Option<Hole> {
-	ground_crater::fit(&|p| surf.under(p), c)
+	ground_crater::fit(&|p| surf.under_open(p), c)
 }
 
 /// The uniform rows of `list`: row 0 = (count, MAX_DEPTH, 0, 0), per crater (x, y, plane z, R) and (D, hole radius, gx, gy).
@@ -833,6 +833,26 @@ mod tests {
 		assert!((a.d / a.r - 0.4 / 1.6).abs() < 1e-4, "the same shape: {a:?}");
 		assert_eq!(fit(&s, &a).expect("fits").r, a.r, "the mesh cuts the whole accepted radius");
 		assert!(ground_crater::accept(&under, Crater::sized([7.9, 0.0, 0.0], 1.6, 0.4).unwrap()).is_none(), "off the sand: no crater");
+	}
+
+	/// [b132 K] A path decal 2 cm over the sand (PFD find a: a crater accepted at full size showed the ground below the decal): the
+	/// accept through `under_open` refuses a crater centred on it, shrinks one beside it, keeps one clear of it; the mesh's `fit` agrees.
+	#[test]
+	fn accept_refuses_and_shrinks_at_a_decal_over_the_sand_and_keeps_open_sand() {
+		let mut s = sand(0.0);
+		let z = 0.02;
+		// A decal strip x -1..1 over the whole y range of the sand.
+		let n = s.mark_over([[[-1.0, -8.0, z], [1.0, -8.0, z], [1.0, 8.0, z]], [[-1.0, -8.0, z], [1.0, 8.0, z], [-1.0, 8.0, z]]].into_iter());
+		assert_eq!(n, 2);
+		let under = |p: [f32; 3]| s.under_open(p);
+		assert!(ground_crater::accept(&under, Crater::sized([0.0, 0.0, 0.0], 1.6, 0.4).unwrap()).is_none(), "centred on the decal: refused");
+		let beside = Crater::sized([2.2, 0.0, 0.0], 1.6, 0.4).unwrap();
+		let a = ground_crater::accept(&under, beside).expect("shrunk beside the decal");
+		assert!(a.r < beside.r - 0.1, "{a:?}");
+		assert_eq!(fit(&s, &a).expect("fits").r, a.r, "the mesh cuts the whole accepted radius");
+		let clear = Crater::sized([5.0, 0.0, 0.0], 1.6, 0.4).unwrap();
+		let a = ground_crater::accept(&under, clear).expect("open sand");
+		assert_eq!((a.at, a.r, a.d), (clear.at, clear.r, clear.d), "unchanged away from the decal");
 	}
 
 	#[test]

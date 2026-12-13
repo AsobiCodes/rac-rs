@@ -26,7 +26,9 @@ pub(super) const INVERT: [[u32; 6]; 2] = [[0x4fa2, 0x15ede0, 0x4fa5, 0x4fa4, 0, 
 fn invert_addr(mem: &mut Mem, k: u32) -> Option<u32> {
 	let want = INVERT[k as usize];
 	let rec = TAB + 24 * k;
-	want.iter().zip(0u32..).all(|(&w, i)| mem.rd32(rec + 4 * i) == w).then_some(want[1])
+	// Japan: the record holds the disc's text ids and the moved core address (text_ids_jp.rs, disc::va); the write goes to the address it holds.
+	let disc = |i: u32, w: u32| if i == 1 { crate::retail::disc::va(w) } else { crate::retail::disc::tid_disc(w) };
+	want.iter().zip(0u32..).all(|(&w, i)| mem.rd32(rec + 4 * i) == disc(i, w)).then_some(disc(1, want[1]))
 }
 
 /// Worker, from `ui_bridge::other`: row `id` set to `v`. Some(true) = the options file changed (save), Some(false) = applied or
@@ -54,6 +56,8 @@ pub(super) fn set(mem: &mut Mem, s: &mut St, id: &str, v: i32) -> Option<bool> {
 		}
 		"cratercoll" => rac_engine::ground_tune::set_coll_from_ui(&mut s.opts, on), // [b88 D3a]
 		"surfdetail" => rac_engine::detail_option::set_from_ui(&mut s.opts, v), // [b104 BM-1] Surface detail
+		"lavalook" => rac_engine::lava_option::set_from_ui(&mut s.opts, v), // [b133 LV2] Lava
+		"weaponfx" => rac_engine::wfx_option::set_from_ui(&mut s.opts, v), // [b126 O] Weapon effects (R&C1 has the row since b133; greyed out under Lighting Classic: modern_menu/rows_effects.rs)
 		"upscaler" => upscale_choice::set_kind(&mut s.opts, v),
 		"upscale_q" => upscale_choice::set_quality(&mut s.opts, v),
 		"framegen" => rac_engine::viewer::fgen_choice::set(&mut s.opts, v),
@@ -98,6 +102,8 @@ pub(super) fn publish(mem: &mut Mem, v: &mut Vec<(&'static str, i32)>) {
 		("snow", rac_engine::snow_option::setting() as i32),
 		("cratercoll", rac_engine::ground_tune::get().crater_coll as i32),
 		("surfdetail", rac_engine::detail_option::setting() as i32),
+		("lavalook", rac_engine::lava_option::setting()),
+		("weaponfx", rac_engine::wfx_option::setting()),
 		("upscaler", upscale_choice::kind() as i32),
 		("upscale_q", upscale_choice::quality() as i32),
 		("framegen", rac_engine::viewer::fgen_follow::shown_now() as i32), // lane fglive: what fits the Upscaler (Off while not)

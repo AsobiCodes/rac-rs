@@ -437,7 +437,7 @@ fn scan_prepare_in(src: &str, rel: &str, inherited: &dyn Fn(&str) -> bool) -> Sc
 		map.extend(call_spans(&code, &[G_MAPPER], &|i, n| is_method(i) && real(i, n)));
 	}
 	let gmap = call_spans(&code, &[G_MAPPER], &|i, n| !(method_file && is_method(i)) && real(i, n));
-	let (pick, hands) = (call_spans(&code, &["pick"], &real), call_spans(&code, &["hands"], &real));
+	let (pick, hands) = (call_spans(&code, &["pick", "pick3"], &real), call_spans(&code, &["hands"], &real));
 	// `at` maps only where the file says so: a `let at = |..| .. va(..)` closure on one line.
 	let at_maps = (0..code.len()).filter(|&p| starts(&code, p, "let at = |") && (p == 0 || !is_id(code[p - 1]))).any(|p| {
 		let line_end = code[p..].iter().position(|&x| x == '\n').map_or(code.len(), |q| p + q);
@@ -498,7 +498,10 @@ fn scan_prepared(s: &Scanned, hand_routed: &dyn Fn(&str) -> bool) -> Vec<Hit> {
 	let c = &s.code;
 	let has = |n: &str| s.items.iter().any(|o| o.name == n);
 	// F6: an `X_USA` item is skipped only where its PAL twin `X` is in the same file (or is listed in `LONE_USA`); any other lone `_USA` is scanned.
-	let twinned = |name: &str| name.strip_suffix("_USA").is_some_and(|b| s.lone_usa.contains(&name) || has(b)) || has(&format!("{name}_USA"));
+	// J1F: an `X_JP` item (the Japan twin, rc1/tools/gen_jp_twins.py) is skipped where `X` is in the same file, as `X_USA`.
+	let twinned = |name: &str| {
+		name.strip_suffix("_USA").is_some_and(|b| s.lone_usa.contains(&name) || has(b)) || name.strip_suffix("_JP").is_some_and(has) || has(&format!("{name}_USA"))
+	};
 	let mut out = Vec::new();
 	let mut i = 0;
 	while i + 2 < c.len() {
@@ -526,13 +529,16 @@ fn bad_picks(src: &str) -> (usize, Vec<String>) {
 	let (mut n, mut bad) = (0, Vec::new());
 	let mut i = 0;
 	while i < c.len() {
-		if starts(&c, i, "disc::pick(") && (i == 0 || !is_id(c[i - 1])) {
+		let three = starts(&c, i, "disc::pick3(");
+		if (three || starts(&c, i, "disc::pick(")) && (i == 0 || !is_id(c[i - 1])) {
 			n += 1;
-			let open = i + 10;
+			let open = i + if three { 11 } else { 10 };
 			let args: String = c[open + 1..close_of(&c, open) - 1].iter().collect();
 			let parts: Vec<&str> = args.split(',').map(str::trim).collect();
 			let name = |s: &str| s.trim_start_matches(['&', '*', ' ']).rsplit("::").next().unwrap_or("").to_string();
-			if parts.len() != 2 || name(parts[1]) != format!("{}_USA", name(parts[0])) {
+			// J1F: `disc::pick3(&A, &A_USA, &A_JP)` takes the Japan twin third.
+			let jp_ok = !three || parts.get(2).is_some_and(|p| name(p) == format!("{}_JP", name(parts[0])));
+			if parts.len() != if three { 3 } else { 2 } || name(parts[1]) != format!("{}_USA", name(parts[0])) || !jp_ok {
 				bad.push(args.clone());
 			}
 		}
@@ -579,7 +585,7 @@ fn source_files() -> Vec<(String, String)> {
 		.filter_map(|p| {
 			let rel = scan_rel(&p.strip_prefix(src).unwrap().to_string_lossy().replace('\\', "/"))?;
 			let name = rel.rsplit('/').next().unwrap().to_string();
-			let skip = matches!(name.as_str(), "disc_map.rs" | "disc_hands.rs" | "disc_proven.rs" | "disc_guard_tests.rs" | "disc.rs" | "tests.rs")
+			let skip = matches!(name.as_str(), "disc_map.rs" | "disc_hands.rs" | "disc_map_jp.rs" | "disc_hands_jp.rs" | "disc_hands_jp_changed.rs" | "disc_proven.rs" | "disc_guard_tests.rs" | "disc.rs" | "tests.rs")
 				|| name.ends_with("_tests.rs")
 				|| rel.split('/').any(|c| c.ends_with("_tests")); // the split's test folders (rac1/engine_tests, format_tests)
 			(!skip).then(|| (rel, std::fs::read_to_string(&p).unwrap_or_default()))
@@ -620,11 +626,12 @@ const ALLOWED: &[(&str, &str, usize, Why)] = &[
 	("game/transit.rs", "RIBBON_B", 3, Other("RGBA colour words of the ship ribbon written with leading zeros (0x0020_58b0), not addresses")),
 	("toc/files.rs", "FONT_TABLES", 3, Other("file offsets into the boot ELF; the USA boot executable is read with a +0x80 shift and its 3 font tables are byte-equal to the PAL ones (tools/addr/font.py)")),
 	("ocean.rs", "ARIDIA", 10, Other("descriptor addresses are read with va_level(level.id, ..) in Desc::read / elf_at (ocean.rs lines 171-179); the image_base fields are core addresses")),
-	("omni_spawn.rs", "UMBRIS_SNAPSHOT_PAL", 1, Other("read only on the PAL disc: mission_pairs returns Pair::Unknown (= refused) for Umbris on USA")),
-	("omni_spawn.rs", "RILGAR_ROWLESS_PAL", 3, Other("PAL Rilgar update functions (moby +0x74); mission_unread is false on USA, so USA keeps the row rules (note rc1_moby_mission_slot.md)")),
+	("retail/devtools_board.rs", "BOARD_PAL", 1, Other("test-only enter-ship word: written only through disc::va(BOARD_PAL) (devtools_board.rs board_word), JP twin 0x15f710 pinned by its unit test")),
+	("omni_spawn.rs", "UMBRIS_SNAPSHOT_PAL", 1, Other("read only on the PAL disc: mission_pairs returns Pair::Unknown (= refused) for Umbris on USA and JAPAN (plan passes usa || jp)")),
+	("omni_spawn.rs", "RILGAR_ROWLESS_PAL", 3, Other("PAL Rilgar update functions (moby +0x74); mission_unread is false on USA and JAPAN, so they keep the row rules (note rc1_moby_mission_slot.md)")),
 	("ocean.rs", "GAP", 1, Other("compared with a PAL address only on the PAL path; elf_at returns through ov_bytes before it on the USA disc")),
 	("ocean.rs", "KERWAN", 4, Other("descriptor addresses are read with va_level(level.id, ..) in Desc::read / elf_at (ocean.rs lines 171-179); the image_base fields are core addresses")),
-	("omni_bind.rs", "RAC1", 4, Other("R&C1's mod-host words (engine split; dev s138 had them as omni consts): exit_word / mode_word are read only as (g.va)(..) in the engine's omni events.rs / draw_w2s.rs, exe_data_end is the edge inside native_host::relocate_in (below it the executable addresses are equal on both discs), seg_record only the argument of relocate_in(usa, level, ..)")),
+	("omni_bind.rs", "RAC1_BASE", 4, Other("R&C1's mod-host words (engine split; dev s138 had them as omni consts): exit_word / mode_word are read only as (g.va)(..) in the engine's omni events.rs / draw_w2s.rs, exe_data_end is the edge inside native_host::relocate_in (below it the executable addresses are equal on both discs), seg_record only the argument of relocate_in(usa, level, ..)")),
 	("omni_spawn.rs", "FN_CREATE", 1, Other("a binding function number (rac1_funcs.txt): resolved per disc and level by omni::funcs::resolve in call(), never read as an address")),
 	("omni_spawn.rs", "FN_DELETE", 1, Other("a binding function number (rac1_funcs.txt): resolved per disc and level by omni::funcs::resolve in call(), never read as an address")),
 	("omni_spawn.rs", "REF_FRAME", 1, Other("an omni window reference (the mods' data reference numbering): read only through real() = omni::window::translate_ram(usa(), level, ..), which maps it to the running disc and level")),
@@ -634,7 +641,6 @@ const ALLOWED: &[(&str, &str, usize, Why)] = &[
 	("retail/debugkeys.rs", "SCAN_HI", 1, Other("debug-key RAM search window, a scan over RAM with no address meaning; covers both discs images")),
 	("retail/debugkeys.rs", "SCAN_LO", 1, Other("debug-key RAM search window, a scan over RAM with no address meaning; covers both discs images")),
 	("retail/efx_draw.rs", "SLOT_TABLE", 1, ViaVa),
-	("retail/efx_own.rs", "expr", 1, Core),
 	("retail/free_water.rs", "COL", 1, ViaVa),
 	("retail/free_water.rs", "COUNTS", 1, ViaVa),
 	("retail/free_water.rs", "FIX_ADD", 1, ViaVa),
@@ -653,8 +659,7 @@ const ALLOWED: &[(&str, &str, usize, Why)] = &[
 	("retail/fast_travel.rs", "FADE", 1, ViaVa),
 	("retail/fast_travel.rs", "MODE", 1, ViaVa),
 	("retail/fast_travel.rs", "TICK", 1, ViaVa),
-	("retail/front_end.rs", "expr", 3, Core),
-	("retail/fx_queue.rs", "expr", 5, Core),
+	("retail/front_end.rs", "PRESS", 1, ViaVa), // [gaps2] PAL Press Start word; JP takes the explicit twin PRESS_JP (front_end.rs press_word)
 	("gscap.rs", "expr", 6, Other("0x3fffff is the 4 MB GS local-memory mask (22 bit), not an EE address")),
 	("gscap/draw.rs", "N", 2, Other("0x3fffff is the 4 MB GS local-memory mask (22 bit), not an EE address")),
 	("gscap/draw.rs", "expr", 1, Other("0x3fffff is the 4 MB GS local-memory mask (22 bit), not an EE address")),
@@ -662,7 +667,6 @@ const ALLOWED: &[(&str, &str, usize, Why)] = &[
 	("retail/modcam.rs", "MARKER_SLOT", 1, ViaVa),
 	("retail/mouse_menu.rs", "FRONT_PAGE_PTR", 1, ViaVa),
 	("retail/oldsim.rs", "FRAME_COUNTER", 1, ViaVa),
-	("retail/oldsim.rs", "expr", 3, Core),
 	("retail/pcctl.rs", "MENU_MODE", 1, ViaVa),
 	("retail/pcext/camopts.rs", "MENU_MODE", 1, ViaVa),
 	("retail/pcext/camopts.rs", "RATE_SCAN", 2, Other("content search for the three retail turn-rate words; the table lies at PAL 0x161d70..0x1626e8 on every level, far inside the window on both discs; 0x15ef00 is the first overlay address of both discs")),
@@ -685,25 +689,26 @@ const ALLOWED: &[(&str, &str, usize, Why)] = &[
 	("retail/queue_b.rs", "COUNT_B", 1, Core),
 	("retail/queue_b.rs", "DRAW_FLAGS", 1, Core),
 	("retail/queue_b.rs", "PASS_2D", 1, ViaVa),
-	("retail/queue_b.rs", "expr", 4, Other("0x166c00 is gp (reginfo ri_gp_value, the same on the USA disc); 0x15ef00..0x300000 is a range test of a word read from RAM (is it an overlay pointer), the arc tables lie below 0x1f0000")),
+	("retail/queue_b.rs", "expr", 3, Other("0x166c00 is gp (reginfo ri_gp_value, the same on the USA disc; JP 0x166d00 via `run_gp`); 0x15ef00..0x300000 is a range test of a word read from RAM (is it an overlay pointer), the arc tables lie below 0x1f0000")),
 	("retail/queue_fxa.rs", "BOLT_FN", 1, ViaVa),
-	("retail/queue_fxa.rs", "GP", 1, Other("gp is 0x166c00 on both discs (ri_gp_value of both boot ELFs); the offsets added are the running USA function own lwc1 words")),
-	("retail/queue_fxa.rs", "expr", 3, Other("0x170000 only splits the camera vector (0x167540) from the corner table (0x1d1c80), both read from the running USA code; far from the split; 0x15ef00 starts a range test of a word read from RAM (is it an overlay pointer)")),
+	("retail/queue_fxa.rs", "GP", 1, Other("gp is 0x166c00 on PAL and USA (JP +0x100: run_gp) (ri_gp_value of both boot ELFs); the offsets added are the running USA function own lwc1 words")),
+	("retail/queue_fxa.rs", "expr", 2, Other("0x170000 only splits the camera vector (0x167540) from the corner table (0x1d1c80), both read from the running USA code; far from the split; 0x15ef00 starts a range test of a word read from RAM (is it an overlay pointer)")),
 	("retail/queue_fxb.rs", "GP", 1, Other("gp is 0x166c00 on both discs (ri_gp_value of both boot ELFs); every use adds a fixed offset and maps it with va(GP - ..) or sits in the PAL / _USA Cfg tables (tools/addr/twins.py)")),
 	("retail/queue_q1.rs", "STRIP_DRAW", 1, ViaVa),
-	("retail/queue_q1.rs", "expr", 5, Other("0x15f4xx are core counters (same on both discs), 0x166c00 is gp (same on the USA disc, reginfo ri_gp_value)")),
-	("retail/queue_q2.rs", "expr", 5, Other("0x166c00 is gp (same on the USA disc); 0x170000 only splits the camera vector from the corner table, both read from the running USA code, far from the split; 0x15ef00 starts a range test of a word read from RAM (is it an overlay pointer)")),
-	("retail/queue_story.rs", "expr", 2, Core),
+	("retail/queue_q1.rs", "expr", 1, Other("0x15f4xx are core counters (same on both discs), 0x166c00 is gp (same on the USA disc, reginfo ri_gp_value)")),
+	("retail/queue_q2.rs", "expr", 4, Other("0x166c00 is gp (same on the USA disc); 0x170000 only splits the camera vector from the corner table, both read from the running USA code, far from the split; 0x15ef00 starts a range test of a word read from RAM (is it an overlay pointer)")),
 	("retail/ram_globals.rs", "NO_PRESENT", 1, ViaVa),
 	("retail/shipmouse.rs", "GAME_MODE", 1, ViaVa),
-	("retail/snapshot.rs", "expr", 4, Core),
 	("retail/strafe.rs", "GAME_MODE", 1, ViaVa),
 	("retail/title_boot.rs", "FRONT_MODE", 1, ViaVa),
 	("retail/title_boot.rs", "PAGE_QUIT", 1, ViaVa),
 	("retail/title_boot.rs", "REQ_FLAG", 1, ViaVa),
 	("retail/title_boot.rs", "REQ_LEVEL", 1, ViaVa),
-	("retail/warp.rs", "expr", 8, Other("0x1f0000..0x280000 is a content-hash window of RAM (no address meaning), 0x166c00 / 0x166c40 are gp values, 0x15f424 / 0x15f3fc core counters, 0x308000 / 0x2058b0 colours")),
-	("retail/wheel_mouse.rs", "ELEM_PAL", 19, Other("per-disc table: fade_byte reads ELEM_PAL only when disc::usa() is false; the USA disc takes the twin table ELEM_USA (each disc's HUD element array per level, omni/tests.rs)")),
+	("retail/warp.rs", "expr", 6, Other("0x1f0000..0x280000 is a content-hash window of RAM (no address meaning), 0x166c00 / 0x166c40 are gp values, 0x308000 / 0x2058b0 colours")),
+	("retail/modcam/lvs_jp.rs", "LVS_JP", 133, Other("per-disc table: the JAPAN twin of modcam.rs LVS, moved out of modcam.rs for its size cap; read only through pick3 on the JP disc")),
+	("omni_jp_data.rs", "REF_EXE_END", 1, Other("the PAL / USA executable end of the native mods' reference numbering: an edge in the JP data map composition, never read as a RAM address")),
+	("retail/wheel_mouse.rs", "ELEM_JP", 19, Other("per-disc table: the JAPAN disc's HUD element array per level, read by fade_byte only on the JP disc (PAL takes ELEM_PAL, USA ELEM_USA)")),
+	("retail/wheel_mouse.rs", "ELEM_PAL", 19, Other("per-disc table: fade_byte reads ELEM_PAL only on the PAL disc; the USA disc takes the twin table ELEM_USA, the JAPAN disc ELEM_JP (each disc's HUD element array per level, omni/tests.rs)")),
 	("retail/wheel_mouse.rs", "ELEM_USA", 19, Other("per-disc table: the USA disc's HUD element array per level, read by fade_byte only when disc::usa() is true (PAL takes ELEM_PAL)")),
 	("shipgloss.rs", "COLOURS", 1, Via(&["u32_at", "vecs"])),
 	("shipgloss.rs", "COUNTS", 1, Via(&["u32_at", "vecs"])),
@@ -1065,7 +1070,7 @@ fn twinned_tables_are_only_used_through_pick() {
 	for (rel, s) in &files {
 		for o in s.items.iter().filter(|o| !o.name.ends_with("_USA") && s.items.iter().any(|t| t.name == format!("{}_USA", o.name))) {
 			pairs += 1;
-			for name in [o.name.clone(), format!("{}_USA", o.name)] {
+			for name in [o.name.clone(), format!("{}_USA", o.name), format!("{}_JP", o.name)] {
 				for (f, l) in unwrapped_uses(&files, rel, &name, Wrap::Pick) {
 					leaks.push(format!("{f}:{l}: {name} (defined in {rel}) is used outside disc::pick"));
 				}

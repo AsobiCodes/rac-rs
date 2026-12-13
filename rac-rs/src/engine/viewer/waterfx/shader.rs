@@ -1229,10 +1229,10 @@ fn sludge(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: 
 		return finish(c, lava(c, p, view, dist, fp, jit, uv0), false);
 	}
 	if (fw < -3.5 && fw > -4.5) {
-		return finish(c, mud(c, p, view, dist, fp, uv0), false);
+		return finish(c, mud_x(c, p, view, dist, fp, jit, uv0, w.flows[slot].x), false);
 	}
 	if (fw < -4.5 && fw > -5.5) {
-		return finish(c, sludge(c, p, view, dist, fp, jit, uv0), false);
+		return finish(c, sludge_x(c, p, view, dist, fp, jit, uv0, w.flows[slot].x), false);
 	}
 	let phased = fw < -2.5;
 	// Flowing water (a river's scrolling texture, `WaterFx::strip_flows`): the ripples and caustics drift downstream with it.

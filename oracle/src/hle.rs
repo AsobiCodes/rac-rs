@@ -2,7 +2,7 @@
 
 use crate::cpu::Cpu;
 
-const VBCOUNT: u32 = 0x15ed48;
+// R&C1 core data words (VBCOUNT, cdvd / 989snd clients, ...) come from `rc1core::c()` (the Japan disc moves them).
 /// IOP server struct of the level data cache module (sid 0x11).
 const IOP_CACHE: u32 = 0x1ef188;
 
@@ -74,7 +74,7 @@ impl Cpu {
                 if a0 == 3 && env_on!("ORACLE_TTY") {
                     let mut t = Vec::new();
                     for k in 0..0x100 {
-                        let c = self.mem.rd8(0x154a8c + k);
+                        let c = self.mem.rd8(crate::rc1core::c().tty + k);
                         if c == 0 {
                             break;
                         }
@@ -278,6 +278,15 @@ impl Cpu {
         }
     }
 
+    /// sceCdRead served: the game's cd command word moves to its result word and the busy / command words clear.
+    fn cd_done(&mut self) {
+        let k = crate::rc1core::c();
+        let cmd = self.mem.rd32(k.cd_cmd);
+        self.mem.wr32(k.cd_res, cmd);
+        self.mem.wr32(k.cd_busy, 0);
+        self.mem.wr32(k.cd_cmd, 0);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn rpc_reply(&mut self, client: u32, fno: u32, send: u32, ssize: u32, recv: u32, rsize: u32, end: u32, end_param: u32) {
         if env_on!("ORACLE_RPC") {
@@ -312,7 +321,7 @@ impl Cpu {
         // libcdvd N-command client (boot 0x121450 sceCdRead, 0x120b98 sceCdGetDiskType) and S-command client
         // (0x121630 sceCdGetError): the read completes at once, then the end callback 0x120788 -> 0x1206d8 runs
         // (result 0x131318 = command 0x131314, busy flag 0x1312f0 and command cleared; no user callback set).
-        if client == 0x132490 && fno == 1 {
+        if client == crate::rc1core::c().cd_client && fno == 1 {
             let (lba, n, buf) = (self.mem.rd32(send), self.mem.rd32(send + 4), self.mem.rd32(send + 8));
             let mode = self.mem.rd8(send + 0xe);
             if env_on!("ORACLE_RPC") {
@@ -322,20 +331,17 @@ impl Cpu {
                 self.stop = Some(format!("sceCdRead lba {lba:#x} sectors {n} mode {mode}: no disc image (ORACLE_ISO)"));
                 return;
             }
-            let cmd = self.mem.rd32(0x131314);
-            self.mem.wr32(0x131318, cmd);
-            self.mem.wr32(0x1312f0, 0);
-            self.mem.wr32(0x131314, 0);
+            self.cd_done();
             return;
         }
-        if client == 0x132490 && fno == 14 {
+        if client == crate::rc1core::c().cd_client && fno == 14 {
             self.mem.wr32(recv, 0x14);
             return;
         }
         // 989snd snd_BankLoadByLoc (boot 0x12df20 fno 3, async 0x12e088 fno 0x57): the reply is the bank's IOP
         // address, which the game only passes back in play commands (rac-rs plays from the level's own bank).
-        if client == 0x15ebe8 && (fno == 3 || fno == 0x57) {
-            let vb = self.mem.rd32(VBCOUNT);
+        if client == crate::rc1core::c().snd_bank_client && (fno == 3 || fno == 0x57) {
+            let vb = self.mem.rd32(crate::rc1core::c().vbcount);
             let arg = self.mem.rd32(send);
             let inner = self.snd.ensure(&self.iop, &self.mem.ram, self.cold.is_some(), vb);
             inner.advance_to(inner.vb);
@@ -354,7 +360,7 @@ impl Cpu {
             }
             return;
         }
-        if client == 0x132d08 && fno == 4 {
+        if client == crate::rc1core::c().cds_client && fno == 4 {
             self.mem.wr32(recv, 0);
             return;
         }
@@ -363,7 +369,7 @@ impl Cpu {
         // the send buffer = its argument words (none: send 0); the caller reads the result at recv + 4 (DAT_00133104).
         // fno 0x4d is the batch below. fno 0 = the module init 0x6918 and fno 42 = stream init {handlers, buffer bytes}
         // (boot FUN_0022c3e0; a savestate's driver had both applied before the save, `Inner::boot`).
-        if client == 0x15ebc0 && fno != 0x4d {
+        if client == crate::rc1core::c().snd_cmd_client && fno != 0x4d {
             self.snd_direct(fno, send, ssize, recv, rsize);
             return;
         }
@@ -376,10 +382,11 @@ impl Cpu {
         }
         let dbg = env_on!("ORACLE_SND");
         let trace = env_on!("ORACLE_SNDTRACE");
-        let vb = self.mem.rd32(VBCOUNT);
+        let vb = self.mem.rd32(crate::rc1core::c().vbcount);
         if send != 0 {
             let count = self.mem.rd32(send).min(n - 2);
-            let cbt = if send == self.mem.rd32(0x15eca0) { self.mem.rd32(0x15ecb0) } else { self.mem.rd32(0x15ecb4) };
+            let k = crate::rc1core::c();
+            let cbt = if send == self.mem.rd32(k.snd_send_a) { self.mem.rd32(k.snd_cbt_a) } else { self.mem.rd32(k.snd_cbt_b) };
             let mut p = send + 4;
             for k in 0..count {
                 let cid = self.mem.rd16(p) as i16;
@@ -408,8 +415,8 @@ impl Cpu {
                     // clears the busy word 0x137b00 and leaves error 0x137b10 = 0 when it is done (FUN_0012ee08).
                     56 => {
                         if self.iso_read(d[0], d[1], d[2]) {
-                            self.mem.wr32(0x137b00, 0);
-                            self.mem.wr32(0x137b10, 0);
+                            self.mem.wr32(crate::rc1core::c().stream_busy, 0);
+                            self.mem.wr32(crate::rc1core::c().stream_err, 0);
                         } else {
                             self.stop = Some(format!("stream read lba {:#x} sectors {}: no disc image (ORACLE_ISO)", d[0], d[1]));
                         }
@@ -439,7 +446,7 @@ impl Cpu {
 
     /// `rpc_reply`: a 989snd direct call on the command client 0x15ebc0 (any fno but the batch 0x4d; see the comment there).
     fn snd_direct(&mut self, fno: u32, send: u32, ssize: u32, recv: u32, rsize: u32) {
-        let vb = self.mem.rd32(VBCOUNT);
+        let vb = self.mem.rd32(crate::rc1core::c().vbcount);
         let words = (ssize / 4).min(7);
         let d: [u32; 7] = std::array::from_fn(|j| if send != 0 && (j as u32) < words { self.mem.rd32(send + 4 * j as u32) } else { 0 });
         let res = {

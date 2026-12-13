@@ -7,6 +7,8 @@
 //! position is the PAL hero record (none on USA: settling is then never held back). Off: no RAM written; a table a savestate
 //! carried is restored.
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use rac_engine::ground_crater::{self, Crater};
 use rac_engine::{ground_src, ground_tune, snow_option};
 use rac_formats::coll_drive::{Driver, Facts, Picture, Show};
@@ -211,7 +213,7 @@ pub fn field(m: &mut ee_oracle::Machine) {
 	let active = tune.crater_coll_active(snow_option::level());
 	let level = m.level();
 	let usa = crate::retail::disc::usa();
-	let hero = (!usa).then(|| [m.rdf(HERO_POS), m.rdf(HERO_POS + 4), m.rdf(HERO_POS + 8)]).filter(|h| h.iter().all(|v| v.is_finite()));
+	let hero = (!usa).then(|| [m.rdf(va(HERO_POS)), m.rdf(va(HERO_POS) + 4), m.rdf(va(HERO_POS) + 8)]).filter(|h| h.iter().all(|v| v.is_finite()));
 	let Ok(mut g) = ST.lock() else { return };
 	let st = g.get_or_insert_with(St::default);
 	let ram = &mut m.cpu.mem.ram[..];

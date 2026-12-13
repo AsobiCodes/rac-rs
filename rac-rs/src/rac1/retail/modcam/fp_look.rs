@@ -16,10 +16,12 @@
 //! viewer grabs the mouse while first person is up (`grab_wanted`), as it does for the Classic strafe aim. RAC_FP_MOUSE=0: off.
 
 use super::*;
+#[cfg(test)]
+use rac_engine::camera_turn::first_person::unit;
 
 /// Retail's hard pitch limit of the free look (f32 0x3fbba866, 84 deg; the stick's soft zone fades out there too).
 const PITCH_MAX: f32 = 1.466_076_6;
-/// The hero moby cell (boot data, the same on both discs) and the moby's up vector (retail's yaw axis in the free look).
+/// The hero moby cell (boot data: the same on PAL / USA, +0x100 on Japan, so always read through `va`) and the moby's up vector (retail's yaw axis in the free look).
 const HERO_CELL: u32 = 0x1413d0;
 const HERO_UP: u32 = 0xe0;
 /// The previous hero state (state history; retail's stick pitch gate reads it).
@@ -70,7 +72,8 @@ pub(super) fn pitch_room(m: &ee_oracle::Machine) -> Option<(f32, f32, bool)> {
 	}
 	// The pitch word is + = looking down.
 	let p = f32::from_bits(m.rd32(state + STATE_PITCH));
-	Some(((p + PITCH_MAX).max(0.0), (PITCH_MAX - p).max(0.0), m.rd32(lv.blend()) != 0 && m.rd32(HERO_PREV_STATE) == 2))
+	let [up, down] = rac_engine::camera_turn::first_person::pitch_room(p, (-PITCH_MAX, PITCH_MAX));
+	Some((up, down, m.rd32(lv.blend()) != 0 && m.rd32(va(HERO_PREV_STATE)) == 2))
 }
 
 /// Worker, before each field: the field's mouse counts turn the free look's view (nothing without counts or outside it).
@@ -81,16 +84,16 @@ pub fn pre_field(m: &mut ee_oracle::Machine, fin: &crate::retail::FieldIn) {
 	}
 	let Some((rec, lv)) = free_look(m) else { return };
 	let state = m.rd32(rec + REC_STATE) & 0x01ff_ffff;
-	let hero = m.rd32(HERO_CELL) & 0x01ff_ffff;
+	let hero = m.rd32(va(HERO_CELL)) & 0x01ff_ffff;
 	if state == 0 || hero == 0 {
 		return;
 	}
-	let (lr, ud) = (if m.rd8(OPT_LR) == 0 { -1.0 } else { 1.0 }, if m.rd8(OPT_UD) == 0 { -1.0 } else { 1.0 });
+	let (lr, ud) = (if m.rd8(crate::retail::disc::va(OPT_LR)) == 0 { -1.0 } else { 1.0 }, if m.rd8(crate::retail::disc::va(OPT_UD)) == 0 { -1.0 } else { 1.0 });
 	let (mouse_lr, mouse_ud) = crate::retail::pcmouseinv::signs(lr, ud);
 	let g = crate::retail::modcam_turn::Gains { mouse: MOUSE, sens: sens(), mouse_k: crate::retail::pcext::mousespeed_scale(), rot: 0.0, tilt: 0.0, stick_k: 0.0, lr, ud, mouse_lr, mouse_ud };
 	let (dyaw, dpitch) = crate::retail::modcam_turn::turn(look, [0.0; 2], &g);
 	// Retail's own gate of the stick pitch (FUN_002e8590): a camera switch blend running and the previous hero state 2.
-	let dpitch = if m.rd32(lv.blend()) != 0 && m.rd32(HERO_PREV_STATE) == 2 { 0.0 } else { dpitch };
+	let dpitch = if m.rd32(lv.blend()) != 0 && m.rd32(va(HERO_PREV_STATE)) == 2 { 0.0 } else { dpitch };
 	let rf = |a: u32| f32::from_bits(m.rd32(a));
 	let (fwd, up, pitch) = ([rf(rec), rf(rec + 4), rf(rec + 8)], [rf(hero + HERO_UP), rf(hero + HERO_UP + 4), rf(hero + HERO_UP + 8)], rf(state + STATE_PITCH));
 	let Some((rows, pitch)) = turn_view(fwd, up, pitch, dyaw, dpitch) else { return };
@@ -102,33 +105,8 @@ pub fn pre_field(m: &mut ee_oracle::Machine, fin: &crate::retail::FieldIn) {
 	m.cpu.mem.wr32(state + STATE_PITCH, pitch.to_bits());
 }
 
-/// The free look's rows and pitch word after a mouse turn. `fwd` = the record's row 0, `up` = the hero's up (any length), `pitch` =
-/// the pitch word; yaw about up (+ = left), then pitch about up x forward (+ = down; the word follows and stops at +-84 deg, a word
-/// already past it is not pulled back). Rows 1 / 2 as retail's update rebuilds them: unit(up x fwd), then fwd x row 1. None for a
-/// degenerate up / forward (nothing is written).
 pub(crate) fn turn_view(fwd: [f32; 3], up: [f32; 3], pitch: f32, dyaw: f32, dpitch: f32) -> Option<([[f32; 3]; 3], f32)> {
-	let u = unit(up)?;
-	let f = rotate(unit(fwd)?, u, dyaw);
-	let p = if dpitch > 0.0 { (pitch + dpitch).min(PITCH_MAX.max(pitch)) } else { (pitch + dpitch).max((-PITCH_MAX).min(pitch)) };
-	let f = if p != pitch { unit(rotate(f, unit(cross3(u, f))?, p - pitch))? } else { unit(f)? };
-	let left = unit(cross3(u, f))?;
-	Some(([f, left, cross3(f, left)], p))
-}
-
-/// `v` turned about the unit axis `k` by `a` radians, right hand (Rodrigues; plain multiplies and adds, no fused ones).
-fn rotate(v: [f32; 3], k: [f32; 3], a: f32) -> [f32; 3] {
-	if a == 0.0 {
-		return v;
-	}
-	let (s, c) = a.fsin_cos();
-	let kv = cross3(k, v);
-	let d = dot3(k, v) * (1.0 - c);
-	[v[0] * c + kv[0] * s + k[0] * d, v[1] * c + kv[1] * s + k[1] * d, v[2] * c + kv[2] * s + k[2] * d]
-}
-
-fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
-	let l = len3(v);
-	(l.is_finite() && l > 1e-6).then(|| [v[0] / l, v[1] / l, v[2] / l])
+	rac_engine::camera_turn::first_person::turn_view(fwd, up, pitch, dyaw, dpitch, PITCH_MAX)
 }
 
 #[cfg(test)]

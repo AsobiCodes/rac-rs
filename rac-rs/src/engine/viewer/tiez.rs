@@ -39,12 +39,12 @@ const Z_BIAS: i32 = 16;
 
 /// Depth bias of the Z pass (farther, in depth units): covers last-bit depth differences between the pre-pass pipelines and the main
 /// tie pipelines (no shared @invariant). RAC_TUNE tiez_bias=N (read when the pipelines are built), default `Z_BIAS`.
-fn z_bias() -> i32 {
+pub(super) fn z_bias() -> i32 {
 	crate::devtune::f32("tiez_bias", Z_BIAS as f32) as i32
 }
 
 /// Stencil value of a marked sample (one above the shadow-volume start value).
-const MARK: u32 = super::shadowvol::STENCIL_CLEAR + 1;
+pub(super) const MARK: u32 = super::shadowvol::STENCIL_CLEAR + 1;
 
 /// NVIDIA's PCI vendor id.
 const NVIDIA: u32 = 0x10de;
@@ -191,15 +191,30 @@ impl Pipes {
 
 /// The multi-draw tie pass `tp` (gpu/draw/pass_world.rs), with the pre-pass around the Z-writing one (`tp` 0) where `wanted`
 /// (`size`: the level pass's render target). The variant follows the frame's tie set (`metalpipe::fls_fire`).
-pub(super) fn draw_ties(pass: &mut wgpu::RenderPass<'_>, bl: &super::bindless::Bindless, runs: &super::bindless::Runs, tp: usize, size: wgpu::Extent3d) {
+/// `owed`: the world pre-pass (worldz.rs `early`) already drew this frame's tie pre-pass (`pre_early`): only the restore is left.
+pub(super) fn draw_ties(pass: &mut wgpu::RenderPass<'_>, bl: &super::bindless::Bindless, runs: &super::bindless::Runs, tp: usize, size: wgpu::Extent3d, owed: bool) {
 	let fire = super::metalpipe::fls_fire();
-	let tz = bl.tiez.as_ref().filter(|_| tp == 0 && wanted(fire, size.width * size.height)).and_then(|t| t.pipes(fire));
-	if let Some(p) = tz {
+	let tz = bl.tiez.as_ref().filter(|_| tp == 0 && (owed || wanted(fire, size.width * size.height))).and_then(|t| t.pipes(fire));
+	if let Some(p) = tz.filter(|_| !owed) {
 		p.pre(pass, bl, runs);
 	}
 	bl.multi_draw_set(pass, runs, &bl.tie[tp]);
 	if let Some(p) = tz {
 		p.restore(pass);
+	}
+}
+
+/// worldz.rs: the frame's tie pre-pass pipelines are built (or can be now); false = refused (the world pre-pass then draws nothing).
+pub(super) fn pre_ready(bl: &super::bindless::Bindless) -> bool {
+	// RAC_TIEZ=0 also switches the world pre-pass's tie part off (review b118 B m1).
+	mode() != 0 && bl.tiez.as_ref().and_then(|t| t.pipes(super::metalpipe::fls_fire())).is_some()
+}
+
+/// worldz.rs `early`: the tie mark and Z passes ahead of the world batch (tie buffers and bind group 1 set by the caller);
+/// the tie batch then owes the restore (`draw_ties` with `owed`).
+pub(super) fn pre_early(pass: &mut wgpu::RenderPass<'_>, bl: &super::bindless::Bindless, runs: &super::bindless::Runs) {
+	if let Some(p) = bl.tiez.as_ref().and_then(|t| t.pipes(super::metalpipe::fls_fire())) {
+		p.pre(pass, bl, runs);
 	}
 }
 

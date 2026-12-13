@@ -92,7 +92,9 @@ function M.grid(slot)
 	return g
 end
 
+local style = require("style")
 function M.owned(slot)
+	if not style.grid() then return { [1] = true } end
 	local o = owned_cache[slot]
 	if o ~= nil then return o end
 	local g = M.grid(slot)
@@ -140,6 +142,7 @@ function M.price(slot, i)
 end
 
 function M.can_buy(slot, i)
+	if not style.grid() then return false, "2016 mode required" end
 	if store == nil then return false, "not ready" end
 	local wp = game.by_slot[slot]
 	local g = M.grid(slot)
@@ -249,7 +252,12 @@ local function step_weapon(wp)
 		xpb_frac[slot] = bonus - whole
 		if whole > 0 then
 			xp += whole
-			game.write_xp(wp, xp)
+			if game.rac1 then
+				-- Bonus XP can be the part that crosses the next level.
+				require("r1_xp").add_xp(slot, whole)
+			else
+				game.write_xp(wp, xp)
+			end
 		end
 	end
 	store.xp_last[k] = xp
@@ -313,6 +321,15 @@ function M.on_event(name, a, _b)
 		if save_api ~= nil then
 			local ok, v = pcall(save_api.get, STORE_KEY)
 			if ok then s = valid_store(v) end
+		end
+		-- An imported balance is already earned. A prior 2016 XP bonus cell
+		-- must never re-award that difference as new combat XP.
+		if game.rac1 and s ~= nil then
+			local xp = require("r1_xp")
+			for _, wp in ipairs(game.list) do
+				local k = key(wp.slot)
+				if s.xp_last[k] ~= nil then s.xp_last[k] = xp.xp(wp.slot) end
+			end
 		end
 		load_store(s or empty_store(), "slot " .. tostring(a) .. (s == nil and " (empty)" or ""))
 	elseif name == "saving" then

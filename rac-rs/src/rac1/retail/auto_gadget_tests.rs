@@ -29,7 +29,7 @@ fn specs_parse_with_their_lengths() {
 
 #[test]
 fn selector_tables_are_empty_only_on_novalis() {
-	for t in [&SWING, &SWING_USA, &PULL, &PULL_USA] {
+	for t in [&SWING, &SWING_USA, &SWING_JP, &PULL, &PULL_USA, &PULL_JP] {
 		for (l, &a) in t.iter().enumerate() {
 			assert_eq!(a == 0, l == 1, "level {l}: {a:#x}");
 		}
@@ -396,7 +396,7 @@ fn the_probe_leaves_the_machine_as_it_found_it() {
 		let c = &mut m.cpu;
 		// The probe must really call retail's selectors here: this level has both and the code at them is the specs' code.
 		let level = c.mem.rd8(LEVEL_BYTE) as usize;
-		let (sw, pl) = (pick(&SWING, &SWING_USA)[level], pick(&PULL, &PULL_USA)[level]);
+		let (sw, pl) = (pick3(&SWING, &SWING_USA, &SWING_JP)[level], pick3(&PULL, &PULL_USA, &PULL_JP)[level]);
 		assert!(sw != 0 && spec(0).matches(&c.mem, sw) && spec(1).matches(&c.mem, pl), "{name}: level {level} selectors not found");
 		let before = (c.mem.ram.clone(), c.mem.spr.clone(), c.mem.hw.clone(), c.mem.vu0d.clone());
 		let regs = ((c.r, c.hi, c.lo, c.sa, c.pc, c.npc, c.f), (c.facc, c.fcr31, c.vf, c.vacc, c.vi, c.div_csr, c.cp0));

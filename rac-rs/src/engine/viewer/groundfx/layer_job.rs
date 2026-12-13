@@ -128,7 +128,9 @@ impl LayerJob {
 			let d = [eye[0] - a.0[0], eye[1] - a.0[1], eye[2] - a.0[2]];
 			d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > EYE_STEP_M * EYE_STEP_M || (a.1, a.2, a.3, a.4, a.5) != (range, coarse, cap, reach, stamp)
 		};
-		if idle && !self.busy && t.built.is_none() && self.asked.as_ref().is_none_or(moved) && self.tx.send(Job::Eye(eye, range, coarse, cap, reach, stamp)).is_ok() {
+		// [b114 R] RV113 m2: no eye before the keep set is there (a late Keep, keep_job.rs): the worker would wait for it in `factor_at`
+		// while `set_tie` bumps no stamp meanwhile; the first build, asked after it from this thread, reads every tie bit set before.
+		if idle && !self.busy && t.built.is_none() && surf.keep.ready() && self.asked.as_ref().is_none_or(moved) && self.tx.send(Job::Eye(eye, range, coarse, cap, reach, stamp)).is_ok() {
 			self.busy = true;
 			self.asked = Some((eye, range, coarse, cap, reach, stamp));
 		}
@@ -279,7 +281,7 @@ enum CraterWork {
 	/// A new surface: all its listed triangles in the surface's order (none when it has no sand). [b91] K m2 (review 90 A-m2): build
 	/// 89 / 90 sent the sand alone, so where snow or another floor lies within a probe's reach over the sand the worker's `fit`
 	/// differed from the source's (`accept` over the whole listed ground): a crater shown cut short or not at all while it dents.
-	Surface(u64, Vec<Tri>),
+	Surface(u64, Vec<Tri>, Vec<[[f32; 3]; 3]>),
 	/// A crater list (its sequence number).
 	Craters(u64, Vec<Crater>),
 }
@@ -302,12 +304,13 @@ fn crater_work(rx: Receiver<CraterWork>, tx: Sender<CraterDone>) {
 		let mut next = Some(first);
 		while let Some(job) = next.take().or_else(|| rx.try_recv().ok()) {
 			match job {
-				CraterWork::Surface(id, tris) => {
+				CraterWork::Surface(id, tris, over) => {
 					surf = super::Surface::default();
 					surf.id = id;
 					for t in tris {
 						surf.push(t);
 					}
+					surf.mark_over(over.into_iter()); // [b132 K] the same faces, kept again over the same ground
 					list = None;
 					last = None;
 				}
@@ -356,7 +359,8 @@ impl CraterJob {
 			// [b91] K m2: re-pushed in the same order, the worker's surface has the same tiles in the same order as this one, so its
 			// `fit` gives the source's answers bit for bit (`crater_mesh::plan` keeps only the diggable triangles itself; [b103] R43: snow too).
 			let tris: Vec<Tri> = if surf.tris.iter().any(|t| crate::ground_crater::diggable(t.kind)) { surf.tris.clone() } else { Vec::new() };
-			if self.tx.send(CraterWork::Surface(surf.id, tris)).is_err() {
+			let over = if tris.is_empty() { Vec::new() } else { surf.over.clone() };
+			if self.tx.send(CraterWork::Surface(surf.id, tris, over)).is_err() {
 				return (false, None);
 			}
 			self.surface = Some(surf.id);
@@ -416,6 +420,36 @@ mod tests {
 		assert!(job.busy);
 		let d = job.rx.recv_timeout(std::time::Duration::from_secs(10)).expect("answer");
 		assert!(d.built.is_some(), "new parameters rebuild");
+	}
+
+	#[test]
+	fn no_eye_goes_out_before_a_late_keep_set_and_its_early_tie_bits_bump_nothing_b114_r() {
+		// [b114 R] RV113 m2: a late Keep (keep_job.rs `spawn`): no `Eye` job until its set is there, an early `set_tie` records the
+		// bit without a stamp bump, and the first build after the set is the only one (no second build per arrival).
+		use super::super::keep_clear::{Keep, TIE_MOVED};
+		let p = |x: f32, y: f32| [x, y, 0.0];
+		let mut surf = Surface::default();
+		surf.tris.push(Tri::plain([p(0.0, 0.0), p(4.0, 0.0), p(0.0, 4.0)], GroundKind::Snow, [1.0; 3]));
+		surf.tris.push(Tri::plain([p(4.0, 0.0), p(4.0, 4.0), p(0.0, 4.0)], GroundKind::Snow, [1.0; 3]));
+		surf.id = 13;
+		let (keep, late) = Keep::late(0.45, 0.75, 4);
+		surf.keep = std::sync::Arc::new(keep);
+		let mut job = LayerJob::new().expect("thread");
+		let eye = [2.0, 2.0, 1.0];
+		let t = job.tick(&surf, eye, 40.0, 0, 100_000, true);
+		assert!(t.new_surface && !job.busy, "the surface goes out, no eye before the keep set");
+		assert!(!surf.keep.set_tie(2, TIE_MOVED, true), "an early tie bit: recorded, no change answered");
+		assert_eq!(surf.keep.stamp(), 0, "and no stamp bump");
+		job.tick(&surf, eye, 40.0, 0, 100_000, true);
+		assert!(!job.busy, "still no set: still no eye");
+		assert!(late.cell.set(Keep::default()).is_ok());
+		job.tick(&surf, eye, 40.0, 0, 100_000, true);
+		assert!(job.busy, "the set is there: the first eye goes out");
+		let d = job.rx.recv_timeout(std::time::Duration::from_secs(10)).expect("answer");
+		assert!(d.built.is_some(), "the first eye builds");
+		job.busy = false;
+		job.tick(&surf, eye, 40.0, 0, 100_000, true);
+		assert!(!job.busy, "the same eye, the same stamp: no second build");
 	}
 
 	#[test]

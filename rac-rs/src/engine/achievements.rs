@@ -12,11 +12,13 @@
 //!
 //! The detector reads retail RAM only (`AchPack::read`, once per field from the worker, no RAM writes: RAM hashes unchanged).
 mod badge;
+pub mod popup;
 pub mod icons;
 mod screen;
 mod store;
 mod toast;
 mod view;
+mod words;
 mod writer;
 #[cfg(test)]
 mod icon_tests;
@@ -59,6 +61,10 @@ impl Grade {
 			Grade::Gold => "GOLD",
 			Grade::Platinum => "PLATINUM",
 		}
+	}
+	/// [JP19 X2] `label` in a PAL language (0 en, 1 fr, 2 de, 3 es, 4 it) for the HUD-pass pop-up and list.
+	pub(crate) fn label_in(self, lang: usize) -> &'static str {
+		words::grade(self, lang)
 	}
 	pub fn colour(self) -> [f32; 3] {
 		match self {

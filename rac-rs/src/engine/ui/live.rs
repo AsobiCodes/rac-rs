@@ -32,6 +32,37 @@ pub fn set_dim(id: &'static str, on: bool) {
 	}
 }
 
+/// [b134 EN] Settings whose key the options file does not hold yet (a file from before the row existed): the Preset row counts them as
+/// matching whatever the preset says, so an update that adds rows does not turn a player's Low / Medium preset into Custom.
+/// [b134 coord] Per thread under `cargo test`: the engine's tests run in parallel and one test's unset row must not reach another
+/// test's preset check (it did: 4 ui tests failed in the build 134 engine run).
+#[cfg(not(test))]
+static UNSET: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+#[cfg(test)]
+thread_local! { static UNSET_T: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+fn with_unset<R>(f: impl FnOnce(&mut Vec<&'static str>) -> R) -> R {
+	#[cfg(not(test))]
+	return f(&mut UNSET.lock().unwrap_or_else(|e| e.into_inner()));
+	#[cfg(test)]
+	return UNSET_T.with(|d| f(&mut d.borrow_mut()));
+}
+
+/// Row `id` has no key in the options file (`on`) or has one now (a menu row wrote it). Default: none is unset (R&C1's menus as they were).
+pub fn set_unset(id: &'static str, on: bool) {
+	with_unset(|d| {
+		d.retain(|e| *e != id);
+		if on {
+			d.push(id);
+		}
+	})
+}
+
+/// Whether row `id` has no key in the options file (model_edit.rs `preset_index`; the R&C1 retail preset check).
+pub fn unset(id: &str) -> bool {
+	with_unset(|d| !d.is_empty() && d.contains(&id))
+}
+
 /// Whether row `id` is dimmed (ui/screen.rs draws its label dim; model_edit.rs `put` refuses to change it).
 pub fn dim(id: &str) -> bool {
 	let d = DIM.lock().unwrap_or_else(|e| e.into_inner());

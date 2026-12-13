@@ -10,7 +10,19 @@
 
 use super::sky;
 use super::*;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+
+#[path = "skykey.rs"]
+mod skykey;
+#[path = "skyreduce.rs"]
+mod skyreduce;
+
+/// [PC] perf (b118 C2): RAC_C2=0 = the capture every `EVERY` frames and the fragment reduction (`fs_reduce`) as before; default:
+/// a due capture with the inputs of the last one (`skykey.rs`) is left out, and the reduction runs as a compute (`skyreduce.rs`).
+fn c2_on() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("RAC_C2").map_or(true, |v| v.trim() != "0"))
+}
 
 /// The model map: elevation columns and azimuth rows (absolute azimuth, a full turn; one more row holds the single values).
 pub(in crate::viewer) const MAP_W: u32 = 48;
@@ -53,6 +65,8 @@ pub(super) struct Res {
 	pub(super) latlong: wgpu::RenderPipeline,
 	backdrop: wgpu::RenderPipeline,
 	bgroup: wgpu::BindGroup,
+	/// [PC] perf (b118 C2): the compute reduction (None with RAC_C2=0).
+	par: Option<skyreduce::Par>,
 }
 
 #[derive(Default)]
@@ -60,6 +74,8 @@ pub(in crate::viewer) struct SkyModel {
 	res: OnceCell<Res>,
 	/// (level, frames since) of the last capture.
 	captured: Cell<Option<(usize, u32)>>,
+	/// [PC] perf (b118 C2): the inputs of the last capture (None: none kept, the next due frame captures).
+	key: RefCell<Option<skykey::SkyKey>>,
 	/// This frame: Some(the shell draws dropped) while the new sky is on.
 	on: Cell<Option<u64>>,
 	sun: Cell<[f32; 3]>,
@@ -107,6 +123,7 @@ impl Gpu {
 		let Some(sky) = scene.sky.as_ref().filter(|s| on && !s.draws.is_empty()) else {
 			sm.on.set(None);
 			sm.captured.set(None);
+			sm.key.replace(None);
 			return;
 		};
 		// [PC] pipe_guard.rs: a driver that refuses the sky model shaders (DX12 FXC) keeps retail's sky, it does not crash the game.
@@ -114,9 +131,11 @@ impl Gpu {
 		let Some(r) = sm.res.get().or_else(built) else {
 			sm.on.set(None);
 			sm.captured.set(None);
+			sm.key.replace(None);
 			return;
 		};
-		let sun = params::sun_dir(crate::viewer::post::sky_sun(self.level), params::key_to_light(&self.sun_rows()));
+		// [b131 PFA2] the clouds' sun = the disc the sky shows (post.rs `disc_sun`), else the key light.
+		let sun = params::sun_dir(crate::viewer::post::disc_sun(self.level), params::key_to_light(&self.sun_rows()));
 		sm.sun.set(sun);
 		let due = match sm.captured.get() {
 			Some((l, age)) if l == self.level && age < EVERY => {
@@ -129,20 +148,35 @@ impl Gpu {
 			let disc = params::sun_disc(self.level) as u32 as f32;
 			let pale = params::look(self.level).map_or(0.0, |l| crate::devtune::f32("cl_pale", l.pale));
 			let rv = [sun[0], sun[1], sun[2], disc, MAP_W as f32, (SECTORS + 1) as f32, SECTORS as f32, pale];
+			// [PC] perf (b118 C2): the same inputs as the last capture draw the same map: leave it, count the frames again.
+			if c2_on() {
+				let key = skykey::SkyKey::of(self.level, &rv, scene);
+				let same = key.is_some() && *sm.key.borrow() == key;
+				sm.key.replace(key);
+				if same {
+					sm.captured.set(Some((self.level, 0)));
+					sm.on.set(Some(params::sky_mask(self.level)));
+					super::skydump::maybe(self, scene, u, r, sky.draws.len()); // review b118 B n1: dumps work on a skipped capture too
+					return;
+				}
+			}
 			self.queue.write_buffer(&r.rbuf, 0, bytemuck::cast_slice(&rv));
 			self.sky_faces(enc, scene, u, r, None);
-			let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-				label: Some("sky model"),
-				color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &r.map, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-				depth_stencil_attachment: None,
-				timestamp_writes: crate::viewer::passtime::rw("sky model"),
-				occlusion_query_set: None,
-				multiview_mask: None,
-			});
-			p.set_pipeline(&r.reduce);
-			p.set_bind_group(0, &r.rgroup, &[]);
-			p.draw(0..3, 0..1);
-			drop(p);
+			if let Some(par) = r.par.as_ref() {
+				par.run(enc, &r.map, (crate::viewer::passtime::cw("sky model reduce"), crate::viewer::passtime::rw("sky model")));
+			} else {
+				let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+					label: Some("sky model"),
+					color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &r.map, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+					depth_stencil_attachment: None,
+					timestamp_writes: crate::viewer::passtime::rw("sky model"),
+					occlusion_query_set: None,
+					multiview_mask: None,
+				});
+				p.set_pipeline(&r.reduce);
+				p.set_bind_group(0, &r.rgroup, &[]);
+				p.draw(0..3, 0..1);
+			}
 			sm.captured.set(Some((self.level, 0)));
 			super::skydump::maybe(self, scene, u, r, sky.draws.len());
 		}
@@ -255,6 +289,20 @@ impl Gpu {
 			layout: &self.tex_layout,
 			entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&map) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&samp) }],
 		});
-		Res { colour, depth, faces, rgroup, ubufs, map, rbuf, reduce, latlong, backdrop, bgroup }
+		// Review b118 B m4: Par in its own error scopes, so a driver that refuses only the compute module (DX12 FXC) keeps the volumetric
+		// sky on the old fs_reduce path (par None) instead of losing it whole through the outer guard.
+		let par = c2_on().then(|| {
+			let sv = device.push_error_scope(wgpu::ErrorFilter::Validation);
+			let si = device.push_error_scope(wgpu::ErrorFilter::Internal);
+			let par = skyreduce::Par::new(device, &rbuf, &array, &samp, (MAP_W, SECTORS + 1), &|label: &str, src: String| crate::devtune::wgsl(label, src.into()).into_owned());
+			let (ei, ev) = (pollster::block_on(si.pop()), pollster::block_on(sv.pop()));
+			if let Some(err) = ei.or(ev) {
+				eprintln!("sky model: the parallel reduce was refused ({err}); the fragment reduce runs instead");
+				return None;
+			}
+			Some(par)
+		});
+		let par = par.flatten();
+		Res { colour, depth, faces, rgroup, ubufs, map, rbuf, reduce, latlong, backdrop, bgroup, par }
 	}
 }

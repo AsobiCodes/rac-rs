@@ -102,6 +102,10 @@ pub(super) struct Light {
 	/// Lane rfire worker 9: a carried flame source's light (firefx_carried.rs: it moves with whatever carries it): no sway, in no
 	/// fire (`groups`: group None, so no shadow map, no dance, no smoke row, no shadow origins of a fire it passes).
 	pub carried: bool,
+	/// [b133 WL] Half the segment of a weapon-effect beam / arc / trail light (`pos` its centre; FxLights `seg`, wfx/lamp.rs): flit.wgsl
+	/// lights each surface from the segment's nearest point (rows `FLIT_SEG`; only the first `flit::SEGN` lights, where the weapon
+	/// lights are); zero = a point (every fire light).
+	pub seg: [f32; 3],
 }
 
 impl Light {
@@ -282,7 +286,7 @@ pub(super) fn fire_lights(cs: &[Cluster], t: f64, n: usize, sway_max: f32, eye: 
 			let pos = [c.pos[0] + amp * off[0], c.pos[1] + amp * off[1], c.pos[2] + amp * off[2]];
 			let far = (d2(pos, eye).sqrt() - reach).max(0.0) / 20.0;
 			let col = super::flitcolour::rgb(super::flitcolour::temperature(t0, flick));
-			(i / (1.0 + far * far), Light { pos, reach, rgb: col.map(|c| c * i), rs, group: None, fire: true, area: c.power, flick, alt: None, small: c.small, carried: c.carried })
+			(i / (1.0 + far * far), Light { pos, reach, rgb: col.map(|c| c * i), rs, group: None, fire: true, area: c.power, flick, alt: None, small: c.small, carried: c.carried, seg: [0.0; 3] })
 		})
 		.collect();
 	out.sort_by(|a, b| a.1.small.cmp(&b.1.small).then(b.0.total_cmp(&a.0)));
@@ -298,7 +302,7 @@ pub(super) fn with_shots(fires: Vec<Light>, fx: &FxLights) -> Vec<Light> {
 			let [p, c] = fx.l[i];
 			let r0 = (SHOT_SIZE * p[3]).clamp(0.3, 0.6);
 			let s = c[3] * SHOT_GAIN * r0 * r0 * k;
-			Light { pos: [p[0], p[1], p[2]], reach: p[3], rgb: [c[0] * s, c[1] * s, c[2] * s], rs: r0, ..Default::default() }
+			Light { pos: [p[0], p[1], p[2]], reach: p[3], rgb: [c[0] * s, c[1] * s, c[2] * s], rs: r0, seg: fx.seg[i], ..Default::default() }
 		})
 		.collect();
 	out.extend(fires);
@@ -385,8 +389,10 @@ pub(super) fn smoke(groups: &[Group], fx: &FxLights, n: usize) -> FxLights {
 		let reach = (6.0 + 2.2 * g.area.sqrt()).min(cap.max(4.0));
 		[[g.pos[0], g.pos[1], g.pos[2], reach], [b, b * 0.5, b * 0.12, 0.0]]
 	});
-	let rest = (0..fx.n.min(fx.l.len())).filter(|&i| fx.fire & (1u8 << i) == 0).map(|i| (fx.l[i], fx.shot & (1u8 << i) != 0));
-	for (l, shot) in rows.map(|l| (l, false)).chain(rest).take(fx.l.len()) {
+	// [b134 F1] RV133 A n1: a kept row keeps its half segment too (the smoke itself takes each light as a point at its centre).
+	let rest = (0..fx.n.min(fx.l.len())).filter(|&i| fx.fire & (1u8 << i) == 0).map(|i| (fx.l[i], fx.shot & (1u8 << i) != 0, fx.seg[i]));
+	for (l, shot, seg) in rows.map(|l| (l, false, [0.0; 3])).chain(rest).take(fx.l.len()) {
+		out.seg[out.n] = seg;
 		out.l[out.n] = l;
 		out.shot |= u8::from(shot) << out.n;
 		out.n += 1;
@@ -402,10 +408,22 @@ pub(super) fn grid(list: &[Light], eye: [f32; 3]) -> ([f32; 4], [[u32; 4]; CELLS
 	let o = [((eye[0] / CELL).floor() - half) * CELL, ((eye[1] / CELL).floor() - half) * CELL];
 	let at = |v: f32, o: f32| (((v - o) / CELL).floor().clamp(0.0, (CELLS - 1) as f32)) as usize;
 	for (k, l) in list.iter().take(MAX).enumerate() {
-		let (x0, x1) = (at(l.pos[0] - l.reach, o[0]), at(l.pos[0] + l.reach, o[0]));
-		let (y0, y1) = (at(l.pos[1] - l.reach, o[1]), at(l.pos[1] + l.reach, o[1]));
+		// [b133 WL] A segment light: the box round both ends; inside it an inner cell whose centre lies farther than reach + half a cell
+		// diagonal from the segment (in plan) is skipped (the border cells keep what lies beyond, as for a point).
+		let h = [l.seg[0].abs(), l.seg[1].abs()];
+		let (x0, x1) = (at(l.pos[0] - h[0] - l.reach, o[0]), at(l.pos[0] + h[0] + l.reach, o[0]));
+		let (y0, y1) = (at(l.pos[1] - h[1] - l.reach, o[1]), at(l.pos[1] + h[1] + l.reach, o[1]));
+		let line = l.seg[0] != 0.0 || l.seg[1] != 0.0;
+		let keep = l.reach + 0.7072 * CELL;
 		for y in y0..=y1 {
 			for x in x0..=x1 {
+				let inner = x > 0 && y > 0 && x < CELLS - 1 && y < CELLS - 1;
+				if line && inner {
+					let mid = [o[0] + (x as f32 + 0.5) * CELL, o[1] + (y as f32 + 0.5) * CELL, l.pos[2]];
+					if crate::viewer::wfx::lamp::dist(l.pos, [l.seg[0], l.seg[1], 0.0], mid) > keep {
+						continue;
+					}
+				}
 				let c = y * CELLS + x;
 				cells[c / 4][c % 4] |= 1u32 << k;
 			}
@@ -565,7 +583,7 @@ mod tests {
 	/// A fire's shadow-map near plane: 0.8 x its emitter's horizontal half extent, held to [0.25, 4] m.
 	#[test]
 	fn the_near_plane_holds_the_emitter() {
-		let at = |x: f32, z: f32, rs: f32| Light { pos: [x, 0.0, z], reach: 5.0, rgb: [1.0; 3], rs, group: None, fire: true, area: 1.0, flick: 1.0, alt: None, small: false, carried: false };
+		let at = |x: f32, z: f32, rs: f32| Light { pos: [x, 0.0, z], reach: 5.0, rgb: [1.0; 3], rs, group: None, fire: true, area: 1.0, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] };
 		let g = groups(&mut [at(-1.0, 0.0, 1.0), at(1.0, 3.0, 1.0)]);
 		assert!((g[0].near - 0.8 * 2.0).abs() < 1e-4, "{g:?}: horizontal only");
 		assert!((groups(&mut [at(0.0, 0.0, 0.1)])[0].near - NEAR_LO).abs() < 1e-6);
@@ -589,7 +607,7 @@ mod tests {
 
 	#[test]
 	fn near_lights_are_one_fire_and_the_grid_masks_their_cells() {
-		let at = |x: f32, i: f32| Light { pos: [x, 0.0, 0.0], reach: 5.0, rgb: [i, i * 0.5, i * 0.1], rs: 0.5, group: None, fire: true, area: i, flick: 1.0, alt: None, small: false, carried: false };
+		let at = |x: f32, i: f32| Light { pos: [x, 0.0, 0.0], reach: 5.0, rgb: [i, i * 0.5, i * 0.1], rs: 0.5, group: None, fire: true, area: i, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] };
 		let mut list = vec![Light { fire: false, ..at(0.0, 9.0) }, at(0.0, 2.0), at(3.0, 1.0), at(40.0, 1.0)];
 		let g = groups(&mut list);
 		assert_eq!(g.len(), 2);
@@ -615,7 +633,7 @@ mod tests {
 	/// rows of the effect lights go, the pool / weapon rows stay (shot bit kept).
 	#[test]
 	fn the_smoke_takes_the_fires_with_the_old_brightness() {
-		let at = |x: f32, a: f32| Light { pos: [x, 0.0, 0.0], reach: 9.0, rgb: [a, a * 0.5, a * 0.1], rs: 0.5, group: None, fire: true, area: a, flick: 1.0, alt: None, small: false, carried: false };
+		let at = |x: f32, a: f32| Light { pos: [x, 0.0, 0.0], reach: 9.0, rgb: [a, a * 0.5, a * 0.1], rs: 0.5, group: None, fire: true, area: a, flick: 1.0, alt: None, small: false, carried: false, seg: [0.0; 3] };
 		let mut list = vec![at(0.0, 16.0), at(2.0, 9.0), at(50.0, 4.0), at(90.0, 1.0)];
 		let g = groups(&mut list);
 		let mut fx = FxLights::default();
@@ -623,11 +641,13 @@ mod tests {
 		fx.l[1] = [[5.0, 5.0, 5.0, 3.0], [0.3, 0.3, 0.3, 0.0]]; // a pool particle light
 		fx.l[2] = [[7.0, 7.0, 7.0, 5.0], [0.2, 0.4, 1.0, 2.0]]; // a weapon light
 		(fx.n, fx.fire, fx.shot) = (3, 0b001, 0b100);
+		fx.seg[2] = [0.0, 1.5, 0.0]; // a beam light's half segment
 		let s = smoke(&g, &fx, 2);
 		assert_eq!(s.n, 4);
 		let b = (0.35f32 * 25.0f32.sqrt()).min(1.3) * 1.4;
 		assert!((s.l[0][1][0] - b).abs() < 1e-5 && (s.l[0][0][3] - (6.0 + 2.2 * 5.0)).abs() < 1e-4 && s.l[0][0][0] > 0.0 && s.l[0][0][0] < 2.0, "{:?}", s.l[0]);
 		assert!((s.l[1][1][0] - 0.35 * 2.0 * 1.4).abs() < 1e-5, "the 4 m^2 fire second; the 1 m^2 one past n");
 		assert_eq!((s.l[2], s.l[3], s.shot, s.fire), (fx.l[1], fx.l[2], 0b1000, 0));
+		assert_eq!((s.seg[0], s.seg[3]), ([0.0; 3], fx.seg[2]), "a kept row keeps its segment (RV133 A n1)");
 	}
 }

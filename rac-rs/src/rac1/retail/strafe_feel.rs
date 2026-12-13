@@ -10,6 +10,8 @@
 //! - Flips: 5 u/s along the flip from the press field (standing flips too), easing to 2 u/s while the stick is let go in the
 //!   air; the landing runs on at the flip's speed. Chaining (Cross pressed just before the landing) is strafe/chain.rs.
 //! Not aiming (or Strafe Off) nothing is written here: retail stays bit-exact.
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::fmath::Fm;
 
 /// Core words (hero_movement.md, hero_crouch_ledge.md): state, run speed (gait, slews toward the target speed), the target
@@ -136,26 +138,26 @@ fn ahead(want: f32, target: f32, step: f32) -> f32 {
 /// The ramp value for this field to move at `want` (Eudora OV:29733-29741: retail eases the ramp toward 4.2 u/s, or toward 0
 /// once the fall is under scale(12) ticks from the ground, by 8 * D2 per tick), from the words as the field starts.
 fn ramp_for(mem: &mut ee_oracle::mem::Mem, want: f32) -> f32 {
-	let dt = f32::from_bits(mem.rd32(DT));
-	let late = mem.rd16(FALLING) != 0 && (mem.rd32(LAND_TICKS) as i32) < scale(f32::from_bits(mem.rd32(TICK_K)), 12);
-	ahead(want, if late { 0.0 } else { dt * RAMP_TARGET }, f32::from_bits(mem.rd32(D2)) * RAMP_STEP)
+	let dt = f32::from_bits(mem.rd32(va(DT)));
+	let late = mem.rd16(va(FALLING)) != 0 && (mem.rd32(va(LAND_TICKS)) as i32) < scale(f32::from_bits(mem.rd32(va(TICK_K))), 12);
+	ahead(want, if late { 0.0 } else { dt * RAMP_TARGET }, f32::from_bits(mem.rd32(va(D2))) * RAMP_STEP)
 }
 
 /// The jump hand has just entered state 0xb for a strafe flip (strafe.rs `jump`): the ramp starts at the flip speed (written
 /// again before every flip field).
 pub(super) fn flip_start(mem: &mut ee_oracle::mem::Mem, f: &mut Feel) {
-	let dt = f32::from_bits(mem.rd32(DT));
+	let dt = f32::from_bits(mem.rd32(va(DT)));
 	f.want = FLIP_FAST * dt;
 	f.flip = true;
 	let v = ramp_for(mem, f.want);
-	mem.wr32(FLIP_RAMP, v.to_bits());
+	mem.wr32(va(FLIP_RAMP), v.to_bits());
 }
 
 /// Worker, before each field, with Strafe on (`aiming`: RMB aims and Ratchet is himself, not in a vehicle or cutscene; the
 /// flip part also runs for a flip that outlasts the aim). `stick` = this field's left stick bytes. Returns a log line.
 pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: bool, f: &mut Feel) -> Option<String> {
-	let dt = m.rdf(DT);
-	let st = m.rd32(HERO_STATE);
+	let dt = m.rdf(va(DT));
+	let st = m.rd32(va(HERO_STATE));
 	let len = stick_len(stick.0, stick.1);
 	let mut line = None;
 	if f.flip {
@@ -167,10 +169,10 @@ pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: boo
 		return line;
 	}
 	if st == RUN && f.known && f.state == RUN {
-		let g = m.rdf(RUN_SPEED);
-		let n = run_speed(g, g - f.speed, m.rdf(RUN_TARGET));
+		let g = m.rdf(va(RUN_SPEED));
+		let n = run_speed(g, g - f.speed, m.rdf(va(RUN_TARGET)));
 		if n != g {
-			wrf(m, RUN_SPEED, n);
+			wrf(m, va(RUN_SPEED), n);
 		}
 	}
 	if st == RUN && len < RELEASE {
@@ -178,14 +180,14 @@ pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: boo
 		// lags one field) and measures that field's own travel: a run speed under its stand speed there makes it stand up
 		// (state 0) instead of skidding (state 3). The first let-go field runs on at speed, like R&C2's.
 		if f.stop > 0 {
-			if m.rdf(RUN_SPEED) > STOP_SNAP * dt {
-				wrf(m, RUN_SPEED, STOP_SNAP * dt);
+			if m.rdf(va(RUN_SPEED)) > STOP_SNAP * dt {
+				wrf(m, va(RUN_SPEED), STOP_SNAP * dt);
 			}
 			// The rule stands up only once the run is older than scale(25) ticks; a younger run (a landing ran on into it)
 			// stays in the run state at speed 0, frozen in its pose, until then: counted as old enough.
-			let old = scale(m.rdf(TICK_K), 25) + 1;
-			if (m.rd32(STATE_TICK) as i32) < old {
-				m.cpu.mem.wr32(STATE_TICK, old as u32);
+			let old = scale(m.rdf(va(TICK_K)), 25) + 1;
+			if (m.rd32(va(STATE_TICK)) as i32) < old {
+				m.cpu.mem.wr32(va(STATE_TICK), old as u32);
 			}
 		}
 		f.stop = f.stop.saturating_add(1);
@@ -195,12 +197,12 @@ pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: boo
 		// retail turns the path to the facing once the run is fast, which bent the faster start and reversal into an arc.
 		// The speed kept is the run's along the new heading (R&C2: a reversal drops to about 0 the next field and builds up
 		// again; a slight turn keeps nearly all of it). A stick turning no faster than retail's own turn loses nothing.
-		let wish = m.rdf(HERO_WISH);
-		let keep = (wish - m.rdf(HERO_YAW)).fcos().max(0.0);
+		let wish = m.rdf(va(HERO_WISH));
+		let keep = (wish - m.rdf(va(HERO_YAW))).fcos().max(0.0);
 		if keep < 1.0 {
-			wrf(m, RUN_SPEED, m.rdf(RUN_SPEED) * keep);
+			wrf(m, va(RUN_SPEED), m.rdf(va(RUN_SPEED)) * keep);
 		}
-		wrf(m, HERO_YAW, wish);
+		wrf(m, va(HERO_YAW), wish);
 		f.stop = 0;
 	} else if st == STAND && f.stop > 0 {
 		line = stop_slide(m, dt, f).or(line);
@@ -208,7 +210,7 @@ pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: boo
 		f.stop = 0;
 	}
 	f.state = st;
-	f.speed = m.rdf(RUN_SPEED);
+	f.speed = m.rdf(va(RUN_SPEED));
 	f.known = true;
 	line
 }
@@ -216,7 +218,7 @@ pub(super) fn pre_field(m: &mut ee_oracle::Machine, stick: (u8, u8), aiming: boo
 /// A stand after a strafe stop: its carried slide (the run's last step, about `STOP_SNAP`) is shortened by `STOP_EXTRA` more
 /// than retail does each field.
 fn stop_slide(m: &mut ee_oracle::Machine, dt: f32, f: &mut Feel) -> Option<String> {
-	let c = [m.rdf(CARRY), m.rdf(CARRY + 4), m.rdf(CARRY + 8)];
+	let c = [m.rdf(va(CARRY)), m.rdf(va(CARRY) + 4), m.rdf(va(CARRY) + 8)];
 	let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
 	if len <= 0.001 {
 		f.stop = 0;
@@ -229,7 +231,7 @@ fn stop_slide(m: &mut ee_oracle::Machine, dt: f32, f: &mut Feel) -> Option<Strin
 		return None;
 	}
 	for (i, v) in c.iter().enumerate() {
-		wrf(m, CARRY + 4 * i as u32, v * cap / len);
+		wrf(m, va(CARRY) + 4 * i as u32, v * cap / len);
 	}
 	Some(format!("strafe_stop slide {k} {:.3} -> {:.3} u/s", len / dt, cap / dt))
 }
@@ -240,17 +242,17 @@ fn stop_slide(m: &mut ee_oracle::Machine, dt: f32, f: &mut Feel) -> Option<Strin
 fn flip_field(m: &mut ee_oracle::Machine, st: u32, held: bool, dt: f32, f: &mut Feel) -> Option<String> {
 	if st != FLIP {
 		f.flip = false;
-		if held && st == RUN && m.rdf(RUN_SPEED) < f.want {
-			wrf(m, RUN_SPEED, f.want);
+		if held && st == RUN && m.rdf(va(RUN_SPEED)) < f.want {
+			wrf(m, va(RUN_SPEED), f.want);
 			return Some(format!("strafe_flip landing run speed {:.3} u/s", f.want / dt));
 		}
 		return None;
 	}
 	f.want = ease(f.want, if held { FLIP_FAST } else { FLIP_SLOW } * dt, FLIP_EASE * dt * dt);
-	wrf(m, FLIP_ENTRY, f.want);
-	if m.rd32(FLIP_LANDED) == 0 {
+	wrf(m, va(FLIP_ENTRY), f.want);
+	if m.rd32(va(FLIP_LANDED)) == 0 {
 		let v = ramp_for(&mut m.cpu.mem, f.want);
-		wrf(m, FLIP_RAMP, v);
+		wrf(m, va(FLIP_RAMP), v);
 	}
 	None
 }

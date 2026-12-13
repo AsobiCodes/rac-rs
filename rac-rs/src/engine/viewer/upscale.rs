@@ -27,6 +27,8 @@ pub(in crate::viewer) mod ffx_abi;
 pub(in crate::viewer) mod ffx_dx12;
 mod ffx_frame;
 mod ffx_reactive;
+pub(in crate::viewer) mod fx_marks;
+pub(in crate::viewer) mod lava_mv;
 pub(in crate::viewer) mod slot;
 mod slot_gpu;
 pub(in crate::viewer) mod velocity;
@@ -133,7 +135,7 @@ pub struct Mats {
 	pub sky: M4,
 }
 
-/// The motion pass's uniform block (motion.wgsl `U`; 416 bytes, std140-compatible).
+/// The motion pass's uniform block (motion.wgsl `U`; 624 bytes, std140-compatible; velocity.wgsl reads the first 416).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct MotionUniforms {
@@ -150,6 +152,10 @@ pub struct MotionUniforms {
 	pub size: [f32; 4],
 	/// x: show scale (UV -> colour), y: 1 on a reset frame, zw: the jitter in render pixels.
 	pub misc: [f32; 4],
+	/// [b134 MV] The Enhanced lava boxes the motion pass puts the lava plane in for (lava_mv.rs `rows`; written late in the frame,
+	/// `Prep::lava_write`) and their count in `lava_n[0]`.
+	pub lava: [[f32; 4]; 2 * lava_mv::MAX],
+	pub lava_n: [f32; 4],
 }
 
 /// One frame's uniform block: `cur` / `prev` plain matrices, `jit` the jittered pair this frame draws with.
@@ -165,6 +171,8 @@ pub fn motion_uniforms(cur: &Mats, prev: &Mats, jit: &Mats, size: (u32, u32), ji
 		sky_prev: prev.sky,
 		size: [w, h, 1.0 / w, 1.0 / h],
 		misc: [w / 32.0, reset as u8 as f32, jitter[0], jitter[1]],
+		lava: [[0.0; 4]; 2 * lava_mv::MAX],
+		lava_n: [0.0; 4],
 	}
 }
 
@@ -197,6 +205,10 @@ pub(in crate::viewer) struct Prep {
 	alpha_fresh: std::cell::Cell<bool>,
 	/// [PC] FSR 3: this frame's heat haze pixels for the reactive mask (heathaze.rs `take_mask`; review S5), taken by the slot.
 	heat: Option<wgpu::TextureView>,
+	/// [b134 MV] FSR 3: the post chain's effects that draw after `alpha_copy` (the Enhanced lava) marked for the reactive mask
+	/// (fx_marks.rs), and this frame's lava boxes for the motion pass (lava_mv.rs; count 0 = none).
+	marks: fx_marks::FxMarks,
+	lava: lava_mv::Rows,
 	/// [PC] FSR 3.1 / 4 (ffx_frame.rs): the FidelityFX side (None until first chosen, and while the runtime is missing) and
 	/// whether this frame runs it; the slot's sharpening (stops), the camera's far plane and vertical fov for the dispatch.
 	ffx: Option<ffx_frame::FfxGpu>,
@@ -298,6 +310,41 @@ impl Prep {
 		self.heat = heat;
 	}
 
+	/// [b134 MV] The Enhanced lava boxes drawn this frame (gpu/draw/pass_post.rs), for the motion pass; empty = none.
+	pub(in crate::viewer) fn set_lava(&mut self, boxes: &[[f32; 6]], eye: [f32; 3], grow: (f32, f32)) {
+		self.lava = if boxes.is_empty() { ([[0.0; 4]; 2 * lava_mv::MAX], 0.0) } else { lava_mv::rows(boxes, eye, crate::viewer::lavafx::FAR, grow) };
+	}
+
+	/// [b134 MV] Writes this frame's lava rows into the motion pass's block (after `apply` wrote the rest: the later write wins at
+	/// the submit), then forgets them (the next frame's post sets its own).
+	fn lava_write(&mut self, queue: &super::presenter::GatedQueue) {
+		let Some(gpu) = self.gpu.as_ref().filter(|_| self.on) else { return };
+		let n = [std::mem::take(&mut self.lava.1), 0.0, 0.0, 0.0];
+		let mut b = Vec::with_capacity(208);
+		b.extend_from_slice(bytemuck::cast_slice(&self.lava.0));
+		b.extend_from_slice(bytemuck::bytes_of(&n));
+		queue.write_buffer(gpu.ubuf(), std::mem::offset_of!(MotionUniforms, lava) as u64, &b);
+	}
+
+	/// [b134 MV] FSR 3 reactive marks of the post chain's effects (fx_marks.rs): whether this frame's FSR dispatch reads them.
+	pub(in crate::viewer) fn marks_wanted(&self) -> bool {
+		self.on && self.ffx_on && self.slot_on
+	}
+
+	/// [b134 MV] Before a post-chain effect that draws after `alpha_copy` (pass_post.rs: the Enhanced lava): the scene as it is.
+	pub(in crate::viewer) fn mark_before(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView) {
+		if self.marks_wanted() {
+			self.marks.snap(device, enc, scene);
+		}
+	}
+
+	/// [b134 MV] After it: the pixels it changed go into the reactive mask with strength `kind` (fx_marks.rs).
+	pub(in crate::viewer) fn mark_after(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView, kind: fx_marks::Kind) {
+		if self.marks_wanted() {
+			self.marks.mark(device, enc, scene, kind);
+		}
+	}
+
 	/// The FidelityFX side refused a create or dispatch this run (the menu then stops offering FSR, review R16 F5).
 	fn ffx_refused(&self) -> bool {
 		self.ffx.as_ref().is_some_and(|f| !f.usable())
@@ -392,6 +439,7 @@ impl Gpu {
 			None => velocity::Objects::default(),
 		};
 		self.upscale.set_grade(&self.queue, self.grade_k()); // [PC] Brightness / Contrast: the slot's copy grades (gpu/grade_pass.rs)
+		self.upscale.lava_write(&self.queue); // [b134 MV] the Enhanced lava plane in the motion vectors and depth (lava_mv.rs)
 		self.upscale.encode(&self.device, enc, cuts, &self.msaa, objs);
 		self.fg_encode(enc, cuts); // [S2] fgen/frame.rs: the frame generation inputs (nothing without RAC_FG=fsr)
 	}
@@ -426,6 +474,8 @@ impl Gpu {
 	/// [PC] RAC_UPSCALE_PREP (upscale.rs): the frame's cut test, jitter and motion targets; nothing when the switch is off.
 	pub(in crate::viewer) fn upscale_begin(&mut self, cam: &Camera) {
 		self.upscale.set_heat(None); // [PC] heathaze.rs: only this frame's post pass hands its mask over (a frame without post has none; review TB6 N1)
+		self.upscale.marks.begin(); // [b134 MV] fx_marks.rs: only this frame's post chain marks
+		self.upscale.lava.1 = 0.0; // [b134 MV] lava_mv.rs: only this frame's post chain sets boxes
 		let (sizes, enhanced) = (((self.config.width, self.config.height), self.win_size()), crate::splitview::fx(true));
 		// [PC] The upscaler the sizes were planned with (rscale.rs `planned`), never a fresh read of the option: `config` is its render size.
 		let planned = self.rscale.planned().filter(|_| enhanced);

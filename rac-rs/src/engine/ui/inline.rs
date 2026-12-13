@@ -21,8 +21,8 @@ const LABEL_EM: f32 = 0.72;
 const PAD_EM: f32 = 0.35;
 /// Room on each side of a chip in em (retail's glyph cells were wider than their picture as well).
 const GAP_EM: f32 = 0.1;
-/// A run too wide for its box shrinks to this fraction, then it is cut and ends with an ellipsis (as `instances` does for text).
-const MIN_SHRINK: f32 = 0.8;
+// A run too wide for its box shrinks to `MIN_SHRINK` (the renderer's one limit), then it is cut and ends with an ellipsis (as `instances` does for text).
+use super::instances::MIN_SHRINK;
 const ELLIPSIS: &str = "\u{2026}";
 
 /// What one chip shows.
@@ -179,7 +179,7 @@ pub fn width(m: &dyn TextMeasure, role: FontRole, px: f32, s: &str) -> f32 {
 
 fn piece_w(m: &dyn TextMeasure, t: &TextRun, px: f32, p: &Piece) -> f32 {
 	match p {
-		Piece::Text(s) => m.width(t.role, px, s) + t.track * px * s.chars().count() as f32,
+		Piece::Text(s) => super::kit::text::run_width(m, t.role, px, s, t.track), // [b129 R n1] drawn characters (J's letter-spacing fix), not source chars
 		Piece::Chip(c) => advance(m, px, c),
 	}
 }
@@ -360,5 +360,24 @@ mod tests {
 		// A list without chips is passed through untouched.
 		let plain = vec![Prim::Text(run("plain", Align::Left, 0.0))];
 		assert!(matches!(expand_all(&plain, &m), std::borrow::Cow::Borrowed(_)));
+	}
+
+	/// [b129 R n1] `piece_w` tracks the DRAWN characters (a measure may draw fewer glyphs than the source has chars), as `run_width`.
+	#[test]
+	fn piece_w_tracks_drawn_characters() {
+		use crate::ui::kit::text::TextMeasure;
+		struct Ja;
+		impl TextMeasure for Ja {
+			fn width(&self, _: FontRole, px: f32, _: &str) -> f32 {
+				4.0 * 0.5 * px
+			}
+			fn drawn_chars(&self, _: &str) -> usize {
+				4
+			}
+		}
+		let mut t = run("Display", Align::Left, 0.0);
+		t.track = 0.1;
+		let w = piece_w(&Ja, &t, 20.0, &Piece::Text("Display".to_string()));
+		assert_eq!(w, 4.0 * 0.5 * 20.0 + 0.1 * 20.0 * 4.0);
 	}
 }

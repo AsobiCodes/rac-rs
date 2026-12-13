@@ -23,12 +23,9 @@ pub(super) const LR_B: u32 = CBASE + 0x23;
 pub(super) const ID_V0: u32 = 0x7f47;
 pub(super) const ID_V_END: u32 = 0x7f4a;
 
-pub const LIKE: u8 = 0;
-pub const NORMAL: u8 = 1;
-pub const INVERTED: u8 = 2;
+pub use rac_engine::camera_turn::inversion::{LIKE, NORMAL, INVERTED, sign_for};
+use rac_engine::camera_turn::inversion::{self, KEYS, mode_of};
 
-/// The options-file keys of axis 0 (up/down) and 1 (left/right).
-const KEYS: [&str; 2] = ["mouse_ud", "mouse_lr"];
 static MODE: [AtomicU8; 2] = [AtomicU8::new(LIKE), AtomicU8::new(LIKE)];
 
 type T5 = [&'static [u8]; 5];
@@ -49,11 +46,7 @@ static VALUE: [T5; 3] = [
 /// `pcext::init`: the file's values are the start values (anything unknown = Like camera).
 pub fn init(opts: &PcOptions) {
 	for (a, key) in KEYS.iter().enumerate() {
-		let m = match opts.extra_get(key).map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-			Some("normal") => NORMAL,
-			Some("inverted") => INVERTED,
-			_ => LIKE,
-		};
+		let m = mode_of(opts.extra_get(key));
 		MODE[a].store(m, Ordering::Relaxed);
 	}
 }
@@ -63,18 +56,9 @@ pub fn mode(a: usize) -> u8 {
 	MODE[a.min(1)].load(Ordering::Relaxed).min(INVERTED)
 }
 
-/// The mouse's turn sign of one axis for the mode `m` and retail's sign `retail` (-1.0 Reversed, 1.0 Normal).
-pub fn sign_for(m: u8, retail: f32) -> f32 {
-	match m {
-		NORMAL => 1.0,
-		INVERTED => -1.0,
-		_ => retail,
-	}
-}
-
 /// The mouse's (left/right, up/down) signs from retail's own (-1.0 Reversed, 1.0 Normal), for the Modern camera's turn.
 pub fn signs(lr: f32, ud: f32) -> (f32, f32) {
-	(sign_for(mode(1), lr), sign_for(mode(0), ud))
+	inversion::signs(mode, lr, ud)
 }
 
 /// The ship mouse's vertical axis: true = inverted, given the game's own Y option (`inverted` = Reversed).
@@ -103,7 +87,7 @@ fn store(opts: &mut PcOptions, a: usize, m: u8) -> bool {
 		return false;
 	}
 	eprintln!("retail: PC options: {} {}", ["Mouse up/down", "Mouse left/right"][a], ["Like camera", "Normal", "Inverted"][m as usize]);
-	opts.extra_set(KEYS[a], (m != LIKE).then(|| if m == NORMAL { "normal" } else { "inverted" }.to_string()));
+	opts.extra_set(KEYS[a], inversion::file_value(m));
 	true
 }
 

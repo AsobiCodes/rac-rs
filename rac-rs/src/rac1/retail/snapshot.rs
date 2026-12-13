@@ -356,25 +356,25 @@ thread_local! {
 /// substate 8) once the world draws again (draw mask 0x15f3f4 nonzero; it is 0 while the level loads behind the warp
 /// [C: departure 0164 log 2026-10-12]). The pools are counted then, so arrival scenes draw live on the new level.
 pub(super) fn arrived(s: &Snap, m: &ee_oracle::Machine) -> bool {
-	matches!(s.mode, 0 | 2) || (s.mode == 6 && s.ship == 8 && m.rd32(0x15f3f4) != 0)
+	matches!(s.mode, 0 | 2) || (s.mode == 6 && s.ship == 8 && m.rd32(va(0x15f3f4u32)) != 0)
 }
 
 /// The plain RAM words of a snapshot: HUD numbers, inventory, the body form and the pad words.
 fn read_words(m: &ee_oracle::Machine, mode: u32, level: u32) -> Snap {
 	Snap {
-		health: m.rd32(0x1415f8) as i32,
-		bolts: m.rd32(0x15ed98),
-		lang: Some(menu_model::text::lang_index(m.rd32(menu_model::addrs::LANG_WORD))),
+		health: m.rd32(va(0x1415f8u32)) as i32,
+		bolts: m.rd32(va(0x15ed98u32)),
+		lang: Some(menu_model::text::lang_index(m.rd32(va(menu_model::addrs::LANG_WORD)))),
 		mode,
 		level,
-		have: (0..crate::inventory::GADGETS as u32).map(|i| m.rd8(0x13d4c0 + i) != 0).collect(),
-		ammo: (0..crate::inventory::GADGETS as u32).map(|i| m.rd32(0x13d428 + 4 * i).min(0xffff) as u16).collect(),
-		equipped: m.rd32(0x140408) as u8,
-		form: m.rd8(0x1413f4),
-		board: board_group(m.rd32(0x1413dc)),
-		puzzle: puzzle_state(level, m.rd32(0x1413d4)),
-		last: m.rd32(0x141660) as u8,
-		pad: [m.rd32(0x13cae0), m.rd32(0x13cae4), m.rd32(0x13cb00), m.rd32(0x13cb04)],
+		have: (0..crate::inventory::GADGETS as u32).map(|i| m.rd8(va(0x13d4c0u32) + i) != 0).collect(),
+		ammo: (0..crate::inventory::GADGETS as u32).map(|i| m.rd32(va(0x13d428u32) + 4 * i).min(0xffff) as u16).collect(),
+		equipped: m.rd32(va(0x140408u32)) as u8,
+		form: m.rd8(va(0x1413f4u32)),
+		board: board_group(m.rd32(va(0x1413dcu32))),
+		puzzle: puzzle_state(level, m.rd32(va(0x1413d4u32))),
+		last: m.rd32(va(0x141660u32)) as u8,
+		pad: [m.rd32(va(0x13cae0u32)), m.rd32(va(0x13cae4u32)), m.rd32(va(0x13cb00u32)), m.rd32(va(0x13cb04u32))],
 		wheel_up: super::wheel_mouse::enabled() && super::wheel_mouse::open_in(level, |a| m.rd8(a)),
 		..Snap::default()
 	}
@@ -384,14 +384,14 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 	let level = m.level();
 	let mode = m.rd32(va(0x15f5a4));
 	let mut out = read_words(m, mode, level);
-	let ship = if mode == 6 { m.rd32(SHIP_STATE) } else { 0 };
+	let ship = if mode == 6 { m.rd32(crate::retail::disc::va(SHIP_STATE)) } else { 0 };
 	out.ship_fight = shipmouse::in_ship_fight(m);
 	(out.frozen, out.scene, out.ship) = (frozen_view(mode, ship), scene_view(mode, ship), ship);
 	out.no_present = m.rd32(va(NO_PRESENT)) != 0;
 	out.hold = out.frozen || out.no_present;
 	let c = crate::gsfull::crtc::Crtc::from_regs(&m.cpu.mem.gs);
 	out.crtc = (c.pmode, c.dispfb[0], c.bgcolor);
-	out.screen = (m.rd32(va(NO_PRESENT)), m.rd32(0x15f3f4), m.rdf(0x15f3fc), m.rdf(0x15f400), m.rd32(va(0x16a134)));
+	out.screen = (m.rd32(va(NO_PRESENT)), m.rd32(va(0x15f3f4u32)), m.rdf(va(0x15f3fcu32)), m.rdf(va(0x15f400u32)), m.rd32(va(0x16a134)));
 	out.warp = warp::read(m, mode, level);
 	read_menus(&mut out, m, level, mode);
 	prompts::set_menu(out.menu.is_some());
@@ -404,7 +404,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 	}
 	if mode == 6 && matches!(ship, 0 | 8) {
 		if LEVEL_SHIFT.get(level as usize).is_some() {
-			let cl = crate::game::transit::warp_ship_class((m.rd8(0x13e056) as usize).min(2));
+			let cl = crate::game::transit::warp_ship_class((m.rd8(va(0x13e056u32)) as usize).min(2));
 			out.ship_gloss = queue_story::gloss_for(m, level, cl, 0x15);
 			if scene_log() {
 				let n = out.ship_gloss.len() as f32 * 4.0;
@@ -438,7 +438,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 		out.vend = super::mouse_vendor::read(&|a| m.rd32(a), level);
 		prompts::set_menu(true); menu_keys::publish(Some(menu_keys::VENDOR));
 	}
-	let hp = m.rd32(HELD_MOBY) & 0x01ff_ffff;
+	let hp = m.rd32(crate::retail::disc::va(HELD_MOBY)) & 0x01ff_ffff;
 	let view = DrawView::read(m, level);
 	out.occ_mask = view.as_ref().map(|v| v.mask);
 	let (s, e) = table(level);
@@ -465,7 +465,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 				// a translucent alpha +0x23, one per trail entry, 2 / 4 / 6 fields behind in Thruster-Pack flight, state 0x10) are class-0
 				// mobys of their own and sit after the hero in the table: taking them for the hero drew Ratchet (pose, joints, position)
 				// up to 6 fields behind the true place while Clank and the packs stayed there.
-				let afterimage = m.rd16(a + 0x34) == 0x80a && a != m.rd32(0x1413d0) & 0x01ff_ffff;
+				let afterimage = m.rd16(a + 0x34) == 0x80a && a != m.rd32(va(0x1413d0u32)) & 0x01ff_ffff;
 				if !afterimage && !(out.hero_shown && !shown) {
 					out.hero = Some((m.rdv3(a + 0x10), m.rdf(a + 0x48), Clock::read(m, a)));
 					out.hero_hidden = m.rd16(a + 0x34) & 1 != 0;
@@ -550,7 +550,7 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 		out.held_from = snapshot_frame(m, hp);
 	}
 	if let Some((hp, crate::mobies::WRENCH_CLASS, clock)) = out.held {
-		out.parts.wrench = Some(HeldItem { addr: hp, clock, attached: m.rd16(hp + 0x34) & 4 != 0 && m.rd8(0x1403fa) == 0 });
+		out.parts.wrench = Some(HeldItem { addr: hp, clock, attached: m.rd16(hp + 0x34) & 4 != 0 && m.rd8(va(0x1403fau32)) == 0 });
 	}
 	back_parts(&mut out, m, s, e);
 	let in_hand = out.parts.wrench.filter(|w| w.attached).map(|w| w.addr);
@@ -574,10 +574,10 @@ pub fn snap(m: &ee_oracle::Machine) -> Snap {
 /// The back-slot objects' state (Clank's clock and joint records, the parts' own fade sources); `s`..`e` is the moby table.
 fn back_parts(out: &mut Snap, m: &ee_oracle::Machine, s: u32, e: u32) {
 	let back = |p: u32| Some(m.rd32(p) & 0x01ff_ffff).filter(|&b| b >= s && b < e && (b - s) % 0x100 == 0 && m.rd32(b + 0x24) != 0 && m.rd8(b + 0x20) < 0xfd);
-	out.parts.d0 = back(0x1404d0).map(|b| Clock::read(m, b));
+	out.parts.d0 = back(va(0x1404d0u32)).map(|b| Clock::read(m, b));
 	// #97: the parts' own fade sources (`PropAnim::mirror_from`).
-	out.parts.parts_from = [out.held_from.clone(), back(0x1404d0).map_or_else(Vec::new, |b| snapshot_frame(m, b)), back(0x1404d4).map_or_else(Vec::new, |b| snapshot_frame(m, b))];
-	if let Some(b) = back(0x1404d4) {
+	out.parts.parts_from = [out.held_from.clone(), back(va(0x1404d0u32)).map_or_else(Vec::new, |b| snapshot_frame(m, b)), back(va(0x1404d4u32)).map_or_else(Vec::new, |b| snapshot_frame(m, b))];
+	if let Some(b) = back(va(0x1404d4u32)) {
 		out.parts.d4 = Some(Clock::read(m, b));
 		out.parts.clank_fx = joint_records(m, b);
 	}
@@ -591,6 +591,7 @@ fn moby_fx(fx: &mut RetailFx, mobys: &[Moby], m: &ee_oracle::Machine) {
 	fx.blasts = super::bomb_blast::of(mobys.iter().map(|mb| (mb.class, mb.addr, mb.pos)), |a| m.rd8(a));
 	fx.blast_gate = super::blast_gate::of(mobys.iter().map(|mb| (mb.class, mb.addr, mb.pos)), m);
 	super::strafe::pack_flame_lights(m, &mut fx.flame_lights);
+	crate::wfx_feed::note(fx, mobys.iter().map(|mb| (mb.class, mb.addr, mb.pos)), &|a| m.rd32(a)); // [b133 WC] weapon-effect points (read only)
 }
 
 /// The page menu of this field: the one on screen, the one flying in, the closing flag and the facts the modern pages need.

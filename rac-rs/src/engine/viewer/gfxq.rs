@@ -83,6 +83,12 @@ pub(super) fn sun_log() -> bool {
 	*S.get_or_init(|| flag("RAC_SUN_LOG", false))
 }
 
+/// RAC_SUN_WORLD (default on): [b137 E] with `SmallCasters::terrain`, the world batch casts too; 0 = off (diagnosis).
+pub(super) fn sun_world() -> bool {
+	static S: OnceLock<bool> = OnceLock::new();
+	*S.get_or_init(|| flag("RAC_SUN_WORLD", true))
+}
+
 /// RAC_SUN_SKIP=c,c,...: diagnosis, moby classes left out of the shadow pass (empty: none).
 pub(super) fn sun_skip() -> &'static [u32] {
 	static S: OnceLock<Vec<u32>> = OnceLock::new();

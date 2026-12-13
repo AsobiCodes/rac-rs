@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub mod gpu;
+pub mod reveal;
 pub(crate) mod gpuskin;
 pub(crate) mod gpuhero;
 pub(crate) mod furfx;
@@ -38,7 +39,7 @@ pub(crate) mod bindless;
 pub(crate) mod warpfx;
 pub(crate) mod clip; pub use clip::set_complete_polys; // [PC] lane kst: whole clipped polygons with the Modern camera
 pub(crate) mod shadowvol;
-pub(crate) mod post; pub(crate) mod volclouds; pub mod volfog; pub(crate) mod volsmoke; pub(crate) mod heathaze; pub mod haze_lava; /* [b47 X2] */ pub(crate) mod star; pub(crate) mod starfield; pub mod pipe_guard;
+pub(crate) mod post; pub(crate) mod volclouds; pub mod volfog; pub(crate) mod volsmoke; pub(crate) mod heathaze; pub mod haze_lava; /* [b47 X2] */ pub(crate) mod lavafx; /* [b133 LV1] Enhanced lava */ pub(crate) mod star; pub(crate) mod starfield; pub mod pipe_guard;
 pub mod sunshadow;
 pub(crate) mod waterfx;
 pub mod aspect_box; pub mod resolution; pub mod picture_adjust; pub mod under_choice; pub mod metal_detail; pub mod under_detect; pub mod underwater;
@@ -46,11 +47,13 @@ pub(crate) mod icefx; pub(crate) mod texfilter; pub(crate) mod metalfx; pub(crat
 pub use metalfx::texture_hash as metal_texture_hash; // the metal look's texture identity (`Pack::metal_textures`), for a pack's identity dumps
 pub(crate) mod mirror;
 pub(crate) mod partfx; pub(crate) mod firefx; pub(crate) mod firefx_light; pub(crate) mod firefx_carried; pub(crate) mod flit; pub(crate) mod flitquad; pub(crate) mod flitlist; pub(crate) mod flitcolour; pub(crate) mod flitref; pub(crate) mod flitsplit; pub(crate) mod firefx_vol; pub(crate) mod firefx_ground; pub(crate) mod firefx_ground_track; pub(crate) mod firefx_burn; pub(crate) mod firefx_burn_trail; pub(crate) mod firefx_grid; pub(crate) mod firefx_clock; pub(crate) mod firefx_gametime; pub(crate) mod firefx_jet; pub(crate) mod firefx_jet_quads; pub(crate) mod firefx_jet_lerp; pub(crate) mod firefx_jet_grass; pub(crate) mod firefx_jet_vol; pub(crate) mod firefx_blast; pub(crate) mod firefx_blast_gpu; pub(crate) mod firesim; pub(crate) mod firesim_heat; pub(crate) mod firesim_tongues; pub(crate) mod firebook; pub(crate) mod firebook_dump;
-pub(crate) mod groundfx; pub(crate) mod detailfx; pub(crate) mod shotlight; // [PC] weapon lights (lane nwlit)
+pub(crate) mod groundfx; pub(crate) mod detailfx; pub(crate) mod shotlight; pub mod wfx; // [PC] weapon lights (lane nwlit); wfx = b126 B0 weapon effects
+pub mod shieldfx; // [PC] b137 S: the Enhanced energy shield (R66)
+pub mod rainfx; // [PC] b137 R: the Enhanced rain + splashes (R75)
 pub mod vegfx; pub mod hudsharp; pub mod smooth; pub mod smooth_lead;
 pub(crate) mod gpucache;
 pub(crate) mod tiegpu;
-pub mod profile; pub(crate) mod passtime; pub(crate) mod levelstats; pub(crate) mod tiez; pub(crate) mod gfxq; pub mod framecsv;
+pub mod profile; pub(crate) mod passtime; pub(crate) mod levelstats; pub(crate) mod tiez; pub(crate) mod worldz; pub(crate) mod gfxq; pub mod framecsv;
 pub mod pace; pub mod test_clock;
 pub(crate) mod presenter; pub(crate) mod fgen; pub use fgen::choice as fgen_choice; pub use fgen::follow as fgen_follow; pub(crate) mod qdefer; use presenter::GatedQueue; pub(crate) mod gpu_errors;
 pub mod fardraw;
@@ -172,7 +175,7 @@ pub(crate) struct Uniforms {
 pub(crate) const MAX_DYN: usize = 128;
 
 pub(crate) const SHADER: &str = concat!(r#"
-struct U { view_proj: mat4x4<f32>, sky_view_proj: mat4x4<f32>, lights: array<array<vec4<f32>, 4>, 16>, ambient: array<vec4<f32>, 4>, fog_colour: vec4<f32>, fog: vec4<f32>, eye: vec4<f32>, points: array<vec4<f32>, 16>, dynl: array<vec4<f32>, 256>, sun_vp: array<mat4x4<f32>, 3>, sun: vec4<f32>, sun_bias: vec4<f32>, sun_texel: vec4<f32>, sun_q: vec4<f32>, keep_tail: vec4<f32>, detail: vec4<f32>, metal: array<vec4<f32>, 14>, crater: array<vec4<f32>, 65>, flit: array<vec4<f32>, 76>, flit_grid: array<vec4<u32>, 64> };
+struct U { view_proj: mat4x4<f32>, sky_view_proj: mat4x4<f32>, lights: array<array<vec4<f32>, 4>, 16>, ambient: array<vec4<f32>, 4>, fog_colour: vec4<f32>, fog: vec4<f32>, eye: vec4<f32>, points: array<vec4<f32>, 16>, dynl: array<vec4<f32>, 256>, sun_vp: array<mat4x4<f32>, 3>, sun: vec4<f32>, sun_bias: vec4<f32>, sun_texel: vec4<f32>, sun_q: vec4<f32>, keep_tail: vec4<f32>, detail: vec4<f32>, metal: array<vec4<f32>, 14>, crater: array<vec4<f32>, 65>, flit: array<vec4<f32>, 84>, flit_grid: array<vec4<u32>, 64> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var sun_map: texture_depth_2d_array;
 @group(0) @binding(2) var sun_cmp: sampler_comparison;
@@ -545,8 +548,8 @@ fn crater_lod_band(w: vec3<f32>) -> f32 {
 		var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 		if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
 		let shade = sun_baked(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn) * dfx_f;
-		if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return vec4<f32>(mix(u.fog_colour.rgb, ice_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n)), f), 1.0); }
-		return vec4<f32>(mix(u.fog_colour.rgb, ice_look(i, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n))), f), 1.0);
+		if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return vec4<f32>(mix(u.fog_colour.rgb, frozen_look(i, ice_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n)), gn), f), 1.0); } // [PC] b137 I: frozen_look (icefx/frozen.wgsl)
+		return vec4<f32>(mix(u.fog_colour.rgb, frozen_look(i, ice_look(i, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, i.n))), gn), f), 1.0);
 	}
 	var rgb = flit_add_obj(c.rgb * i.c.rgb * (sun_lit(i) * dfx_f), c.rgb * i.c.rgb, i.w, i.n);
 	if (u.keep_tail.y > 0.0 && i.metal != 0u) { rgb = metal_look(i, rgb); }
@@ -582,7 +585,7 @@ fn shrub_bb_texel(i: VOut) -> vec4<f32> {
 	return textureSampleLevel(tex, samp, i.uv, gs_level(i));
 }
 
-"#, include_str!("viewer/texfilter.wgsl"), include_str!("viewer/moby_tail.wgsl"), include_str!("viewer/partfx_over.wgsl"), include_str!("viewer/layer_replace.wgsl"), include_str!("viewer/detailfx.wgsl"), r#"
+"#, include_str!("viewer/texfilter.wgsl"), include_str!("viewer/moby_tail.wgsl"), include_str!("viewer/partfx_over.wgsl"), include_str!("viewer/layer_replace.wgsl"), include_str!("viewer/detailfx.wgsl"), include_str!("viewer/icefx/frozen.wgsl"), r#"
 
 // Terrain fragment: the baked world colour of `fs` with the level-chosen texel (GS LOD = log2(32 vz) + K; REN-TEX-RESIDENCY).
 // GS ALPHA 0x44 (Cs - Cd) * As + Cd with As = the texel alpha (vertex alpha 128) and TEST 0x5360b (ATE GEQUAL AREF 0x60, AFAIL
@@ -597,8 +600,10 @@ fn tfrag_rgb(i: VOut, c: vec4<f32>, gn: vec3<f32>) -> vec3<f32> {
 	var f = clamp(u.fog.z + (d - u.fog.x) * (u.fog.w - u.fog.z) / max(u.fog.y - u.fog.x, 0.001), min(u.fog.z, u.fog.w), 255.0) / 255.0;
 	if (i.fogf >= 0.0) { f = i.fogf / 255.0; }
 	let shade = sun_baked_a(min(i.c.rgb, vec3<f32>(255.0 / 128.0)), i.w, gn, world_alpha(c)) * dfx_f; // [PC] b103 W6: glass takes less
-	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return mix(u.fog_colour.rgb, flit_add(c.rgb * shade, c.rgb, i.w, select(i.n, i.sn, dot(i.sn, i.sn) > 0.25)), f); }
-	return mix(u.fog_colour.rgb, metal_look(i, flit_add(c.rgb * shade, c.rgb, i.w, select(i.n, i.sn, dot(i.sn, i.sn) > 0.25))), f);
+	let lit = flit_add(c.rgb * shade, c.rgb, i.w, select(i.n, i.sn, dot(i.sn, i.sn) > 0.25));
+	// [PC] b137 I: a frozen-lake draw (icefx/frozen.wgsl) takes its look after the metal step (which ignores it).
+	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return mix(u.fog_colour.rgb, frozen_look(i, lit, gn), f); }
+	return mix(u.fog_colour.rgb, frozen_look(i, metal_look(i, lit), gn), f);
 }
 
 @fragment fn fs_tfrag(i: VOut) -> @location(0) vec4<f32> {
@@ -674,7 +679,7 @@ fn crisp_leaf(i: VOut, c: vec4<f32>) -> vec4<f32> {
 	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = crisp_leaf(i, shrub_mesh_texel(i));
 	let ra = shrub_alpha(i, c);
-	if (ra * 128.0 < 12.0) { discard; }
+	if (ra * 128.0 < SHRUB_AREF) { discard; }
 	return vec4<f32>(shrub_rgb(i, c, gn), ra);
 }
 
@@ -682,7 +687,7 @@ fn crisp_leaf(i: VOut, c: vec4<f32>) -> vec4<f32> {
 	let gn = cross(dpdx(i.w), dpdy(i.w)); // [b103 K] A-m4: the face's geometric normal (sun_baked), first: uniform control flow
 	let c = crisp_leaf(i, shrub_mesh_texel(i));
 	let ra = shrub_alpha(i, c);
-	if (ra * 128.0 >= 12.0) { discard; }
+	if (ra * 128.0 >= SHRUB_AREF) { discard; }
 	let r = vec4<f32>(shrub_rgb(i, c, gn), ra);
 	soft_mark(i, r.a); return r; // [PC] the fog's no-Z texel (volfog/soft.rs)
 }
@@ -981,7 +986,7 @@ fn fx_smoke(p: vec3<f32>) -> vec3<f32> {
 @fragment fn fs_hud_flat(i: VOut) -> @location(0) vec4<f32> {
 	return i.c;
 }
-"#);
+"#, include_str!("viewer/reveal.wgsl"));
 #[derive(Clone, Copy)]
 pub(crate) struct Draw {
 	/// First-instance value: the tfrag pass reads its mip bias and top level from it (`vs_tfrag`).
@@ -1212,12 +1217,13 @@ pub struct Scene {
 	previews_gold: HashMap<u32, Batch>,
 	/// Unposed vertices of the hero previews (keys >= HERO_PREVIEW), re-posed every frame by `set_preview_pose`.
 	preview_models: HashMap<u32, Vec<Vertex>>,
+    preview_triangles: HashMap<u32, Vec<[u32;3]>>,
 	bind_groups: Vec<wgpu::BindGroup>,
 	/// Texture key -> `bind_groups` index of every texture the scene uploaded: `Gpu::regrow_props` rebuilds the prop slots with it (retail pool growth) without a new upload.
 	tex_slots: HashMap<u32, usize>,
 	/// [PC] Dynamic shadows: per texture slot, whether most of its texels blend (PS2 alpha below 0x60, `fs_moby_b`): see-through
 	/// effect shells (blast domes, glows) cast no sun shadow (sunshadow.rs).
-	clear_tex: Vec<bool>, /** [PC] lane v042_shadow: per texture slot the smallest texel alpha (texture value 0..255; 0 = unknown; all 0 with a textures mod only when its disc originals are not kept: lane nsun, gpu/split_orig.rs `sun_disc`; the cuts then sample `Scene::sun_tex`): a caster whose slot never goes below the cut casts depth-only (sunshadow.rs) */ sun_alpha: Vec<u8>, /** [PC] lane v042_shadow: per props slot the radius of its sphere, parallel to `props_inst` (the records the GPU holds; infinite = unbounded; shorter or empty = no per-slot test), for the cascade cull (sunshadow/props.rs) */ sun_rad: Vec<f32>, /** [PC] lane v042_shadow: tight boxes of the tie LODs and shrubs, built with the scene (sunshadow/bounds.rs) */ sun_bb: sunshadow::bounds::Boxes,
+	clear_tex: Vec<bool>, /** [PC] lane v042_shadow: per texture slot the smallest texel alpha (texture value 0..255; 0 = unknown; all 0 with a textures mod only when its disc originals are not kept: lane nsun, gpu/split_orig.rs `sun_disc`; the cuts then sample `Scene::sun_tex`): a caster whose slot never goes below the cut casts depth-only (sunshadow.rs) */ sun_alpha: Vec<u8>, /** [PC] lane v042_shadow: per props slot the radius of its sphere, parallel to `props_inst` (the records the GPU holds; infinite = unbounded; shorter or empty = no per-slot test), for the cascade cull (sunshadow/props.rs) */ sun_rad: Vec<f32>, /** [PC] lane v042_shadow: tight boxes of the tie LODs and shrubs, built with the scene (sunshadow/bounds.rs) */ sun_bb: sunshadow::bounds::Boxes, /** [b138 SH] the world batch's wall triangles for the sun shadow (sunshadow/walls.rs) */ walls: Option<sunshadow::walls::WallList>,
 	/// `bind_groups` index -> the first-instance word of a moby draw with that slot (TEX1 K and chain top level; 0 = plain sample).
 	slot_words: Vec<u32>,
 	/// [PC] perf round 3: `bind_groups` as one texture array (bindless.rs; None = per-draw bind groups).
@@ -1256,7 +1262,7 @@ pub struct Gpu {
 	moby_pipelines: metalpipe::Pipes<[wgpu::RenderPipeline; 2]>,
 	/// `moby_pipelines` with the packet's VU1 cull mode (index 2 * (cull - 1) + pass; mobies::CULL_BACK / CULL_FRONT).
 	moby_cull: metalpipe::Pipes<[wgpu::RenderPipeline; 4]>,
-	/// REN-CULL-SHRUB: faded mesh with / without Z write (texel alpha x A >= 12), billboard pass 1 with / without Z (>= 96), pass 2.
+	/// REN-CULL-SHRUB: faded mesh with / without Z write (SHRUB_AREF from GS TEST_1), billboard pass 1 with / without Z (>= 96), pass 2.
 	shrub_pipelines: metalpipe::Pipes<[wgpu::RenderPipeline; 5]>,
 	/// Billboard textures clamp at the edges (GS CLAMP_1 = 5).
 	pub clamp_sampler: wgpu::Sampler,
@@ -1270,7 +1276,7 @@ pub struct Gpu {
 	/// ARI-4: the sky sprites (ALPHA_1 0x48 = Cs * As + Cd, MODULATE), at the far plane without depth writes.
 	sky_add_pipeline: wgpu::RenderPipeline,
 	/// Overlay quads: [alpha blended, additive (negative colour alpha)].
-	hud_pipeline: [wgpu::RenderPipeline; 5],
+	hud_pipeline: [wgpu::RenderPipeline; 8],
 	/// Preview depth reset, its own camera uniforms, and the item preview to draw: (class, window-pixel
 	/// rect, turntable seconds).
 	clear_pipeline: wgpu::RenderPipeline,
@@ -1390,7 +1396,8 @@ pub struct Gpu {
 	/// [PC] Particles Enhanced (partfx.rs).
 	pub partfx: partfx::PartFx,
 	/// [PC] Fire Low / Medium / High (firefx.rs).
-	pub firefx: firefx::FireFx, pub groundfx: std::cell::RefCell<groundfx::GroundFx>, // [PC] Snow & sand (groundfx/)
+	pub firefx: firefx::FireFx, pub wfx: wfx::WeaponFx, pub groundfx: std::cell::RefCell<groundfx::GroundFx>, // [PC] Snow & sand (groundfx/)
+	pub(crate) lavafx: lavafx::gpu::LavaFx, // [PC] b133 LV1 Enhanced lava (lavafx.rs)
 	/// [PC] PREVIEW: more vegetation (vegfx.rs, RAC_VEG).
 	pub veg: vegfx::VegFx,
 	pub modern_ok: bool,
@@ -1424,7 +1431,7 @@ pub struct Gpu {
 	pub marker_light: Option<(usize, usize, [f32; 3])>,
 	/// Alpha and additive particle pipelines, the sprite texture, and this frame's vertices
 	/// (quads, 4 per sprite or ribbon segment) per pipeline.
-	part_pipelines: [wgpu::RenderPipeline; 9],
+	part_pipelines: [wgpu::RenderPipeline; 11],
 	/// BRIDGE-23: GS FIX-blend strips (blend constant = FIX / 128).
 	strip_pipeline: wgpu::RenderPipeline,
 	/// The Hoven queue-C pools (FUN_002bbb40 GS block 0x1cb6a0: TEST 0x50000 = ZTST GEQUAL, Z written): FIX blend, depth

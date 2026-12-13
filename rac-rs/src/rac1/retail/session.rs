@@ -20,10 +20,12 @@ pub fn enable(dir: &str) -> Result<(), String> {
 	rec::open_from_env()?;
 	rec::replay_from_env()?;
 	let at = |a: u32| ram.get(a as usize..a as usize + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-	let level = ram[LEVEL as usize] as u32;
+	let level = ram[crate::retail::disc::va(LEVEL) as usize] as u32;
 	set_pools(count_pools(level, at, |a| at(a) as u16));
 	// The disc of the run (ORACLE_ISO, else the oracle's default PAL image) and its video mode (retail/disc.rs).
 	ee_oracle::ver::from_iso(&std::env::var("ORACLE_ISO").unwrap_or_else(|_| ee_oracle::DEFAULT_ISO.into()));
+	rac_engine::ui::input::set_circle_confirms(disc::jp()); // Japan: confirm leads show Circle
+	crate::ja_ui::register(disc::jp()); // [JP] PC words in Japanese
 	// Every recompiled-table build (a level load) voids the hook layer's cache and the code guard's spans, as on the cold boot.
 	ee_oracle::ver::on_rebuild(disc::rebuilt);
 	let _ = STATE.set(dir.to_string());
@@ -44,6 +46,8 @@ pub fn enable_cold(iso: &str) -> Result<(), String> {
 	let _ = COLD.set(iso.to_string());
 	// The disc (PAL or USA) and its video mode (retail/disc.rs).
 	ee_oracle::ver::from_iso(iso);
+	rac_engine::ui::input::set_circle_confirms(disc::jp()); // Japan: confirm leads show Circle
+	crate::ja_ui::register(disc::jp()); // [JP] PC words in Japanese
 	disc::announce();
 	ee_oracle::ver::on_rebuild(disc::rebuilt);
 	let _ = STATE.set("cold:".to_string());

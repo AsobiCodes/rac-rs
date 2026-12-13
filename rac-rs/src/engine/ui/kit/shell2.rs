@@ -70,18 +70,6 @@ fn lead_w(m: &dyn TextMeasure, w: &LeadWhat) -> f32 {
 	skin2::place_leads(m, std::slice::from_ref(w), 0.0, 0.0, KEYCAP_H).1
 }
 
-/// The tab font size: `TAB_PX`, or smaller (not under `TAB_MIN_PX`) so `n` tabs with their padding fit in `avail`.
-fn tab_px(s: &PageScreen, m: &dyn TextMeasure, avail: f32) -> f32 {
-	let text: f32 = s.menu.iter().map(|b| run_width(m, FontRole::Condensed, TAB_PX, &upper(&b.text), TAB_TRACK)).sum();
-	let pads = s.menu.len() as f32 * 2.0 * TAB_PAD;
-	if text <= 0.0 || text + pads <= avail {
-		TAB_PX
-	} else {
-		(TAB_PX * (avail - pads) / text).clamp(TAB_MIN_PX, TAB_PX)
-	}
-}
-
-/// The 2.0 tabs and header in `win`: the tab boxes (hit rects = drawn tabs) and the `ShellBox` with `v2` set.
 pub fn layout(s: &PageScreen, sh: &Shell, m: &dyn TextMeasure, win: Rect) -> (Vec<MenuBox>, ShellBox) {
 	let lx = |x: f32| win.x + x;
 	let rx = |x: f32| win.right() - (DESIGN_W - x);
@@ -94,17 +82,17 @@ pub fn layout(s: &PageScreen, sh: &Shell, m: &dyn TextMeasure, win: Rect) -> (Ve
 	let icon = Rect::new(fig_right - fig_w - ICON_GAP - BOLTS_PX, cy - BOLTS_PX * 0.5, BOLTS_PX, BOLTS_PX);
 	let chip = Rect::new(icon.x, icon.y, fig_right - icon.x, BOLTS_PX);
 	// The prev key, the tabs, the next key.
-	let whats = leads(HintKind::Tabs, s.device, s.glyphs);
+	let whats = if sh.no_tab_keys { Vec::new() } else { leads(HintKind::Tabs, s.device, s.glyphs) }; // [b127]
 	let (mut caps, mut x) = skin2::place_leads(m, &whats[..whats.len().min(1)], lx(TABS_X), cy, KEYCAP_H);
 	let next_w = whats.get(1).map_or(0.0, |w| lead_w(m, w));
-	let px = tab_px(s, m, chip.x - BOLTS_GAP - next_w - x);
+	let (px, pad, factor) = super::fit_tabs(s, m, chip.x - BOLTS_GAP - next_w - x, TAB_PX, TAB_MIN_PX, TAB_TRACK, TAB_PAD);
 	let mut menu = Vec::with_capacity(s.menu.len());
 	for b in &s.menu {
 		let t = upper(&b.text);
-		let w = run_width(m, FontRole::Condensed, px, &t, TAB_TRACK) + 2.0 * TAB_PAD;
+		let w = factor * run_width(m, FontRole::Condensed, px, &t, TAB_TRACK) + 2.0 * pad;
 		let rect = Rect::new(x, bar.y, w, bar.h);
-		let under = Rect::new(x + TAB_PAD, bar.bottom() - UNDERLINE_UP, w - 2.0 * TAB_PAD, UNDERLINE_H);
-		menu.push(MenuBox { rect, bar: under, text: line(&t, x + TAB_PAD, cy) });
+		let under = Rect::new(x + pad, bar.bottom() - UNDERLINE_UP, w - 2.0 * pad, UNDERLINE_H);
+		menu.push(MenuBox { rect, bar: under, text: line(&t, x + pad, cy) });
 		x += w;
 	}
 	if whats.len() > 1 {
@@ -134,7 +122,7 @@ pub fn draw(out: &mut Vec<Prim>, s: &PageScreen, l: &PageLayout, sb: &ShellBox, 
 	}
 	for (b, bx) in s.menu.iter().zip(&l.menu) {
 		let colour = if b.selected { col::GOLD } else { col::LABEL };
-		skin2::text(out, bx.text.x, bx.text.y, FontRole::Condensed, sb.tab_px, colour, Align::Left, bx.rect.w - 2.0 * TAB_PAD + 2.0, TAB_TRACK, &bx.text.text);
+		skin2::text(out, bx.text.x, bx.text.y, FontRole::Condensed, sb.tab_px, colour, Align::Left, bx.bar.w + 2.0, TAB_TRACK, &bx.text.text);
 		if b.selected {
 			skin2::glow_bar(out, bx.bar, col::GOLD, UNDERLINE_GLOW);
 		}

@@ -22,7 +22,7 @@ pub(super) fn rrect_b(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba, 
 /// A keycap: rounded box with a hairline border and the key name in the middle.
 pub(super) fn keycap(out: &mut Vec<Prim>, rect: Rect, label: &str) {
 	rrect_b(out, rect, 6.0, CAP_BG, 1.0, CAP_BORDER);
-	text(out, rect.cx(), rect.cy(), FontRole::SemiBold, layout::KEY_PX, TEXT, Align::Center, 0.0, 0.0, label);
+	text(out, rect.cx(), rect.cy(), FontRole::SemiBold, layout::KEY_PX, TEXT, Align::Center, 0.0, 0.0, &crate::ui::ja::keep_str(label)); // a key NAME: never translated (JP2 #3)
 }
 
 /// A lead: keycap or pad glyph (letters or shapes by the glyph set).

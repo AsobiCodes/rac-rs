@@ -15,6 +15,18 @@ pub fn set(boxes: Vec<[f32; 6]>) {
 	}
 }
 
+/// [b133 H] Marks a box as lava drawn as level geometry (its z-min is never read otherwise): only the lava surface and what stands
+/// over it is hazed, not what lies behind a strip (an island ring, rocks, enemies seen across it).
+pub fn surface_bound(mut b: [f32; 6]) -> [f32; 6] {
+	b[2] = f32::NEG_INFINITY;
+	b
+}
+
+/// The box was marked by `surface_bound`.
+pub(crate) fn is_surface_bound(b: &[f32; 6]) -> bool {
+	b[2] == f32::NEG_INFINITY
+}
+
 /// The boxes last set (empty when no pack sets any).
 pub(crate) fn boxes() -> Vec<[f32; 6]> {
 	BOXES.lock().map(|b| b.clone()).unwrap_or_default()
@@ -28,5 +40,12 @@ mod tests {
 		assert_eq!(super::boxes(), vec![[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]]);
 		super::set(Vec::new());
 		assert!(super::boxes().is_empty());
+	}
+
+	#[test]
+	fn the_surface_mark_is_read_back() {
+		let b = super::surface_bound([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+		assert!(super::is_surface_bound(&b) && b[5] == 5.0);
+		assert!(!super::is_surface_bound(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]));
 	}
 }

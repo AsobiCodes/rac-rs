@@ -65,6 +65,52 @@ pub fn is_frame_filter(at: u64, alpha: u64) -> bool {
     a == 2 && b == 0 && d == 1
 }
 
+/// In an overlay field the native scene owns world depth. A screen pass
+/// can reinterpret that depth as Z16 and copy its high bits to a CT16
+/// alias of the colour buffer, to make a destination-alpha filter. There
+/// is no retail world depth to sample here. Feeding the oversized texture
+/// to the HUD raster also makes every strip look like a self-read.
+/// Only discard the repack in the HUD part, never uploads or full GS draws.
+#[inline]
+pub(crate) fn is_depth_repack(at: u64, frame: u64, tex0: u64, zbuf: u64) -> bool {
+    if at & 0x57 != 0x16 || (frame >> 32) & 0x3fff != 0x3fff {
+        return false;
+    }
+    let fbw = (frame >> 16) & 63;
+    matches!((frame >> 24) & 63, 2 | 10)
+        && matches!((tex0 >> 20) & 63, 0x32 | 0x3a)
+        && fbw != 0 && fbw == (tex0 >> 14) & 63
+        && tex0 & 0x3fff == (zbuf & 0x1ff) * 32
+        && zbuf >> 32 & 1 != 0
+}
+
+#[cfg(test)]
+mod depth_repack_tests {
+    use super::is_depth_repack;
+
+    #[test]
+    fn captured_depth_mask_follows_buffer_relocation() {
+        let frame = 0x3fff_0208_00f0;
+        let tex = 0x6_ab22_1000;
+        let z = 0x1_3100_0080;
+        assert!(is_depth_repack(0x316, frame, tex, z));
+        assert!(is_depth_repack(0x116, frame + 1, tex + 32, z + 1));
+        for (at, f, t, zb) in [
+            (0x306, frame, tex, z), // untextured
+            (0x314, frame, tex, z), // mesh
+            (0x356, frame, tex, z), // blend
+            (0x316, frame ^ (1 << 32), tex, z), // writes colour
+            (0x316, frame ^ (2 << 24), tex, z), // CT32
+            (0x316, frame, tex ^ (0x30 << 20), z), // colour texture
+            (0x316, frame, tex + 32, z), // not the active Z buffer
+            (0x316, frame, tex + (1 << 14), z), // unrelated stride
+            (0x316, frame, tex, z & 0xffff_ffff), // writes Z
+        ] {
+            assert!(!is_depth_repack(at, f, t, zb));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_world_layer;

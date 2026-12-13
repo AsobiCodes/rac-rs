@@ -48,12 +48,32 @@ pub struct Looks {
 	/// The fogged water quads hold several water meshes at different heights (R&C2: the sea plus small program-10 meshes): the
 	/// water pass takes each run of quads at one height as its own draw with its own flat plane (waterfx/draws.rs `height_runs`).
 	pub split_water_quads: fn(usize) -> bool,
+	/// [PC] b132 V: a fogged water quad (`Gpu::water_quads`) whose vertex colour (rgb, GS byte / 128) is this is no water (R&C2:
+	/// Snivelak's lava sea, one program-10 grid like the seas): it is drawn as retail blends it (its additive GS layers add,
+	/// gpu/part_pipes.rs `FOG_ADD_PIPE`) and never goes to the water pass (no Enhanced water look, no mirror plane, no tide).
+	pub water_quad_retail: fn(usize, [f32; 3]) -> bool,
+	/// [PC] b133 LV1 Enhanced lava (viewer/lavafx): a fogged water quad whose vertex colour (rgb, GS byte / 128) is this is LAVA: each
+	/// height run of such quads gives the Enhanced lava a box (R&C2: the kept lava grid of Snivelak / Tabora). False: none.
+	pub water_quad_lava: fn(usize, [f32; 3]) -> bool,
+	/// [PC] b133 LV1: the level's Enhanced lava tuning (plate size, flow, the light on the rock); None = `LavaStyle::DEFAULT`.
+	pub lava_style: fn(usize) -> Option<LavaStyle>,
+	/// [b126 Q4g] The fogged water quads draw where retail draws its water: after the terrain and tie passes, BEFORE the moby batches
+	/// (gpu/draw/pass_world.rs `batch_order`). R&C2: program 10 runs after programs 5 / 6 / 7 and before 3 / 11, and writes no Z
+	/// (TEST ATST NEVER + AFAIL FB_ONLY) [C: b126/Q4g/gifz.py on Dobbo fg1 0372], so a blended (no-Z) moby texel over the water is
+	/// drawn over it, not painted out by it (rac-rs#133). False (R&C1: queue A / B water after the moby pass): after `pass_world`.
+	pub water_before_mobies: fn(usize) -> bool,
 	// The sky (post.rs, gpu/lighting.rs, gpu/sky_water.rs, star.rs, starfield.rs, volclouds/params.rs).
 	/// The direction towards the sun the level's sky paints.
 	pub sky_sun: fn(usize) -> Option<[f32; 3]>,
 	/// A level whose sky paints no sun the pack knows (`sky_sun` None): Sun rays come from the level's key light instead (the light
 	/// Dynamic shadows take, sunshadow.rs `key_light`: the brighter of light 0's pair, off below the horizon or when dim).
 	pub rays_from_key: fn(usize) -> bool,
+	/// [PC] b131 PFA: the sun disc the sky paints, where the pack's `sky_sun` is another direction (R&C2: `sky_sun` is the sun the
+	/// world's painting follows, used for the cast shadows; the sky's disc can stand elsewhere, Aranos 2: painting az 5, sky disc
+	/// az 198). [b132 D, docs only] It feeds everything the player SEES in the sky, not only Sun rays: `viewer/post.rs disc_sun`
+	/// (= `rays_sun` else `sky_sun`) drives the Sun rays, the fog's glow (volfog phase) and the sky model's (clouds') sun. Shadows
+	/// and shading keep `sky_sun` / the key light. None: all of those take `sky_sun` (rays then `rays_from_key`).
+	pub rays_sun: fn(usize) -> Option<[f32; 3]>,
 	/// The Enhanced sun (shadows, sky map, fog, clouds) follows the painted sun; `sky_key_lit`: the Enhanced shading too (light
 	/// slot 0 of the frame uniforms: moby and hero shading, Metal highlights on the world and mobys, fog glow, smoke).
 	pub sky_key: fn(usize) -> bool,
@@ -70,6 +90,8 @@ pub struct Looks {
 	/// The cloud look (None: the retail sky stays), the retail sky shell draws the cloud sky replaces (a bit per draw), and
 	/// whether it draws its own sun disc.
 	pub clouds: fn(usize) -> Option<CloudLook>,
+	/// [b137 R] The level's rain for the Enhanced rain (viewer/rainfx) when the game's own streaks are not found in the frame's lines.
+	pub rain: fn(usize) -> Option<crate::viewer::rainfx::RainLook>,
 	pub sky_mask: fn(usize) -> u64,
 	pub sun_disc: fn(usize) -> bool,
 	/// A level with no sun to cast from (space and the ship insides under their roofs): Dynamic shadows draw no cascades there
@@ -132,8 +154,13 @@ pub const NONE: Looks = Looks {
 	strips_are_water: |_| false,
 	known_tide: |_| None,
 	split_water_quads: |_| false,
+	water_quad_retail: |_, _| false,
+	water_quad_lava: |_, _| false,
+	lava_style: |_| None,
+	water_before_mobies: |_| false,
 	sky_sun: |_| None,
 	rays_from_key: |_| false,
+	rays_sun: |_| None,
 	sky_key: |_| false,
 	sky_key_lit: |_| false,
 	sky_key_water: |_| false,
@@ -141,6 +168,7 @@ pub const NONE: Looks = Looks {
 	star: |_| None,
 	twinkle: |_| 0.35,
 	clouds: |_| None,
+	rain: |_| None,
 	sky_mask: |_| 0,
 	sun_disc: |_| false,
 	sunless: |_| false,
@@ -158,6 +186,24 @@ pub const NONE: Looks = Looks {
 	natural_water: |_| false,
 };
 
+/// [PC] b133 LV1: how a level's Enhanced lava looks (viewer/lavafx). The crust tile (lavafx/lavabook.rgba.z) repeats every `tile`
+/// world units and flows along `heading` (radians, world x towards y) by `flow` whole tiles per 512 s (the fire clock's period,
+/// so the loop has no seam); the lava lights rock and objects within `reach` units of it, up to `height` above it, at `light` gain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LavaStyle {
+	pub tile: f32,
+	pub heading: f32,
+	pub flow: u32,
+	pub reach: f32,
+	pub height: f32,
+	pub light: f32,
+}
+
+impl LavaStyle {
+	/// The default look: a 9 m tile (plates about 1.3 m) drifting 5 tiles per 512 s (about 0.09 m/s), light 5 m round, 7 m up.
+	pub const DEFAULT: LavaStyle = LavaStyle { tile: 9.0, heading: 0.6, flow: 5, reach: 5.0, height: 7.0, light: 1.0 };
+}
+
 /// [PC] b103 W: the largest world-sphere radius (world units) of a tie / a moby that still casts on a `sun_mobys_only` level
 /// (`Looks::sun_small_casters`); b103 W2: `f32::INFINITY` = every tie / moby (a moby whose sphere is not known too).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,6 +214,10 @@ pub struct SmallCasters {
 	/// (overhead structures: R&C2 Aranos' Flying Lab ties 10..40 m above the glass corridor laid it dark under the raised light);
 	/// `f32::INFINITY` = no such rule. Mobys are not asked.
 	pub roof: f32,
+	/// [PC] b137 E (R74, R&C2 Endako: the city's towers are terrain, not ties): the terrain pieces cast too, with the same overhead
+	/// rule as the ties (a piece whose bounding sphere bottom lies above the roof height casts nothing). Shrubs, the world batch,
+	/// clipped props and debris stay out. false = ties and mobys only (b103 W6).
+	pub terrain: bool,
 }
 
 /// How a planet's sky takes clouds: the mix of the four genera (engine/viewer/volclouds/genera.rs) and their altitudes.

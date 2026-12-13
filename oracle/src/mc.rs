@@ -63,9 +63,21 @@ const RC1_MC: McAddrs = McAddrs {
     send_414: 0x159ab0,
 };
 
+/// R&C1 Japan v1.02: libmc code +0x300, its data +0x100 ([C] scratch_jp/rc1/out/oracle_core_jp.tsv; Chdir callback 0x124338 and
+/// its directory word 0x15a0c0 are the ambiguous votes that follow the same deltas).
+const RC1_MC_JP: McAddrs = McAddrs {
+    cb_getinfo: 0x124010,
+    getinfo_ptrs: [(0x159b28, 0), (0x159b2c, 4), (0x159b30, 0x90)],
+    cb_chdir: 0x124338,
+    chdir_dir: 0x15a0c0,
+    cb_read: 0x123ba0,
+    send_30: 0x159b80,
+    send_414: 0x159bb0,
+};
+
 /// libmc's addresses for the running disc (R&C2: rc2/mod.rs).
 pub fn mc_addrs() -> &'static McAddrs {
-    if crate::ver::rc2() { crate::rc2::mc() } else { &RC1_MC }
+    if crate::ver::rc2() { crate::rc2::mc() } else if crate::ver::jp() { &RC1_MC_JP } else { &RC1_MC }
 }
 const MAX_FDS: usize = 3;
 const M_EXISTS: u16 = 0x8000;

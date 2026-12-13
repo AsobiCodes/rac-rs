@@ -13,6 +13,8 @@
 //!    force and unlocked, the target search runs from the aim yaw with no stick (retail would use the stick wish), so a backwards
 //!    strafe still throws forward or at a target in front.
 //! No RAM byte: the option lives in the options file only (the Kerwan fight RAM hash is unchanged while Classic).
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use super::pcopts::PcOptions;
 use ee_oracle::cpu::Cpu;
 use ee_oracle::hs_reloc::{Reloc, RelocHand};
@@ -60,6 +62,11 @@ static GROUP_STOP_USA: [u32; 19] = [
 	0x206c08, 0x2283a8, 0x217500, 0x1ffe30, 0x1fa1e8, 0x235180, 0x21ea70, 0x22ea70, 0x219018, 0x2268e8, 0x1fa270, 0x237e00, 0x229490, 0x2126f0, 0x219b90, 0x1ffd60,
 	0x204d00, 0x203b60, 0x20f3d0,
 ];
+/// Japan twin of `GROUP_STOP` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+static GROUP_STOP_JP: [u32; 19] = [
+	0x2081c8, 0x2298e8, 0x218a40, 0x201370, 0x1fb7a8, 0x236740, 0x21ffb0, 0x22ffb0, 0x21a558, 0x227e28, 0x1fb7b0, 0x239340, 0x22aa50, 0x213c30, 0x21b150, 0x2012a0,
+	0x2062c0, 0x2051a0, 0x210910,
+];
 
 pub fn init(opts: &PcOptions) {
 	MOVING.store(opts.extra_get(KEY).is_some_and(|v| v.eq_ignore_ascii_case("moving")), Ordering::Relaxed);
@@ -82,8 +89,12 @@ pub fn set_from_ui(opts: &mut PcOptions, on: bool) -> bool {
 
 fn reloc() -> &'static Reloc {
 	static R: OnceLock<Reloc> = OnceLock::new();
-	R.get_or_init(|| Reloc::parse(SPEC).expect("the hero_speed_slew spec parses"))
+	R.get_or_init(|| Reloc::parse(if super::disc::jp() { SPEC_JP } else { SPEC }).expect("the hero_speed_slew spec parses"))
 }
+
+/// The JAPAN disc (scratch_jp rc1/tools mkspec1_jp.py; Novalis 0x2136e8, once in each of the 19 levels): +0xc reads the stick amount
+/// 0x100 higher (`addiu v0, v0, -0xbb0` for PAL's -0xcb0), the rest as PAL.
+const SPEC_JP: &str = "reloc wrench_slew_jp entry 0x2136e8 len 0x50\nmhash 0x69806ef7665377aa\nmask 0x2c 0x3ffffff\nmask 0x3c 0x3ffffff\n";
 
 /// Registers the hand (before the recompiled table is built: worker/machine.rs, next to `prompts::init`). It checks the option per
 /// call, so the row works without a restart.
@@ -98,16 +109,16 @@ fn f32_at(c: &mut Cpu, a: u32) -> f32 {
 
 /// The wrench is out of the hand (thrown or on its way back): its moby's byte +0x20 [C].
 fn wrench_out(c: &mut Cpu) -> bool {
-	let w = c.mem.rd32(WRENCH_MOBY) & 0x01ff_ffff;
+	let w = c.mem.rd32(va(WRENCH_MOBY)) & 0x01ff_ffff;
 	w != 0 && c.mem.rd8(w + 0x20) != 0
 }
 
 /// May the throw end now? State 0x15, wrench out, the anim past the release, and the player wants to move or jump.
 fn exit_wanted(c: &mut Cpu) -> bool {
-	c.mem.rd32(HERO_STATE) == THROW
+	c.mem.rd32(va(HERO_STATE)) == THROW
 		&& wrench_out(c)
-		&& f32_at(c, ANIM_T) >= MOVE_T
-		&& (f32_at(c, STICK_AMT) > MOVE_STICK || c.mem.rd32(PAD_HELD) & CROSS != 0)
+		&& f32_at(c, va(ANIM_T)) >= MOVE_T
+		&& (f32_at(c, va(STICK_AMT)) > MOVE_STICK || c.mem.rd32(va(PAD_HELD)) & CROSS != 0)
 }
 
 /// The hand at hero_speed_slew's entry: always declines (retail's slew runs with its own arguments).
@@ -118,7 +129,7 @@ fn slew(c: &mut Cpu) -> bool {
 	if moving() && exit_wanted(c) {
 		end_throw(c);
 		if log_on() {
-			eprintln!("wrench_throw: Moving ended the throw -> state {:#x}", c.mem.rd32(HERO_STATE));
+			eprintln!("wrench_throw: Moving ended the throw -> state {:#x}", c.mem.rd32(va(HERO_STATE)));
 		}
 	}
 	false
@@ -134,13 +145,13 @@ fn log(c: &mut Cpu) {
 	use std::sync::atomic::AtomicU32;
 	static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
 	static AFTER: AtomicU32 = AtomicU32::new(0);
-	let (state, t) = (c.mem.rd32(HERO_STATE), c.mem.rd32(ANIM_T));
+	let (state, t) = (c.mem.rd32(va(HERO_STATE)), c.mem.rd32(va(ANIM_T)));
 	if state == THROW {
 		AFTER.store(120, Ordering::Relaxed);
 	} else if AFTER.load(Ordering::Relaxed) == 0 {
 		return;
 	}
-	let pos = [f32_at(c, 0x13f3d0), f32_at(c, 0x13f3d4), f32_at(c, 0x13f3d8)];
+	let pos = [f32_at(c, va(0x13f3d0u32)), f32_at(c, va(0x13f3d4u32)), f32_at(c, va(0x13f3d8u32))];
 	let key = t ^ state.rotate_left(24) ^ pos[0].to_bits();
 	if LAST.swap(key, Ordering::Relaxed) == key {
 		return;
@@ -149,7 +160,7 @@ fn log(c: &mut Cpu) {
 		AFTER.fetch_sub(1, Ordering::Relaxed);
 	}
 	let out = wrench_out(c);
-	let w = c.mem.rd32(WRENCH_MOBY) & 0x01ff_ffff;
+	let w = c.mem.rd32(va(WRENCH_MOBY)) & 0x01ff_ffff;
 	let wp = if w != 0 { [f32_at(c, w + 0x10), f32_at(c, w + 0x14)] } else { [0.0; 2] };
 	eprintln!(
 		"wrench_throw: state {state:#x} T {:.1} pos {:.2} {:.2} {:.2} wrench {:.2} {:.2} yaw {:.3} out {out} stick {:.2} held {:#06x} moving {}",
@@ -159,33 +170,33 @@ fn log(c: &mut Cpu) {
 		pos[2],
 		wp[0],
 		wp[1],
-		f32_at(c, HERO_YAW),
-		f32_at(c, STICK_AMT),
-		c.mem.rd32(PAD_HELD) & 0xffff,
+		f32_at(c, va(HERO_YAW)),
+		f32_at(c, va(STICK_AMT)),
+		c.mem.rd32(va(PAD_HELD)) & 0xffff,
 		moving()
 	);
 }
 
 /// SetState(0, 0) of the running level and the transitions' epilogue for that change; every register put back afterwards.
 fn end_throw(c: &mut Cpu) {
-	let level = c.mem.rd8(LEVEL_BYTE) as usize;
-	let (Some(set_state), Some(&stop)) = (super::strafe::set_state_of(level), (*super::disc::pick(&GROUP_STOP, &GROUP_STOP_USA)).get(level)) else { return };
+	let level = c.mem.rd8(va(LEVEL_BYTE)) as usize;
+	let (Some(set_state), Some(&stop)) = (super::strafe::set_state_of(level), (*super::disc::pick3(&GROUP_STOP, &GROUP_STOP_USA, &GROUP_STOP_JP)).get(level)) else { return };
 	let regs = (c.r, c.f, c.hi, c.lo, c.fcr31, c.pc, c.npc);
-	let hero = c.mem.rd32(HERO_MOBY) & 0x01ff_ffff;
+	let hero = c.mem.rd32(va(HERO_MOBY)) & 0x01ff_ffff;
 	let seq = |c: &mut Cpu| if hero != 0 { c.mem.rd8(hero + 0x53) } else { 0 };
-	let (group, timer, seq0) = (c.mem.rd32(HERO_GROUP), c.mem.rd32(STATE_TIMER), seq(c));
+	let (group, timer, seq0) = (c.mem.rd32(va(HERO_GROUP)), c.mem.rd32(va(STATE_TIMER)), seq(c));
 	c.s(4, 0);
 	c.s(5, 0);
 	c.call(set_state);
-	if c.mem.rd32(HERO_STATE) != THROW {
-		if c.mem.rd32(HERO_GROUP) != group {
+	if c.mem.rd32(va(HERO_STATE)) != THROW {
+		if c.mem.rd32(va(HERO_GROUP)) != group {
 			c.call(stop);
 		}
-		if c.mem.rd32(STATE_TIMER) != timer {
-			c.mem.wr32(EPI_TIMER, 0);
+		if c.mem.rd32(va(STATE_TIMER)) != timer {
+			c.mem.wr32(va(EPI_TIMER), 0);
 		}
 		if seq(c) != seq0 {
-			c.mem.wr32(EPI_SEQ, 0);
+			c.mem.wr32(va(EPI_SEQ), 0);
 		}
 	}
 	(c.r, c.f, c.hi, c.lo, c.fcr31, c.pc, c.npc) = regs;
@@ -194,20 +205,20 @@ fn end_throw(c: &mut Cpu) {
 /// modcam.rs `attack`: calls hero_attack_lock at `t`. Moving, in the throw, unlocked and with RMB aim in force (`aim`), the call
 /// sees the aim as the hero yaw and no stick, so its target search and its heading start from the aim; both words are put back.
 pub(crate) fn aimed_call(c: &mut Cpu, t: u32, aim: fn() -> Option<f32>) {
-	let face = if moving() && c.mem.rd32(HERO_STATE) == THROW && c.mem.rd32(ATK_STICK) == 0 { aim() } else { None };
+	let face = if moving() && c.mem.rd32(va(HERO_STATE)) == THROW && c.mem.rd32(va(ATK_STICK)) == 0 { aim() } else { None };
 	let Some(yaw) = face else {
 		c.call(t);
 		return;
 	};
-	let saved = (c.mem.rd32(STICK_AMT), c.mem.rd32(HERO_YAW));
+	let saved = (c.mem.rd32(va(STICK_AMT)), c.mem.rd32(va(HERO_YAW)));
 	if log_on() {
 		eprintln!("wrench_throw: aimed search from yaw {yaw:.3} (hero yaw {:.3}, stick {:.2})", f32::from_bits(saved.1), f32::from_bits(saved.0));
 	}
-	c.mem.wr32(STICK_AMT, 0f32.to_bits());
-	c.mem.wr32(HERO_YAW, yaw.to_bits());
+	c.mem.wr32(va(STICK_AMT), 0f32.to_bits());
+	c.mem.wr32(va(HERO_YAW), yaw.to_bits());
 	c.call(t);
-	c.mem.wr32(STICK_AMT, saved.0);
-	c.mem.wr32(HERO_YAW, saved.1);
+	c.mem.wr32(va(STICK_AMT), saved.0);
+	c.mem.wr32(va(HERO_YAW), saved.1);
 }
 
 #[cfg(test)]

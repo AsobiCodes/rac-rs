@@ -31,7 +31,7 @@ mod tests {
 	fn the_line_names_the_abi_the_size_and_the_library() {
 		let j = crate::omni::json::parse(&line()).expect("one line of JSON");
 		let h = j.get("omni_host").expect("omni_host");
-		assert_eq!(h.get("abi").and_then(|v| v.str()), Some("1.8"));
+		assert_eq!(h.get("abi").and_then(|v| v.str()), Some("1.9"));
 		assert_eq!(h.get("size").and_then(|v| v.as_num()), Some(HOST_SIZE_V1_8 as f64));
 		assert_eq!(h.get("lib").and_then(|v| v.str()), Some(if cfg!(windows) { "omniloader.dll" } else { "libomniloader.so" }));
 		assert!(!line().contains('\n'));
@@ -40,13 +40,16 @@ mod tests {
 	#[test]
 	fn the_minor_constant_and_the_size_table_agree() {
 		// Adding an ABI step means a new size constant, an arm in `host_size_for` and a new HOST_ABI_MINOR: all three move together.
-		assert_eq!(HOST_ABI_MINOR, 8);
+		// ABI 1.9 is the exception: no new entry (thunks served on the game thread), so it keeps 1.8's size.
+		assert_eq!(HOST_ABI_MINOR, 9);
 		assert_eq!(host_size_for(HOST_ABI_MINOR), HOST_SIZE_V1_8);
+		assert_eq!(host_size_for(9), host_size_for(8), "ABI 1.9 added no host entry");
+		assert_eq!(host_size_for(8), 392);
 		assert_eq!(HOST_SIZE_V1_8, 392);
 		assert_eq!(host_size_for(7), HOST_SIZE_V1_7, "an ABI 1.7 loader still gets 384 (it never reads moby_spawn_like)");
 		assert_eq!(host_size_for(6), HOST_SIZE_V1_6);
 		assert_eq!(host_size_for(HOST_ABI_MINOR + 1), HOST_SIZE_V1_8, "a loader newer than the host gets the host's own size");
-		assert_ne!(host_size_for(HOST_ABI_MINOR), host_size_for(HOST_ABI_MINOR - 2));
+		assert_ne!(host_size_for(HOST_ABI_MINOR), host_size_for(HOST_ABI_MINOR - 3));
 		assert_eq!(host_size_for(4), HOST_SIZE_V1_4);
 	}
 

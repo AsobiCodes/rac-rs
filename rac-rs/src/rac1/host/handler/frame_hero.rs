@@ -626,7 +626,7 @@ impl App {
 			// RAM and the mirror's tick camera (glint culling, sound) stay retail's.
 			if self.retail.is_some() {
 				let held = &self.keys;
-				if let Some(c) = crate::retail::devtools::frame(dt, |k| held.contains(&k), (self.cam.pos, self.cam.yaw, self.cam.pitch, self.cam.tan_half)) {
+				if let Some(c) = super::cine::camera(self.shot.is_some(), self.cam.tan_half).or_else(|| crate::retail::devtools::frame(dt, |k| held.contains(&k), (self.cam.pos, self.cam.yaw, self.cam.pitch, self.cam.tan_half))) {
 					(self.cam.pos, self.cam.yaw, self.cam.pitch, self.cam.tan_half, self.cam.up) = (c.0, c.1, c.2, c.3, [0.0, 0.0, 1.0]);
 				}
 			}

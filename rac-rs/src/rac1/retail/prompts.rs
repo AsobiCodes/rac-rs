@@ -160,8 +160,61 @@ const FONT_ADV: [u8; 256] = [
 	0, 0, 0, 0, 0, 0, 0, 0, 18, 18, 18, 18, 25, 25, 25, 25,
 ];
 
+/// [C] The Japan disc's advance table (JP front end 0x1dfcb0; the same 256 values at the level twins 0x1c3db0..0x1c4730, all 21 scopes),
+/// the table its font code measures with. Bytes 0x00..0x7f as PAL except '#' '%' '&' '@' '^'; the kana bytes 0x80..0xff are 1..15 px (1 px at 0xbd / 0xbe),
+/// where PAL's table has 254 px at 0xd0..0xd7 (so a JP line holding the long-vowel mark 0xd2 read by PAL's table looks 300 px wide; b24 tour finding 1).
+const FONT_ADV_JP: [u8; 256] = [
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	18, 18, 18, 18, 25, 25, 25, 25, 16, 16, 0, 0, 0, 0, 0, 0,
+	5, 7, 9, 0, 11, 0, 14, 4, 9, 9, 0, 9, 6, 9, 6, 7,
+	13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 6, 6, 11, 0, 11, 11,
+	0, 14, 13, 13, 14, 12, 12, 14, 14, 4, 9, 13, 11, 16, 13, 16,
+	14, 16, 14, 14, 13, 14, 14, 16, 13, 13, 13, 0, 0, 0, 0, 14,
+	0, 10, 11, 9, 10, 11, 8, 10, 10, 4, 6, 9, 4, 15, 10, 11,
+	11, 10, 7, 9, 8, 10, 10, 15, 10, 11, 9, 0, 0, 0, 0, 0,
+	13, 14, 12, 13, 11, 12, 11, 13, 12, 15, 15, 15, 10, 15, 13, 14,
+	12, 14, 14, 14, 14, 14, 12, 14, 14, 14, 15, 15, 15, 15, 15, 15,
+	14, 14, 14, 14, 14, 15, 15, 14, 13, 12, 13, 13, 13, 12, 13, 13,
+	13, 14, 14, 13, 13, 13, 14, 14, 10, 10, 10, 12, 12, 1, 1, 15,
+	12, 12, 11, 12, 13, 13, 13, 13, 11, 14, 14, 14, 13, 14, 14, 14,
+	14, 14, 14, 14, 14, 14, 12, 14, 14, 13, 14, 14, 14, 13, 12, 15,
+	14, 14, 14, 15, 13, 14, 13, 13, 14, 13, 13, 13, 14, 13, 14, 14,
+	13, 14, 14, 14, 12, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+];
+
+/// The advance table of the disc in the drive (Japan's own; PAL / USA share `FONT_ADV`).
+fn font_adv() -> &'static [u8; 256] {
+	if super::disc::jp() { &FONT_ADV_JP } else { &FONT_ADV }
+}
+
 fn text_px(s: &[u8]) -> u32 {
-	s.iter().map(|&b| FONT_ADV[b as usize] as u32).sum()
+	let adv = font_adv();
+	s.iter().map(|&b| adv[b as usize] as u32).sum()
+}
+
+thread_local! {
+	/// The PC title mirror draws the line being named (`for_text`, every disc): it fits each line to its own row itself
+	/// (frontend.rs `fit_text`), so retail's legend-box clip does not apply there (review B26 B M1: the Spanish New Game
+	/// "continue without saving" row was cut to its first word).
+	static MIRROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Japan's front-end lines are drawn by the engine's Japanese font while its sink is open (`frontend_jp::begin` around the title
+/// menu), and the PC title mirror fits its own rows on every disc (`MIRROR`): each fits a line to its own box, so the legend-box
+/// rule must not shorten a key name or cut the label there.
+fn drawn_fit() -> bool {
+	MIRROR.with(|m| m.get()) || (super::disc::jp() && crate::frontend_jp::active())
+}
+
+/// Run-time id of "continue without saving" on every disc (menu_keys.rs `NO_SAVE`).
+const NO_SAVE_ID: u32 = 0x5232;
+
+/// `substitute_text` for a line the PC title mirror draws (`MIRROR` on for the call): long key names, no box cut.
+fn mirror_text(b: &[u8], ctx: Ctx, id: u32) -> Option<Vec<u8>> {
+	MIRROR.with(|m| m.set(true));
+	let o = substitute_text(b, ctx, id);
+	MIRROR.with(|m| m.set(false));
+	o
 }
 
 /// Menu texts whose glyphs name the MENU keys (the legend / hint lines of the page menus, decomp/notes/button_prompts.md
@@ -195,39 +248,118 @@ pub fn substitute(s: &[u8], ctx: Ctx) -> Option<Vec<u8>> {
 	substitute_text(s, ctx, 0)
 }
 
+/// The Japan disc's either-button pair "[A]/[B]" (retail confirms with either, `11 2f 10`) as ONE glyph at the LEAD of the line, so
+/// the legend names one key ("Enter", not "G/Enter") as the Modern menus do (`RichText::fold_alt`'s rule: kept as Cross). Later pairs
+/// are folded only in legend lines (`substitute_text`; review B22 m2: a JP sentence naming Circle and Cross as two play keys keeps
+/// both). Japan disc only (review B21 m1 / m2: PAL / USA text is returned as it is, the same rule as `fold_alt_jp`).
+/// `to`: the glyph the pair becomes, the screen's confirm button (Cross; Circle on Japan's slot lists, `menu_keys::screen` b24, so the
+/// either-button lead of their Load / Save lists reads "Enter" there too).
+fn fold_alt_lead(s: &[u8], to: u8) -> Cow<'_, [u8]> {
+	if !super::disc::jp() || s.len() < 3 {
+		return Cow::Borrowed(s);
+	}
+	if matches!((s[0], s[1], s[2]), (CIRCLE, b'/', CROSS) | (CROSS, b'/', CIRCLE)) {
+		let mut o = Vec::with_capacity(s.len() - 2);
+		o.push(to);
+		o.extend_from_slice(&s[3..]);
+		return Cow::Owned(o);
+	}
+	Cow::Borrowed(s)
+}
+
+/// A JP legend line: every pair of it (`fold_alt_pairs`), after the lead; PAL / USA text as it is.
+fn fold_alt_legend(s: &[u8], to: u8) -> Cow<'_, [u8]> {
+	if super::disc::jp() { fold_alt_pairs(s, to) } else { Cow::Borrowed(s) }
+}
+
+/// The pair folding itself (no disc test), into the glyph `to`. Only the confirm pair: other pairs ("L1/R1 to view") are two real keys.
+fn fold_alt_pairs(s: &[u8], to: u8) -> Cow<'_, [u8]> {
+	let at = |i: usize| s.len() >= i + 3 && s[i + 1] == b'/' && matches!((s[i], s[i + 2]), (CIRCLE, CROSS) | (CROSS, CIRCLE));
+	if !(0..s.len()).any(at) {
+		return Cow::Borrowed(s);
+	}
+	let mut o = Vec::with_capacity(s.len());
+	let mut i = 0;
+	while i < s.len() {
+		if at(i) {
+			o.push(to);
+			i += 3;
+		} else {
+			o.push(s[i]);
+			i += 1;
+		}
+	}
+	Cow::Owned(o)
+}
+
 /// `substitute` for the text `id`: inside a page menu its legend / hint lines (`MENU_TEXTS`, or a short line that starts with
 /// a glyph) name the MENU keys of the screen (Enter, Esc, Q / E, Tab); sentences (help bodies describe play) keep the play keys.
 pub fn substitute_text(s: &[u8], ctx: Ctx, id: u32) -> Option<Vec<u8>> {
-	if !s.iter().any(|&b| (CROSS..=LSTICK).contains(&b)) {
+	let raw = s;
+	// Folding a pair never adds or removes a glyph, and a folded lead is a glyph where the raw lead was one: both tests read `raw`.
+	if !raw.iter().any(|&b| (CROSS..=LSTICK).contains(&b)) {
 		return None;
 	}
-	let short_line = (CROSS..=LSTICK).contains(&s[0]) && s.len() <= LEGEND_MAX_BYTES;
-	if let Some(sc) = ctx.menu.filter(|_| short_line || MENU_TEXTS.contains(&(id as u16))) {
+	// The legend test measures the line as retail has it (unfolded), not by its folded length.
+	let short_line = (CROSS..=LSTICK).contains(&raw[0]) && raw.len() <= LEGEND_MAX_BYTES;
+	// The title cards' second row "continue without saving" (0x5232) names the MENU key (Tab) in every language, though most
+	// translations are over the legend length (B26 tour finding 1: the German Classic row said "LMB"); it is no MENU_TEXTS entry
+	// (that list drives other rules), so it is named here.
+	let menu = ctx.menu.filter(|_| short_line || MENU_TEXTS.contains(&(id as u16)) || id == NO_SAVE_ID);
+	// A Japanese either-button pair becomes the confirm glyph of the screen whose legend this is: Circle where Circle confirms (the JP
+	// slot lists), else Cross (review B24 B n1: a sentence outside the legend rule keeps Cross).
+	let to = if menu.is_some_and(|m| m.confirm == super::mouse_menu::CIRCLE) { CIRCLE } else { CROSS };
+	let lead = fold_alt_lead(raw, to);
+	let s = &*lead;
+	let folded = if menu.is_some() { fold_alt_legend(s, to) } else { Cow::Borrowed(s) };
+	let s = &*folded;
+	if let Some(sc) = menu {
 		// What follows the first glyph on the line, later glyphs spelled out: the box must hold all of it.
-		let rest: Vec<u8> = s[1..].iter().take_while(|&&b| b != 0x01 && b != 0x08 && b != 0x0c).flat_map(|&b| match menu_name(b, &sc, false) {
+		// Only a paragraph break (0x01) ends the measured line; 0x0c / 0x08 are highlight marks inside it (0 px, review B26 B m2).
+		let rest: Vec<u8> = s[1..].iter().take_while(|&&b| b != 0x01).flat_map(|&b| match menu_name(b, &sc, false) {
 			Some(n) if (CROSS..=LSTICK).contains(&b) => n.to_vec(),
-			// No menu key: the output prints the play key name, so measure that.
+			// No menu key: the output prints the play key name, so measure that. (The output loop below makes the same choice, key_name
+			// else the raw glyph byte, so the clip loop's `text_px(&o[..cut])` and this measure agree [b127 R1, review C m1: checked].)
 			_ => key_name(b, ctx).map(|k| k.into_owned()).unwrap_or_else(|| vec![b]),
 		}).collect();
 		let rest = &rest[..];
 		let limit = legend_limit(sc.id);
+		let drawn = drawn_fit();
+		let boxed = !vendor_screen(&sc) && !super::menu_keys::is_dialog(&sc);
+		// Japan's boxes are not PAL's (b25 C: lines wider than 129 px fit as retail draws them, the glyph 18 px wide): the box is at
+		// least as wide as retail's own line [I].
+		// The lead glyph counts at its own advance (face buttons 18 px, L1..R2 25, sticks 16) and only the first segment is measured.
+		let limit = if super::disc::jp() {
+			let seg = raw[1..].iter().take_while(|&&b| b != 0x01).copied().collect::<Vec<u8>>();
+			limit.max(text_px(&seg) + FONT_ADV_JP[raw[0] as usize] as u32)
+		} else {
+			limit
+		};
 		let mut o = Vec::with_capacity(s.len() + 16);
+		let (mut name_end, mut seg_end) = (0, None);
 		for (i, &b) in s.iter().enumerate() {
+			if i > 0 && seg_end.is_none() && b == 0x01 {
+				seg_end = Some(o.len());
+			}
 			let name = if i == 0 && short_line {
 				// The first glyph of a legend line: the long name when it fits the box, else the short one; a confirm line that
 				// does not fit with "Ent" either names the other confirm key, Space, as "Sp" (de "Sp Umschalten" 130 px; "Ent
 				// Umschalten" 135 loses its last letter). The vendor's plates (font 2, 89 px) always take the short one; the
 				// mode-4 dialogs centre their lines with no box, so they keep the long name.
-				let fits = |n: &[u8]| super::menu_keys::is_dialog(&sc) || text_px(n) + text_px(rest) <= limit;
-				let boxed = !vendor_screen(&sc) && !super::menu_keys::is_dialog(&sc);
+				// Japan's title lines are drawn by the engine's font, which fits each line to its box (`drawn_fit`).
+				let fits = |n: &[u8]| drawn || super::menu_keys::is_dialog(&sc) || text_px(n) + text_px(rest) <= limit;
 				let vendor = sc == super::menu_keys::VENDOR;
+				let sp = BINDINGS.iter().any(|k| k.code == b && k.bit == sc.confirm && k.bit != 0).then_some(&b"Sp"[..]);
 				menu_name(b, &sc, false)
 					.filter(|n| !vendor && fits(n))
 					.or_else(|| menu_name(b, &sc, true).filter(|n| vendor || fits(n)))
-					.or_else(|| BINDINGS.iter().any(|k| k.code == b && k.bit == sc.confirm && k.bit != 0).then_some(&b"Sp"[..]).filter(|n| !boxed || text_px(n) + text_px(rest) <= limit + 1))
-					// Nothing fits the box (a long German / French label): the label alone beats a clipped one.
-					.or_else(|| (boxed && menu_name(b, &sc, false).is_some()).then_some(&b""[..]))
-					.or_else(|| menu_name(b, &sc, true))
+					.or_else(|| sp.filter(|n| !boxed || drawn || text_px(n) + text_px(rest) <= limit + 1))
+					// Nothing fits whole: the key name is NEVER dropped (it was, "label alone", on PAL / USA). The narrower of the short
+					// name and "Sp" stands, and the label's right end is cut below, as retail's own box clips it.
+					.or_else(|| match (menu_name(b, &sc, true), sp) {
+						(Some(a), Some(c)) => Some(if text_px(c) < text_px(a) { c } else { a }),
+						(a, c) => a.or(c),
+					})
 			} else {
 				menu_name(b, &sc, false)
 			};
@@ -235,15 +367,46 @@ pub fn substitute_text(s: &[u8], ctx: Ctx, id: u32) -> Option<Vec<u8>> {
 				Some(k) => o.extend_from_slice(&k),
 				None => o.push(b),
 			}
+			if i == 0 {
+				name_end = o.len();
+			}
+		}
+		// No line runs past its box: retail clips a too wide line at the box edge (button_prompts.md: draw FUN_0021a678 starts the text at
+		// the box's left edge and loses its right end), so the label's right end goes, never the key name.
+		// One px of slack: "Sp Seleccionar" (130 px) was seen whole in the cold boot shots on the 129 px title Load box [C]; the same
+		// slack on the 111 and 173 px boxes is [I].
+		if short_line && boxed && !drawn {
+			let end = seg_end.unwrap_or(o.len());
+			let mut cut = end;
+			while cut > name_end && text_px(&o[..cut]) > limit + 1 {
+				cut -= 1;
+			}
+			// Japan: a voicing mark (0xbd / 0xbe, 1 px) cut off must take its base kana with it (ga must not show as ka).
+			if super::disc::jp() && cut < end && matches!(o[cut], 0xbd | 0xbe) && cut > name_end && o[cut - 1] >= 0x80 && !matches!(o[cut - 1], 0xbd | 0xbe) {
+				cut -= 1;
+			}
+			while cut > name_end && o[cut - 1] == b' ' {
+				cut -= 1;
+			}
+			let closes = o[cut..end].contains(&0x08);
+			o.drain(cut..end);
+			// Cut inside a highlight: keep its closing mark.
+			if closes && o.iter().filter(|&&b| b == 0x0c).count() > o.iter().filter(|&&b| b == 0x08).count() {
+				o.insert(cut, 0x08);
+			}
 		}
 		return Some(o);
 	}
 	let mut legend: Option<&'static [u8]> = None;
 	// A remapped Cross names its key as it is (no "Spc").
-	if s[0] == CROSS && s.len() <= LEGEND_MAX_BYTES && super::prompt_names::jump_is_space() {
+	if s[0] == CROSS && raw.len() <= LEGEND_MAX_BYTES && super::prompt_names::jump_is_space() {
 		let rest = &s[1..1 + s.iter().skip(1).take_while(|&&b| b >= 0x20).count()];
 		let px = text_px(rest);
-		legend = LEGEND_NAMES.iter().copied().find(|n| text_px(n) + px <= LEGEND_FIT_PX).or(LEGEND_NAMES.last().copied());
+		legend = if drawn_fit() {
+			LEGEND_NAMES.first().copied()
+		} else {
+			LEGEND_NAMES.iter().copied().find(|n| text_px(n) + px <= LEGEND_FIT_PX).or(LEGEND_NAMES.last().copied())
+		};
 	}
 	let mut o = Vec::with_capacity(s.len() + 16);
 	for (i, &b) in s.iter().enumerate() {
@@ -284,12 +447,17 @@ fn ctx_now() -> Ctx {
 /// A bank text the PC draws itself (the title front end's mirror, frontend.rs; each char is one byte of the bank): its glyphs
 /// spelled out as key names while the keyboard is the device (the menu keys while a page menu is open), unchanged otherwise.
 pub fn for_text(s: &str) -> String {
+	for_text_id(s, 0)
+}
+
+/// `for_text` for the bank text `id` (0: unknown): the rules that name an id (`NO_SAVE_ID`) apply.
+pub fn for_text_id(s: &str, id: u32) -> String {
 	// A controller: the front end is a menu, whose pictures are the STANDARD layout whatever the remap (v0.5.1): untouched.
 	if !keyboard_now() {
 		return s.to_string();
 	}
 	let b: Vec<u8> = s.chars().map(|c| c as u32 as u8).collect();
-	match substitute_text(&b, ctx_now(), 0) {
+	match mirror_text(&b, ctx_now(), id) {
 		Some(o) => o.iter().map(|&c| c as char).collect(),
 		None => s.to_string(),
 	}
@@ -692,7 +860,7 @@ fn place(mem: &mut Mem, key: (u32, u64, bool, u64), s: &[u8]) -> u32 {
 /// spelled out. Returns false (retail's own function runs, RAM and registers exactly as without this file) with a gamepad and
 /// when the code is not the known 16-instruction shape.
 pub fn lookup(c: &mut Cpu) -> bool {
-	let id = c.g(4) as u32;
+	let id = super::disc::tid_pal(c.g(4) as u32); // Japan: PAL id space (text_ids_jp.rs); the search below keeps the disc's own id in a0
 	super::map_seen::note(id, FIELD_NO.load(Ordering::Relaxed));
 	super::help_seen::note(id, FIELD_NO.load(Ordering::Relaxed));
 	let log = lookup_log(FIELD_NO.load(Ordering::Relaxed));
@@ -993,7 +1161,7 @@ mod tests {
 		assert_eq!(substitute(b"\x10 Select file", KBD).unwrap(), b"Spc Select file");
 		assert_eq!(substitute(b"\x10 Selecci\x6fn", KBD).unwrap(), b"Spc Seleccion");
 		assert_eq!(substitute(b"\x10 W\x84hlen", KBD).unwrap(), b"Space W\x84hlen");
-		assert_eq!(substitute(b"\x10 S\x82lect.", KBD).unwrap(), b"Space S\x82lect.");
+		assert_eq!(substitute(b"\x10 S\x8clect.", KBD).unwrap(), b"Space S\x8clect.");
 		assert_eq!(substitute(b"press \x10 to jump over the wall", KBD).unwrap(), b"press Space to jump over the wall");
 		assert_eq!(substitute(b"\x10 to jump over the wall and keep going", KBD).unwrap(), b"Space to jump over the wall and keep going");
 		// Highlight / paragraph codes and plain text are not glyphs.
@@ -1009,6 +1177,73 @@ mod tests {
 		for id in [3, 5, 0xb, 0x1a] {
 			assert_eq!(legend_limit(front(id)), LEGEND_FIT_PX, "title page {id:#x} keeps the default box");
 		}
+	}
+
+	/// One rule for every disc (batch 21 C): a legend's glyphs become the keys of the screen, one name per glyph. The PAL legend holds one
+	/// button (Cross -> "Enter"), the JP retail legend two ("[Circle]/[Cross] ...", retail confirms with either) -> "Enter" (batch 21: one key). Not a
+	/// per-disc switch: the same call serves both.
+	#[test]
+	fn a_legend_names_one_key_per_glyph_on_every_disc() {
+		let _g = super::super::pcopts::globals_guard();
+		let sc = super::super::menu_keys::DEFAULT;
+		let ctx = Ctx { modern_camera: false, menu: Some(sc) };
+		let text = |s: &[u8]| String::from_utf8_lossy(&substitute_text(s, ctx, 0x4eec).expect("glyphs replaced")).into_owned();
+		let pal = [&[CROSS][..], b" X"].concat();
+		let jp = [&[CIRCLE, b'/', CROSS][..], b" X"].concat();
+		assert_eq!(text(&pal), "Enter X");
+		assert_eq!(super::super::disc::tests::as_jp(|| text(&jp)), "Enter X"); // [JP21 R] one key, as the Modern menus
+	}
+
+	/// Review B21 m1 / m2 + B22 m2: the fold acts only on the Japan disc; the lead pair of any line, every pair of a legend line;
+	/// PAL / USA lines come back byte-identical.
+	#[test]
+	fn the_either_button_fold_is_japan_only_and_folds_every_pair() {
+		let lines: [&[u8]; 6] = [
+			&[CIRCLE, b'/', CROSS, b' ', b'X'],
+			&[CROSS, b'/', CIRCLE, b' ', b'X'],
+			&[SQUARE, b' ', b'a', b' ', b'/', b' ', CIRCLE, b'/', CROSS, b' ', b'b'],
+			&[CIRCLE, b'/', CROSS, b' ', b'a', b' ', CROSS, b'/', CIRCLE, b' ', b'b'],
+			&[L1, b'/', R1, b' ', b'v'],
+			&[CROSS, b' ', b'/', b' ', CIRCLE],
+		];
+		for l in lines {
+			assert_eq!(&*fold_alt_lead(l, CROSS), l, "PAL / USA bytes unchanged: {l:?}");
+			assert!(matches!(fold_alt_lead(l, CROSS), Cow::Borrowed(_)));
+			super::super::disc::tests::as_usa(|| assert_eq!(&*fold_alt_lead(l, CROSS), l, "USA: {l:?}"));
+		}
+		super::super::disc::tests::as_jp(|| {
+			assert_eq!(&*fold_alt_lead(lines[0], CROSS), &[CROSS, b' ', b'X']);
+			assert_eq!(&*fold_alt_lead(lines[1], CROSS), &[CROSS, b' ', b'X']);
+			assert_eq!(&*fold_alt_lead(lines[2], CROSS), lines[2], "only the lead pair");
+			assert_eq!(&*fold_alt_lead(lines[3], CROSS), &[CROSS, b' ', b'a', b' ', CROSS, b'/', CIRCLE, b' ', b'b']);
+			assert_eq!(&*fold_alt_lead(lines[4], CROSS), lines[4], "L1/R1 are two keys");
+			assert_eq!(&*fold_alt_lead(lines[5], CROSS), lines[5], "a spaced slash is no pair");
+			assert_eq!(&*fold_alt_legend(lines[2], CROSS), &[SQUARE, b' ', b'a', b' ', b'/', b' ', CROSS, b' ', b'b']);
+			assert_eq!(&*fold_alt_legend(lines[4], CROSS), lines[4]);
+			// [b24] On a screen where Circle confirms (the JP slot lists) the pair becomes Circle, so it is named "Enter" there.
+			assert_eq!(&*fold_alt_lead(lines[0], CIRCLE), &[CIRCLE, b' ', b'X']);
+			assert_eq!(&*fold_alt_legend(lines[2], CIRCLE), &[SQUARE, b' ', b'a', b' ', b'/', b' ', CIRCLE, b' ', b'b']);
+		});
+	}
+
+	/// Review B22 m2: on the Japan disc a later Circle / Cross pair is folded only in a legend line; a sentence that names both
+	/// keys as two play keys keeps both, and the legend test measures the unfolded line.
+	#[test]
+	fn a_jp_sentence_naming_both_keys_keeps_both() {
+		let _g = super::super::pcopts::globals_guard();
+		let sentence = b"fire \x11/\x10 jump".to_vec();
+		let both = substitute(&sentence, KBD).unwrap();
+		assert_eq!(both, b"fire LMB/Space jump");
+		super::super::disc::tests::as_jp(|| {
+			assert_eq!(substitute(&sentence, KBD).unwrap(), both, "JP sentence: both keys named");
+			let ctx = Ctx { modern_camera: false, menu: Some(super::super::menu_keys::DEFAULT) };
+			let legend = [&b"\x10 a / "[..], &[CIRCLE, b'/', CROSS], &b" b"[..]].concat();
+			let folded = [&b"\x10 a / "[..], &[CROSS], &b" b"[..]].concat();
+			assert_eq!(substitute_text(&legend, ctx, 0), substitute_text(&folded, ctx, 0), "a legend line folds the later pair");
+			let lead = [&[CIRCLE, b'/', CROSS][..], &b" then \x11/\x10 and some more words here"[..]].concat();
+			let all_folded = [&[CROSS][..], &b" then "[..], &[CROSS], &b" and some more words here"[..]].concat();
+			assert_ne!(substitute_text(&lead, ctx, 0), substitute_text(&all_folded, ctx, 0), "long line: the later pair keeps its two keys");
+		});
 	}
 
 	#[test]
@@ -1071,19 +1306,22 @@ mod tests {
 		assert_eq!(substitute_text(b"\x12 Exit", KBD, 0x4ee0).unwrap(), b"T Exit");
 	}
 
-	/// A legend line the box cannot hold with any key name loses the name instead of its last letters (Weapons page, German
+	/// A legend line the box cannot hold with any key name keeps its key and loses the label's last letters, as retail clips it (Weapons page, German
 	/// "Ausruesten", the box is the width of retail's own "glyph + word"); a line that fits keeps its key; the map's track line
 	/// (two glyphs) keeps the zoom keys.
 	#[test]
-	fn a_legend_line_too_long_for_its_box_drops_the_key_name() {
+	fn a_legend_line_too_long_for_its_box_keeps_the_key_name_and_clips_the_label() {
 		let _g = crate::retail::pcopts::globals_guard();
 		use super::super::menu_keys::{screen, Screen, DEFAULT, MAP};
 		let weapons = Ctx { modern_camera: true, menu: Some(Screen { id: 3, ..DEFAULT }) };
-		assert_eq!(substitute_text(b"\x10 Ausr\x81sten", weapons, 0x4eec).unwrap(), b" Ausr\x81sten");
+		let o = substitute_text(b"\x10 Ausr\x81sten", weapons, 0x4eec).unwrap();
+		assert!(o.starts_with(b"Sp ") && text_px(&o) <= 112, "key kept, label end clipped: {o:?}");
 		assert_eq!(substitute_text(b"\x10 Equip", weapons, 0x4eec).unwrap(), b"Enter Equip");
 		let page = |id| super::super::mouse_menu::MenuSnap { id, ..Default::default() };
 		let map = Ctx { modern_camera: true, menu: Some(screen(&page(MAP))) };
-		assert_eq!(substitute_text(b"\x19\x18 Pfad/Zoom", map, 0x4f57).unwrap(), b"Z/X Pfad/Zoom");
+		// Both keys stay (b26 F: no key name is dropped); the label's end goes to fit the 173 px box.
+		let o = substitute_text(b"\x19\x18 Pfad/Zoom", map, 0x4f57).unwrap();
+		assert!(o.starts_with(b"WASDZ/X Pfad/Zo") && text_px(&o) <= 174, "{o:?}");
 		assert_eq!(substitute_text(b"\x19 \x18 Track", map, 0x4f57).unwrap(), b"WASD Z/X Track");
 	}
 
@@ -1149,3 +1387,11 @@ mod tests {
 		assert!(!m.add(2150, 1.0), "reset after it fired");
 	}
 }
+
+#[cfg(test)]
+#[path = "prompts_jp_tests.rs"]
+mod jp_tests;
+
+#[cfg(test)]
+#[path = "prompts_fit_tests.rs"]
+mod fit_tests;

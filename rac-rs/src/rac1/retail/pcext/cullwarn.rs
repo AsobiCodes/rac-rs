@@ -40,7 +40,7 @@ pub fn title_header_id() -> u32 {
 
 /// The notice as the front-end mirror's text entry (id, string in font bytes as chars), like `pcext::texts`.
 pub(super) fn text_item(lang: usize) -> (u32, String) {
-	(ID, TEXT[lang.min(4)].iter().map(|&b| b as char).collect())
+	(ID, super::jp_text::pick(lang, super::jp_text::SLOT, |l| TEXT[l.min(4)].to_vec()).iter().map(|&b| b as char).collect())
 }
 
 /// The title item's text id: the notice while Culling is Off and its row is on show, else the page title.
@@ -68,7 +68,7 @@ pub(super) fn sync(mem: &mut Mem) {
 
 /// The text hook: the notice's string for `lang` goes into its pool slot, its address into v0.
 pub(super) fn text_hook(c: &mut Cpu, lang: usize) -> bool {
-	let s = TEXT[lang.min(4)];
+	let s = &super::jp_text::pick(lang, super::jp_text::SLOT, |l| TEXT[l.min(4)].to_vec())[..]; // [JP]
 	for (i, b) in s.iter().enumerate() {
 		c.mem.wr8(POOL + i as u32, *b);
 	}

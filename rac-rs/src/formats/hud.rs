@@ -183,17 +183,73 @@ pub fn level_fonts_raw(level: &Level) -> R<Vec<(Vec<u8>, Vec<[u8; 4]>)>> {
 	let count = u32_at(&level.index, 0x58)? as usize;
 	let table = u32_at(&level.index, 0x5c)? as usize;
 	let base = u32_at(&level.index, 0x68)? as usize;
-	let mut out = Vec::new();
+	let mut out: Vec<(Vec<u8>, Vec<[u8; 4]>)> = Vec::new();
+	let mut jp_sheet = false;
 	for k in 1..=3usize {
 		if k >= count {
 			return Err("fx texture table too short".into());
 		}
 		let r = span(&level.index, table + k * 16, 16)?;
 		let (pal, pix, w, h) = (u32_at(r, 0)? as usize, u32_at(r, 4)? as usize, u32_at(r, 8)? as usize, u32_at(r, 12)? as usize);
-		if (w, h) != (256, 128) {
+		// Japan: records 2 and 3 are 32x32 stand-ins (level 0 / 1 tables, rac1 format_tests/hud.rs fx_table_pal_vs_jp) [C]; the one
+		// 256x256 sheet of record 1 serves all three fonts there.
+		if k > 1 && jp_sheet && (w, h) != (256, 128) {
+			let first = out[0].clone();
+			out.push(first);
+			continue;
+		}
+		if w != 256 || (h != 128 && h != 256) {
 			return Err(format!("font record {k} is {w}x{h}"));
 		}
-		out.push((span(&level.core, base + pix, w * h)?.to_vec(), palette_rgba(span(&level.core, base + pal, 1024)?)));
+		if k == 1 {
+			jp_sheet = h == 256;
+		}
+		let px = span(&level.core, base + pix, w * h)?;
+		out.push((if h == 256 { jp_pal_layout(px) } else { px.to_vec() }, palette_rgba(span(&level.core, base + pal, 1024)?)));
 	}
 	Ok(out)
+}
+
+/// (PAL row, JP row, row count) of the three pieces `jp_pal_layout` moves.
+const ROWS: [(usize, usize, usize); 3] = [(0, 160, 96), (96, 0, 16), (112, 144, 16)];
+
+/// Japan (SCPS-15037): font record 1 is one 256x256 sheet with the PAL sheet's pieces at other rows and the kana between them [C]
+/// (level 0, rac1 format_tests/hud.rs fx_table_pal_vs_jp dumps; row match of the two sheets: PAL rows 0..96 = JP 160..256, 96..112 = JP
+/// 0..16, 112..128 = JP 144..160). The boot ELF's glyph tables are byte-identical to PAL's (rc1/tools/font_jp.py), so the PAL layout
+/// rebuilt from those rows serves the same tables and every user of the 256x128 sheet.
+fn jp_pal_layout(px: &[u8]) -> Vec<u8> {
+	let mut out = vec![0u8; 256 * 128];
+	for (to, from, n) in ROWS {
+		out[to * 256..(to + n) * 256].copy_from_slice(&px[from * 256..(from + n) * 256]);
+	}
+	out
+}
+
+#[cfg(test)]
+mod jp_layout_tests {
+	use super::{jp_pal_layout, ROWS};
+
+	/// Review B16 n4: `ROWS` rebuilds the whole 256x128 PAL sheet (the pieces tile PAL rows 0..128 exactly) from disjoint rows of the
+	/// 256x256 JP sheet, and `jp_pal_layout` puts each JP row at its PAL row (no disc needed).
+	#[test]
+	fn jp_rows_tile_the_pal_sheet() {
+		let (mut to_seen, mut from_seen) = ([false; 128], [false; 256]);
+		for (to, from, n) in ROWS {
+			assert!(to + n <= 128 && from + n <= 256, "{to} {from} {n}");
+			for r in 0..n {
+				assert!(!to_seen[to + r] && !from_seen[from + r], "overlap at {to}+{r} / {from}+{r}");
+				to_seen[to + r] = true;
+				from_seen[from + r] = true;
+			}
+		}
+		assert!(to_seen.iter().all(|&b| b), "PAL rows left empty");
+		let px: Vec<u8> = (0..256 * 256).map(|i| ((i / 256) as u8).wrapping_mul(3) ^ (i % 256) as u8).collect();
+		let out = jp_pal_layout(&px);
+		assert_eq!(out.len(), 256 * 128);
+		for (to, from, n) in ROWS {
+			for r in 0..n {
+				assert_eq!(out[(to + r) * 256..(to + r + 1) * 256], px[(from + r) * 256..(from + r + 1) * 256], "row {to}+{r}");
+			}
+		}
+	}
 }

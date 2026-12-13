@@ -7,4 +7,5 @@ pub mod kbm;
 pub mod lxpad;
 pub mod pad;
 pub mod pspad;
+pub mod test_run; // [b126 Q8] hidden test runs ignore real keyboard / mouse / focus, no-activate window
 mod xinput;

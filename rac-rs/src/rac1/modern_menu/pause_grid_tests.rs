@@ -243,7 +243,7 @@ fn the_grid_pages_select_their_tab_and_walk_the_flat_cell_list() {
 		assert_eq!((b.rows(), b.items.len()), (n, n));
 		assert_eq!(b.target(1), Some((GRID, 1)));
 		assert_eq!(b.screen.menu.iter().position(|m| m.selected), Some(tab), "{page:?}");
-		assert_eq!(b.screen.menu.len(), 7, "six tabs and the Map tab");
+		assert_eq!(b.screen.menu.len(), 9, "six tabs plus Map, PC Options and Achievements");
 		assert!(b.screen.menu.iter().all(|m| !m.live), "the tabs are inert off the root");
 		assert!(matches!(b.screen.panel, Panel::None));
 		assert!(b.screen.shell.is_some() && b.screen.dialog.is_none() && b.buttons.is_empty());
@@ -521,4 +521,31 @@ fn the_action_button_lead_follows_the_device_and_the_glyph_set() {
 	assert!(glyphs(&k).is_empty(), "no pad glyph with the keyboard");
 	assert_eq!((count(&k, "Enter"), count(&k, "Equip")), (1, 1));
 	assert!(k.button.is_some(), "the button is still there");
+}
+
+/// [b18 U] Retail's Weapons page lists its Cross line in a LEGEND item ("\x10 Equip" 0x4eec + "\x12 Exit" 0x4ee0 in one item, read as
+/// two rows): the Equip button shows, and the Upgrade subject only on an owned weapon.
+#[test]
+fn the_equip_line_of_retails_legend_item_gives_the_button_and_the_upgrade_subject() {
+	use crate::retail::menu_model::view::RowView;
+	let w = weapons();
+	let mut v = view(Page::Weapons, &[w.clone()], &[1], 0, None);
+	let row = |id: u16, s: &str| RowView { text_id: id, text: decode(s), name: None, enabled: false };
+	v.items.push(item(HINT, 8, Body::Rows { rows: vec![row(0x4eec, "\u{10} Equip"), row(0x4ee0, "\u{12} Exit")], cursor: 0 }));
+	let b = build_of(&v, &extra(vec![w.clone()])).unwrap();
+	assert!(b.button.is_some(), "the legend's Equip line gives the button");
+	assert_eq!(b.upgrade, Some((11, 0)), "owned cell 1 = item 11");
+	v.items[0].body = Body::Grid { rows: 3, cols: 5, cursor: 2 };
+	let b = build_of(&v, &extra(vec![w.clone()])).unwrap();
+	assert!(b.button.is_some() && b.upgrade.is_none(), "a '?' cell keeps Equip (retail draws it) but no Upgrade");
+	// A real list (Help: Help Log, Controls) is no legend: no button.
+	v.items.pop();
+	v.items.push(item(HINT, 8, Body::Rows { rows: vec![row(0x4fd5, "Help Log"), row(0x4ef1, "Controls")], cursor: 0 }));
+	assert!(build_of(&v, &extra(vec![w])).unwrap().button.is_none());
+	let c = |owned| Some(GridCell { id: 12, kind: 0, owned, ammo: None });
+	assert_eq!(upgrade_of(Page::Weapons, c(true), true, 3), Some((12, 3)));
+	assert_eq!(upgrade_of(Page::Weapons, c(true), false, 3), None);
+	assert_eq!(upgrade_of(Page::Weapons, c(false), true, 3), None);
+	assert_eq!(upgrade_of(Page::Gadgets, c(true), true, 3), None);
+	assert_eq!(upgrade_of(Page::Weapons, None, true, 3), None);
 }

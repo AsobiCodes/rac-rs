@@ -13,6 +13,7 @@
 //! A press the game did not answer is made again after `RETRY` fields; a goal not reached in `GIVE_UP` fields is dropped. Nothing
 //! happens unless a modern page armed it.
 use std::sync::Mutex;
+use rac_engine::ui::kit::pause_tabs::Extra;
 
 /// The page menu ids (`menu_keys`).
 const MAP: u32 = 0xb;
@@ -36,13 +37,34 @@ const SHOW: u32 = 40;
 /// Fields the pause root's tab waits for the pause host (`take_tab`) once the root came up.
 const TAB_FIELDS: u32 = 150;
 
+/// Goodies can appear or disappear between the map and the pause root.
+/// Carry a desktop destination by identity so it cannot become a game row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+	Retail(usize),
+	Desktop(Extra),
+}
+
+impl Tab {
+	pub fn from_map(index: usize, map_tab: usize) -> Self {
+		Extra::at(index, map_tab + 1).map_or(Self::Retail(index), Self::Desktop)
+	}
+
+	pub fn at_root(self, map_tab: usize) -> Option<usize> {
+		match self {
+			Self::Desktop(extra) => Some(extra.index(map_tab + 1)),
+			Self::Retail(i) => (i < map_tab).then_some(i),
+		}
+	}
+}
+
 /// What the armed tab wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goal {
 	/// The planet map (page 0xb).
 	Map,
 	/// The pause menu, then this tab of it (`modern_menu::pause` tab index).
-	Pause(usize),
+	Pause(Tab),
 }
 
 /// The state, stepped once per worker field.
@@ -54,7 +76,7 @@ struct Opener {
 	/// Fields since the last press began (None = no press made, or the retry is due).
 	pressed: Option<u32>,
 	/// The pause root came up for a `Goal::Pause`: its tab, and the fields it still waits for the pause host.
-	tab: Option<(usize, u32)>,
+	tab: Option<(Tab, u32)>,
 	/// A field with no page menu was seen since arming: a page menu other than the wanted one after that is the player pausing
 	/// again, and drops the goal (it would press Select / Start when that menu closes).
 	gone: bool,
@@ -141,7 +163,7 @@ pub fn opening_map() -> bool {
 }
 
 /// Main thread, the pause host on its settled root page: the tab a map page's tab bar asked for, once.
-pub fn take_tab() -> Option<usize> {
+pub fn take_tab() -> Option<Tab> {
 	lock().tab.take().map(|t| t.0)
 }
 
@@ -191,15 +213,28 @@ mod tests {
 	}
 
 	#[test]
+	fn desktop_tabs_follow_the_actual_root_even_when_goodies_changes() {
+		for (map, root) in [(6, 7), (7, 6), (7, 7)] {
+			for (offset, extra) in [(1, Extra::Pc), (2, Extra::Achievements)] {
+				let destination = Tab::from_map(map + offset, map);
+				assert_eq!(destination, Tab::Desktop(extra));
+				assert_eq!(destination.at_root(root), Some(root + offset));
+			}
+			assert_eq!(Tab::from_map(5, map).at_root(root), Some(5));
+		}
+		assert_eq!(Tab::from_map(6, 7).at_root(6), None, "no Goodies row left");
+	}
+
+	#[test]
 	fn another_tab_on_the_map_presses_start_and_hands_its_tab_to_the_root() {
 		let mut o = Opener::default();
-		o.arm(Goal::Pause(4));
+		o.arm(Goal::Pause(Tab::Retail(4)));
 		assert_eq!(run(&mut o, 2, Some(MAP), false), [0, 0], "the map is still up: the host's Start closes it");
 		let mut want = vec![0; CALM as usize];
 		want.extend([START, START]);
 		assert_eq!(run(&mut o, CALM as usize + 2, None, true), want);
 		assert_eq!(o.field(Some(ROOT), false), 0);
-		assert_eq!((o.goal, o.tab.map(|t| t.0)), (None, Some(4)));
+		assert_eq!((o.goal, o.tab.map(|t| t.0)), (None, Some(Tab::Retail(4))));
 		run(&mut o, TAB_FIELDS as usize + 1, Some(ROOT), false);
 		assert_eq!(o.tab, None, "a tab the pause host never took expires");
 	}
@@ -222,11 +257,12 @@ mod tests {
 
 	#[test]
 	fn the_statics_hand_the_tab_out_once() {
-		arm(Goal::Pause(2));
-		assert_eq!(pending(), Some(Goal::Pause(2)));
+		let _guard = crate::retail::menu_model::cmd::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+		arm(Goal::Pause(Tab::Retail(2)));
+		assert_eq!(pending(), Some(Goal::Pause(Tab::Retail(2))));
 		assert_eq!(field(Some(ROOT), false), 0);
 		assert_eq!(pending(), None);
-		assert_eq!((take_tab(), take_tab()), (Some(2), None));
+		assert_eq!((take_tab(), take_tab()), (Some(Tab::Retail(2)), None));
 		assert_eq!(field(None, true), 0, "nothing armed: no press");
 	}
 }

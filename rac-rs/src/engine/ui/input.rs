@@ -109,6 +109,39 @@ pub const PAD_ACTIONS: [(u16, Action); 10] = [
 	(P_R1, Action::TabNext),
 ];
 
+pub const P_SELECT: u16 = 0x100;
+
+/// The same on a disc that confirms with Circle (Japan; `set_circle_confirms`): Circle AND Cross change, Triangle backs out, as the
+/// JP retail menus ([C] R&C1 JP confirm masks 0x40 -> 0x60, Triangle 0x10 cancels; R&C2 JP hints Circle Select / Triangle Back). Triangle is
+/// Back there, so "view game" moves to Select.
+pub const PAD_ACTIONS_JP: [(u16, Action); 11] = [
+	(P_UP, Action::Up),
+	(P_DOWN, Action::Down),
+	(P_LEFT, Action::Left),
+	(P_RIGHT, Action::Right),
+	(P_CROSS, Action::Confirm),
+	(P_CIRCLE, Action::Confirm),
+	(P_SQUARE, Action::Reset),
+	(P_TRIANGLE, Action::Back),
+	(P_SELECT, Action::Peek),
+	(P_L1, Action::TabPrev),
+	(P_R1, Action::TabNext),
+];
+
+/// The pad table of a disc: `PAD_ACTIONS`, or `PAD_ACTIONS_JP` when `circle_confirms`.
+pub fn pad_actions_for(circle_confirms: bool) -> &'static [(u16, Action)] {
+	if circle_confirms {
+		&PAD_ACTIONS_JP
+	} else {
+		&PAD_ACTIONS
+	}
+}
+
+/// The pad table of the running disc (every UI pad loop reads this, never `PAD_ACTIONS` directly).
+pub fn pad_actions() -> &'static [(u16, Action)] {
+	pad_actions_for(circle_confirms())
+}
+
 /// One pad report: PS2 button bits and the left stick (0x80 = centre; y up = low).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadSample {
@@ -141,6 +174,30 @@ pub enum Device {
 	#[default]
 	Keyboard,
 	Pad,
+}
+
+/// The running disc confirms with Circle (the Japanese PS2 convention); set once by the game pack. Default off.
+static CIRCLE_CONFIRMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pack says whether its disc confirms with Circle.
+pub fn set_circle_confirms(on: bool) {
+	CIRCLE_CONFIRMS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the running disc confirms with Circle (and backs out with Triangle).
+pub fn circle_confirms() -> bool {
+	CIRCLE_CONFIRMS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The pad symbol a CONFIRM lead shows: Cross, or Circle while the disc confirms with Circle. Only for leads of confirm actions
+/// (button text and hint leads), never for help text naming a game button (jump stays Cross).
+pub fn confirm_shown(sym: Symbol) -> Symbol {
+	if sym == Symbol::Cross && circle_confirms() { Symbol::Circle } else { sym }
+}
+
+/// The pad symbol a BACK lead shows: Circle, or Triangle while the disc confirms with Circle (`PAD_ACTIONS_JP`).
+pub fn back_shown_for(circle_confirms: bool) -> Symbol {
+	if circle_confirms { Symbol::Triangle } else { Symbol::Circle }
 }
 
 /// Which button symbols the pad hints show (the game's Button glyphs option).
@@ -186,6 +243,14 @@ impl GlyphSet {
 			GlyphSet::PlayStation => ("L2", "R2"),
 			GlyphSet::Letters => ("LT", "RT"),
 			GlyphSet::Switch => ("ZL", "ZR"),
+		}
+	}
+	/// Keycap name of the Select button in this set (the JP "view game" lead, `PAD_ACTIONS_JP`).
+	pub fn select(self) -> &'static str {
+		match self {
+			GlyphSet::PlayStation => "SELECT",
+			GlyphSet::Letters => "VIEW",
+			GlyphSet::Switch => "-",
 		}
 	}
 	/// Keycap names of the left / right stick (pushed, not clicked) in every set.

@@ -23,6 +23,17 @@ fn widen(out: &mut [Quad], w: f32) {
 	}
 }
 
+/// [JP] The runs the classic draw left in the sink (`frontend_jp`), widened like the quads, appended to the UI scene of this frame.
+fn jp_text(g: &mut crate::viewer::Gpu, jp: bool, win: (f32, f32), dim: f32) {
+	let runs = crate::frontend_jp::take();
+	if !jp || runs.is_empty() {
+		return;
+	}
+	let mut scene = g.ui_gpu.scene().map(<[Prim]>::to_vec).unwrap_or_default();
+	scene.extend(crate::frontend_jp::to_prims(&runs, win, (4.0 / 3.0 * 448.0) / 512.0, dim));
+	g.ui_gpu.set_scene(scene);
+}
+
 /// The pad button a message-box word stands for (`menu_keys::front_dialog`).
 fn button_bit(id: u32) -> u16 {
 	match id {
@@ -89,10 +100,11 @@ fn modern_page(g: &mut crate::viewer::Gpu, fe: &FrontEnd, fr: &FrontRam, m: &Men
 	// The rows and the header are font bytes (`frontend::Text`): decoded like the page's other texts, or an accent byte shows as a
 	// box (the German Sound page's volume rows).
 	let rows: Vec<(String, bool)> = fe.menu.items(&fe.text).into_iter().map(|(s, on)| (decode(&s).plain(), on)).collect();
-	let slots = slot_views(fr);
+	let slots = slot_views(fr, crate::retail::menu_model::view::english_names(fe.menu.lang), &t); // planet names in the game's language (F6)
 	let dialog = dialog_facts(page, &fr.dialog, &t);
 	let boxed = dialog.is_some() && page != frontend::Page::Overwrite;
 	let dialog = quit_question(page, dialog, &t);
+	// Japan too: its root opens the disc's Options page (retail/pcext.rs `jp_route`), labelled with the disc's own Options text.
 	let mut root = vec![t(0x4f2a), t(0x4f28), t(0x4ee7)];
 	root.extend(Some(t(ID_QUITD)).filter(|s| !s.is_empty())); // the host's own fourth entry, when its label is known
 	let facts = title::Facts {
@@ -102,7 +114,8 @@ fn modern_page(g: &mut crate::viewer::Gpu, fe: &FrontEnd, fr: &FrontRam, m: &Men
 		root,
 		slots: &slots,
 		empty: t(0x5217),
-		no_save: t(0x5232),
+		// A legend whatever its length: the PAL English line is 25 bytes and kept a chip of Circle's gameplay key (review B26 A M1).
+		no_save: crate::modern_menu::btn_text::legend_text(&Strings(&fe.text), 0x5232, style),
 		sel: title_host::display_sel(page, sel),
 		targets: title::flatten(m),
 		dialog,
@@ -128,6 +141,20 @@ pub(super) fn draw_menu(g: &mut crate::viewer::Gpu, fe: &FrontEnd, fr: &FrontRam
 	let win = (g.config.width as f32, g.config.height as f32);
 	let page = snap.and_then(|m| page_of(Some(m)));
 	let modern = wants(fe, snap.is_some(), page, movie, picture);
+	// [b139 MF2 R78] A root page that retail raises for one field at the Start press and drops again is not drawn: neither the modern
+	// page nor the classic bars (Modern style only; engine `page_hold::Enter`).
+	if style::modern() && !picture && !movie {
+		static ENTER: std::sync::Mutex<rac_engine::ui::page_hold::Enter> = std::sync::Mutex::new(rac_engine::ui::page_hold::Enter::new());
+		let live = page.is_some_and(|p| p != frontend::Page::Title);
+		let mut e = ENTER.lock().unwrap_or_else(|e| e.into_inner());
+		if page == Some(frontend::Page::Title) || snap.is_none() {
+			e.reset();
+		}
+		if !e.step(live, title_host::now_ms()) {
+			title_host::set_up(false);
+			return false;
+		}
+	}
 	// A front page the title cannot map keeps the last picture only through a page change: after `GIVE_UP_MS` the classic menu draws.
 	let modern = modern && !title_host::gives_up(snap.is_some() && page.is_none());
 	title_host::set_up(modern);
@@ -139,10 +166,12 @@ pub(super) fn draw_menu(g: &mut crate::viewer::Gpu, fe: &FrontEnd, fr: &FrontRam
 			_ => g.ui_gpu.set_scene(title_host::last()),
 		}
 	} else if let (Some(art), false, false) = (&fe.art, movie, picture || crate::modern_menu::hide::retail_hidden(crate::modern_menu::hide::Screen::Title)) { // [PC] the modern Options page over the title replaces the menu
+		let jp = crate::frontend_jp::begin(); // [JP] the text goes to the UI pass (frontend_jp.rs)
 		let n0 = g.hud.len();
 		fe.menu.draw(&mut g.hud, win.0, win.1, art, &fe.text);
 		super::front_quit_draw::draw(&mut g.hud, win, &fe.menu, art, &fe.text, snap); // [PC] the host's fourth entry "Quit to Desktop" and its question (front_quit_draw.rs)
 		widen(&mut g.hud[n0..], win.0);
+		jp_text(g, jp, win, 1.0 - fr.fade.clamp(0.0, 1.0));
 	}
 	modern
 }
@@ -155,9 +184,11 @@ pub(super) fn draw_dialog(g: &mut crate::viewer::Gpu, fe: &FrontEnd, fr: &FrontR
 		if modern && frontend::dialog_text(&fr.dialog).is_some() {
 			return;
 		}
+		let jp = crate::frontend_jp::begin();
 		let n1 = g.hud.len();
 		fe.menu.draw_dialog(&mut g.hud, w, h, art, &fe.text, &fr.dialog);
 		widen(&mut g.hud[n1..], w);
+		jp_text(g, jp, (w, h), 1.0);
 	}
 }
 

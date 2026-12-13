@@ -135,9 +135,9 @@ fn popup_bolt_drawn(m: &ee_oracle::Machine, s: &ShopAddrs) -> bool {
 	}
 	let item = m.rd32(r);
 	let price = (s.state - 8 - 0x6410).wrapping_add(item.wrapping_mul(0x18));
-	let owned = m.rd32(0x13d428u32.wrapping_add(item.wrapping_mul(4))) as i32;
+	let owned = m.rd32(va(0x13d428u32).wrapping_add(item.wrapping_mul(4))) as i32;
 	let unit = m.rd16(price + if m.rd32(s.alt) == 0 { 8 } else { 0xa }) as i32;
-	(m.rd16(price + 0xe) as i32) > owned && m.rd32(0x15ed98) as i32 >= unit
+	(m.rd16(price + 0xe) as i32) > owned && m.rd32(va(0x15ed98u32)) as i32 >= unit
 }
 
 /// The shop's hologram beam over the pad: Eudora FUN_00290778 (OV:117766-117936), called by the shop draw FUN_00290ad0

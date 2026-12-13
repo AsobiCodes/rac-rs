@@ -35,9 +35,13 @@ struct Lv {
 const EUDORA: Lv = Lv { name: "eudora", slot: 0, entry: 0x1ea1e8, base: 0x16cb40, atan2: 0x1f1e48, cos: 0x1f1d80 };
 /// `EUDORA` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const EUDORA_USA: Lv = Lv { name: "eudora", slot: 0, entry: 0x1ea2e8, base: 0x16cbc0, atan2: 0x1f2318, cos: 0x1f2250 };
+/// Japan twin of `EUDORA` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const EUDORA_JP: Lv = Lv { name: "eudora", slot: 0, entry: 0x1ea9f0, base: 0x16cc40, atan2: 0x1f3218, cos: 0x1f3150 };
 const RILGAR: Lv = Lv { name: "rilgar", slot: 1, entry: 0x226568, base: 0x16ce40, atan2: 0x22e148, cos: 0x22e080 };
 /// `RILGAR` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const RILGAR_USA: Lv = Lv { name: "rilgar", slot: 1, entry: 0x2265e8, base: 0x16ce40, atan2: 0x22e598, cos: 0x22e4d0 };
+/// Japan twin of `RILGAR` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const RILGAR_JP: Lv = Lv { name: "rilgar", slot: 1, entry: 0x226cf0, base: 0x16cf40, atan2: 0x22f498, cos: 0x22f3d0 };
 
 // Offsets from `base`.
 const H: u32 = 0xb0;
@@ -71,11 +75,11 @@ impl Drop for Guard {
 }
 
 fn eudora(cpu: &mut Cpu) -> bool {
-    wrap(cpu, &(*crate::retail::disc::pick(&EUDORA, &EUDORA_USA)))
+    wrap(cpu, &(*crate::retail::disc::pick3(&EUDORA, &EUDORA_USA, &EUDORA_JP)))
 }
 
 fn rilgar(cpu: &mut Cpu) -> bool {
-    wrap(cpu, &(*crate::retail::disc::pick(&RILGAR, &RILGAR_USA)))
+    wrap(cpu, &(*crate::retail::disc::pick3(&RILGAR, &RILGAR_USA, &RILGAR_JP)))
 }
 
 static HANDS: [Hand; 2] = [

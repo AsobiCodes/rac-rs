@@ -12,8 +12,13 @@
 //! The mirror snapshot is taken after the field ran its own draw, so state the callback advances while drawing (the
 //! tube's texture scroll) is stepped back to its draw-time value here [I].
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use crate::particles::WorldQuad;
 use ee_oracle::Machine;
+mod wfx_pts; // [b133 WD] the weapon-effect kit's Tesla strands
+pub(crate) use wfx_pts::tesla_strands;
+pub(crate) mod wfx_pts2; // [b133 WD2] the kit's Suck Cannon / Taunter / Morph-o-Ray / Walloper shapes
 
 /// Queue B element count (max 0x40 like queue A) [C].
 pub const COUNT_B: u32 = 0x15f428;
@@ -43,6 +48,11 @@ const SUCK_TUBE_USA: [u32; 19] = [
 	0x2dd8e8, 0x306158, 0x2e8558, 0x2d8c20, 0x2dfc78, 0x3133c0, 0x2ee550, 0x309450, 0x2ff668, 0x2fed98, 0x2d2588, 0x306b80, 0x2fdd48, 0x300928, 0x2f9e48,
 	0x2e2890, 0x2dc2e8, 0x2e0130, 0x2e7c78,
 ];
+/// Japan twin of `SUCK_TUBE` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const SUCK_TUBE_JP: [u32; 19] = [
+	0x2df950, 0x3080e0, 0x2ea540, 0x2daba0, 0x2e1c90, 0x315438, 0x2f04b8, 0x30b3e8, 0x3016d8, 0x300d80, 0x2d4500, 0x308b00, 0x2ffd58, 0x302978, 0x2fbe80,
+	0x2e4838, 0x2de2e0, 0x2e21c0, 0x2e9c20,
+];
 /// Taunter ring draw (queue A; Eudora FUN_002a9910 = Novalis 0x2ccb00 taunter_rings_draw) [C].
 const TAUNTER: [u32; 19] = [
 	0x2b6f10, 0x2ccb00, 0x2b68a8, 0x2a8900, 0x2a9910, 0x2e2b80, 0x2c4098, 0x2dffa0, 0x2bfea0, 0x2d6350, 0x2a8750, 0x2dcc80, 0x2cec30, 0x2d0cb0, 0x2c5b38,
@@ -53,6 +63,11 @@ const TAUNTER_USA: [u32; 19] = [
 	0x2b7568, 0x2cd1d0, 0x2b6f78, 0x2a8fd0, 0x2a9fe8, 0x2e31f0, 0x2c4770, 0x2e0678, 0x2c0570, 0x2d6a28, 0x2a8e28, 0x2dd350, 0x2cf300, 0x2d1388, 0x2c6188,
 	0x2b0858, 0x2b1e78, 0x2b52a8, 0x2b9dd0,
 ];
+/// Japan twin of `TAUNTER` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const TAUNTER_JP: [u32; 19] = [
+	0x2b9418, 0x2cefa0, 0x2b8d70, 0x2aad98, 0x2abe48, 0x2e5040, 0x2c6520, 0x2e2458, 0x2c2340, 0x2d8858, 0x2aabe8, 0x2df118, 0x2d1158, 0x2d3220, 0x2c7fe0,
+	0x2b2648, 0x2b3cb8, 0x2b7180, 0x2bbbc0,
+];
 
 fn li(level: u32) -> usize {
 	level as usize
@@ -62,6 +77,12 @@ fn li(level: u32) -> usize {
 /// corrected 2026-10-20: was 0x166c40 for levels 0 5 14 16, which read garbage floats / textures there: the Tesla Claw arc,
 /// Morph-o-Ray, Walloper and the other gp-slot ports drew nothing on Veldin, Rilgar, Oltanis and Kalebo III; queue_q2::gp
 /// had the same fix on 2026-10-12) [C].
+/// The gp the running disc's code uses (JP core data moved +0x100: 0x166d00 [C rc1/NOTES_JP.md]); only for gp-relative
+/// offsets read from the running code. `gp` stays the PAL value for the PAL addresses that go through `va`.
+fn run_gp(level: u32) -> u32 {
+	gp(level) + if crate::retail::disc::jp() { 0x100 } else { 0 }
+}
+
 fn gp(_level: u32) -> u32 {
 	0x166c00
 }
@@ -75,7 +96,7 @@ fn arrays(level: u32, b: bool) -> Option<(u32, u32)> {
 /// The live entries (fn, arg) of queue A or B.
 pub(super) fn entries(m: &Machine, level: u32, b: bool) -> Vec<(u32, u32)> {
 	let Some((fns, args)) = arrays(level, b) else { return Vec::new() };
-	(0..m.rd32(if b { COUNT_B } else { COUNT_A }).min(0x40)).map(|i| (m.rd32(fns + 4 * i), m.rd32(args + 4 * i) & 0x01ff_ffff)).collect()
+	(0..m.rd32(if b { va(COUNT_B) } else { va(COUNT_A) }).min(0x40)).map(|i| (m.rd32(fns + 4 * i), m.rd32(args + 4 * i) & 0x01ff_ffff)).collect()
 }
 
 /// The Gadgetron vendor glow draw callback (Novalis FUN_002ba2f0, queued on queue B by the class-11 update FUN_002baa58 via
@@ -83,6 +104,8 @@ pub(super) fn entries(m: &Machine, level: u32, b: bool) -> Vec<(u32, u32)> {
 pub const VENDOR_FN: [u32; 19] = [0x2a49e8, 0x2ba2f0, 0x2a48a8, 0x294e30, 0x296b70, 0x2ce8d8, 0x2b1958, 0x2cda78, 0x2ad450, 0x2c2b78, 0x295850, 0x2c8858, 0x2bc330, 0x2b0bc8, 0x2aea48, 0x2927b0, 0x29d7b8, 0x29cac0, 0x2a4410];
 /// `VENDOR_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 pub const VENDOR_FN_USA: [u32; 19] = [0x2a5040, 0x2ba9c0, 0x2a4f78, 0x295500, 0x297248, 0x2cef48, 0x2b2030, 0x2ce150, 0x2adb20, 0x2c3250, 0x295f28, 0x2c8f28, 0x2bca00, 0x2b12a0, 0x2af098, 0x292e80, 0x29dea8, 0x29d198, 0x2a4ae0];
+/// Japan twin of `VENDOR_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+pub const VENDOR_FN_JP: [u32; 19] = [0x2a6e88, 0x2bc728, 0x2a6d08, 0x297260, 0x299040, 0x2d0d30, 0x2b3d78, 0x2cfec8, 0x2af888, 0x2c5018, 0x297c80, 0x2cac88, 0x2be7f0, 0x2b2ff8, 0x2b0e88, 0x294c08, 0x29fc80, 0x29f008, 0x2a6868];
 
 /// The Veldin robot lightning draw callback (Veldin FUN_002e2498, queued on queue A by the class-1471 helper update
 /// FUN_002e1798 while an arc is live; binary twins Oltanis 0x3040a8 and Quartu 0x2e8f58, twins.py) [C]. Other levels have none.
@@ -122,7 +145,7 @@ pub fn arc_tables(m: &Machine, f: u32) -> Option<ArcTables> {
 				if let Some(h) = hi[rs] {
 					let v = if op == 9 { h.wrapping_add(imm as u16 as i16 as i32 as u32) } else { h | imm };
 					hi[rt] = None;
-					if (0x15_ef00..0x30_0000).contains(&v) {
+					if (va(0x15_ef00u32)..0x30_0000).contains(&v) {
 						vals.push(v);
 					}
 				}
@@ -149,17 +172,23 @@ pub fn arc_live(m: &Machine, level: u32) -> Option<u32> {
 
 /// The vendor moby addresses of the vendor glow entries on queue B this field.
 pub fn vendor_mobys(m: &Machine, level: u32) -> Vec<u32> {
-	let Some(&f) = (*crate::retail::disc::pick(&VENDOR_FN, &VENDOR_FN_USA)).get(li(level)) else { return Vec::new() };
+	let Some(&f) = (*crate::retail::disc::pick3(&VENDOR_FN, &VENDOR_FN_USA, &VENDOR_FN_JP)).get(li(level)) else { return Vec::new() };
 	entries(m, level, true).into_iter().filter(|e| e.0 == f).map(|e| e.1).collect()
 }
 
 /// The two scroll globals the vendor callback advances (+0.01 a call; beam V scroll and ring rise): the first two distinct
-/// gp-relative `lwc1` offsets of the callback (Novalis gp-0x58ec / gp-0x58e8, gp = 0x166c00; offsets differ per level) [C].
+/// gp-relative `lwc1` offsets of the callback (Novalis gp-0x58ec / gp-0x58e8, gp = 0x166c00 on PAL / USA, 0x166d00 on JP: `run_gp`;
+/// offsets differ per level) [C].
 pub fn vendor_scrolls(m: &Machine, level: u32) -> Option<(f32, f32)> {
-	let f = *(*crate::retail::disc::pick(&VENDOR_FN, &VENDOR_FN_USA)).get(li(level))?;
+	let f = *(*crate::retail::disc::pick3(&VENDOR_FN, &VENDOR_FN_USA, &VENDOR_FN_JP)).get(li(level))?;
+	scrolls_at(&|a| m.rd32(a), &|a| m.rdf(a), f, run_gp(level))
+}
+
+/// `vendor_scrolls` for the callback at `f` with the running disc's gp `gp` (JP 0x166d00): pure, for tests.
+fn scrolls_at(rd32: &dyn Fn(u32) -> u32, rdf: &dyn Fn(u32) -> f32, f: u32, gp: u32) -> Option<(f32, f32)> {
 	let mut offs: Vec<i32> = Vec::new();
 	for k in 0..0x200 {
-		let w = m.rd32(f + 4 * k);
+		let w = rd32(f + 4 * k);
 		if w >> 26 == 0x31 && (w >> 21 & 31) == 28 {
 			let o = w as i16 as i32;
 			if !offs.contains(&o) {
@@ -173,8 +202,8 @@ pub fn vendor_scrolls(m: &Machine, level: u32) -> Option<(f32, f32)> {
 	if offs.len() < 2 {
 		return None;
 	}
-	let at = |o: i32| 0x166c00u32.wrapping_add_signed(o);
-	let (a, b) = (m.rdf(at(offs[0])), m.rdf(at(offs[1])));
+	let at = |o: i32| gp.wrapping_add_signed(o);
+	let (a, b) = (rdf(at(offs[0])), rdf(at(offs[1])));
 	(a.is_finite() && b.is_finite() && (0.0..=1.02).contains(&a) && (0.0..=1.02).contains(&b)).then_some((a, b))
 }
 
@@ -191,7 +220,7 @@ fn hi_lo(m: &Machine, f: u32, off: u32) -> Option<u32> {
 /// The gp-relative address of the lw / lwc1 / swc1 at `f + off`.
 fn gp_rel(m: &Machine, level: u32, f: u32, off: u32) -> Option<u32> {
 	let x = m.rd32(f + off);
-	(matches!(x >> 26, 0x23 | 0x31 | 0x39) && (x >> 21 & 31) == 28).then(|| gp(level).wrapping_add(x as i16 as i32 as u32))
+	(matches!(x >> 26, 0x23 | 0x31 | 0x39) && (x >> 21 & 31) == 28).then(|| run_gp(level).wrapping_add(x as i16 as i32 as u32))
 }
 
 fn rgba(w: u32) -> [f32; 4] {
@@ -308,7 +337,7 @@ fn taunter(m: &Machine, level: u32, f: u32, held: u32, out: &mut Vec<WorldQuad>)
 		return;
 	}
 	let dir = set_len(m.rdv3(held + 0xd0), -1.0);
-	let up = m.rdv3(0x13f5e0).map(|x| -x);
+	let up = m.rdv3(va(0x13f5e0u32)).map(|x| -x);
 	let r1 = set_len(cross(up, dir), 1.0);
 	let r2 = cross(dir, r1);
 	let o = m.rdv3(origin);
@@ -520,7 +549,7 @@ fn tesla(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
 	let pos = m.rdv3(pvar);
 	let centre = add(set_len(sub(cam, pos), 0.3), pos);
 	let r0 = set_len(sub(cam, centre), 1.0);
-	let r1 = set_len(cross(m.rdv3(GRAVITY), r0), -1.0);
+	let r1 = set_len(cross(m.rdv3(va(GRAVITY)), r0), -1.0);
 	let r2 = cross(r0, r1);
 	let uv: [[f32; 2]; 4] = std::array::from_fn(|q| [m.rdf(uvt + 8 * q as u32), m.rdf(uvt + 8 * q as u32 + 4)]);
 	sprite(m, [r0, r1, r2, centre], corners, m.rdf(gs1), uv, m.rd32(gc1), 0xb, out);
@@ -535,6 +564,12 @@ fn tesla(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
 /// (`rd_gp(g, 0x11c)`) is its near-white core (pictures 2026-11-03: the light washed the scene yellow-white).
 pub(super) fn tesla_points(m: &Machine, level: u32) -> Vec<rac_engine::shot_rows::ShotPoint> {
 	let mut out = Vec::new();
+	// [b137 G] R67: while the weapon-effect kit draws the Tesla (Weapon effects Enhanced: rac1/wfx_tesla.rs feeds its arc), the kit's
+	// arc lights the beam along its whole length; these three points would light it twice (and shotlight.rs `merged` dims a kit light
+	// within 2 m of a shot light: the arc's middle piece went dark under the middle point).
+	if rac_engine::viewer::wfx::feed::wanted() && !crate::wfx_tesla::rows().is_empty() {
+		return out;
+	}
 	let mut beam = 0u32;
 	for (f, arg) in entries(m, level, true) {
 		if arg == 0 || !is_tesla(m, f) {
@@ -620,7 +655,7 @@ fn morph(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>) {
 	r.col2 = m.rd32(c2b);
 	ribbon(m, cam, pts2, 12, a1, a2, w2, ext, &r, out);
 	// FUN_002b1038: end sprites.
-	let grav = m.rdv3(GRAVITY);
+	let grav = m.rdv3(va(GRAVITY));
 	let base = m.rd32(if m.rd8(sg) != 0 { sgc } else { snc }) & 0xff_ffff;
 	for k in 0..3u32 {
 		if m.rd32(sflag + 4 * k) == 0 {
@@ -766,14 +801,18 @@ pub fn rope_quads(r: &SwingRope, jt: [f32; 3]) -> Vec<WorldQuad> {
 pub fn fill(m: &Machine, level: u32, qa: &mut Vec<WorldQuad>, qb: &mut Vec<WorldQuad>, rope: &mut Option<(usize, SwingRope)>) {
 	crate::gs_state::guard_path("queue");
 	let Some(i) = Some(li(level)).filter(|&i| i < 19) else { return };
+	wfx_pts::begin(); // [b133 WD]
+	wfx_pts2::begin(); // [b133 WD2]
 	for (f, arg) in entries(m, level, false) {
 		if is_swing_rope(m, f) {
 			if let Some(r) = swing_rope(m, f, arg) {
 				*rope = Some((qa.len(), r));
 			}
-		} else if f == (*crate::retail::disc::pick(&TAUNTER, &TAUNTER_USA))[i] {
+		} else if f == (*crate::retail::disc::pick3(&TAUNTER, &TAUNTER_USA, &TAUNTER_JP))[i] {
+			wfx_pts2::taunt(m, level, f, arg); // [b133 WD2]
 			taunter(m, level, f, arg, qa);
-		} else if f == (*crate::retail::disc::pick(&SUCK_TUBE, &SUCK_TUBE_USA))[i] {
+		} else if f == (*crate::retail::disc::pick3(&SUCK_TUBE, &SUCK_TUBE_USA, &SUCK_TUBE_JP))[i] {
+			wfx_pts2::suck(m, level, f); // [b133 WD2]
 			suck_tube(m, level, f, qa);
 		} else if is_barrier(m, level, f) {
 			barrier(m, arg, qa);
@@ -785,13 +824,17 @@ pub fn fill(m: &Machine, level: u32, qa: &mut Vec<WorldQuad>, qb: &mut Vec<World
 		}
 	}
 	for (f, arg) in entries(m, level, true) {
-		if f == (*crate::retail::disc::pick(&SUCK_TUBE, &SUCK_TUBE_USA))[i] {
+		if f == (*crate::retail::disc::pick3(&SUCK_TUBE, &SUCK_TUBE_USA, &SUCK_TUBE_JP))[i] {
+			wfx_pts2::suck(m, level, f); // [b133 WD2]
 			suck_tube(m, level, f, qb);
 		} else if is_tesla(m, f) {
+			wfx_pts::tesla(m, f, arg); // [b133 WD]
 			tesla(m, level, f, arg, qb);
 		} else if is_morph(m, f) {
+			wfx_pts2::morph(m, level, f, arg); // [b133 WD2]
 			morph(m, level, f, arg, qb);
 		} else if is_walloper(m, f) {
+			wfx_pts2::wallop(m, level, f, arg); // [b133 WD2]
 			walloper(m, level, f, arg, qb);
 		} else if is_hero_fx(m, f) {
 			hero_fx(m, level, f, arg, qb);
@@ -815,7 +858,7 @@ fn is_walloper(m: &Machine, f: u32) -> bool {
 
 /// The newlib rand() state word (boot FUN_001160d8: `*(*(0x12f76c) + 0x58)`, s = s * 0x41c64e6d + 0x3039) [C].
 fn rand_state(m: &Machine) -> u32 {
-	m.rd32((m.rd32(0x12f76c) & 0x01ff_ffff) + 0x58)
+	m.rd32((m.rd32(va(0x12f76cu32)) & 0x01ff_ffff) + 0x58)
 }
 
 /// Walloper (Eudora FUN_002adea8, disassembly scratch_wfx/dis/wall_*.s) [C], arg = the held moby. Ten channels k: when
@@ -862,7 +905,7 @@ fn walloper(m: &Machine, level: u32, f: u32, arg: u32, out: &mut Vec<WorldQuad>)
 	let alpha = (((col as i32 >> 24) as f32) * m.rdf(inten2)) as i32 as u32;
 	let col = col & 0x00ff_ffff | alpha << 24;
 	let r0 = set_len(sub(cam, c0), 1.0);
-	let r1 = set_len(cross(m.rdv3(GRAVITY), r0), -1.0);
+	let r1 = set_len(cross(m.rdv3(va(GRAVITY)), r0), -1.0);
 	let r2 = cross(r0, r1);
 	let centre = add(c0, scale(r0, ext));
 	sprite(m, [r0, r1, r2, centre], corners, m.rdf(size), UV_UNIT, col, m.rd32(ftex) as usize, out);
@@ -978,7 +1021,7 @@ pub fn rc_static(m: &Machine, level: u32) -> Option<RcStatic> {
 	if pv == 0 {
 		return None;
 	}
-	let (w, h) = (m.rd32(0x13e500) as i32, m.rd32(0x13e504) as i32);
+	let (w, h) = (m.rd32(va(0x13e500u32)) as i32, m.rd32(va(0x13e504u32)) as i32);
 	let (cols, rows) = ((if w < 0 { w + 0x1f } else { w } >> 5) + 1, (if h < 0 { h + 0x1f } else { h } >> 5) + 1);
 	let c = m.rd32(pv + 0x140) as i32;
 	let alpha = ((c as f32 * 127.5) / SCALE_90 as f32) as i32 as u32 & 0xff;
@@ -1194,10 +1237,10 @@ const PASS_2D: u32 = 0x16a134;
 pub fn screen_filter(m: &Machine, level: u32) -> Vec<ScreenRect> {
 	let g = gp(level);
 	let rec = m.rd32(crate::retail::disc::va(g - 0x78f0)) & 0x01ff_ffff;
-	if m.rd32(DRAW_FLAGS) & 0x40 == 0 || m.rd32(crate::retail::disc::va(PASS_2D)) == 0 || m.rd32(crate::retail::disc::va(g - 0x78f4)) == 0 || rec == 0 {
+	if m.rd32(va(DRAW_FLAGS)) & 0x40 == 0 || m.rd32(crate::retail::disc::va(PASS_2D)) == 0 || m.rd32(crate::retail::disc::va(g - 0x78f4)) == 0 || rec == 0 {
 		return Vec::new();
 	}
-	let rows = m.rd16(0x1518d2) as i16 as i32;
+	let rows = m.rd16(va(0x1518d2u32)) as i16 as i32;
 	let mut alpha = 0x44u8;
 	let mut out = Vec::new();
 	let mut emit = |aw: u32, ahi: u32, rgba: u32, y0: i32, y1: i32| {
@@ -1245,6 +1288,24 @@ pub fn screen_quads(rects: &[ScreenRect], sw: f32, sh: f32, out: &mut Vec<crate:
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn vendor_scrolls_read_at_the_running_gp() {
+		// Two lwc1 $f, -0x58ec($gp) / -0x58e8($gp) in the callback; the floats sit at JP gp 0x166d00, PAL gp holds other words.
+		let f = 0x2be7f0u32;
+		let code = |a: u32| match (a - f) / 4 {
+			3 => 0xc780_0000 | (-0x58eci32 as u16 as u32),
+			5 => 0xc781_0000 | (-0x58e8i32 as u16 as u32),
+			_ => 0,
+		};
+		let jp = |a: u32| match a {
+			x if x == 0x166d00u32.wrapping_add_signed(-0x58ec) => 0.25,
+			x if x == 0x166d00u32.wrapping_add_signed(-0x58e8) => 0.5,
+			_ => 7.0,
+		};
+		assert_eq!(scrolls_at(&code, &jp, f, 0x166d00), Some((0.25, 0.5)));
+		assert_eq!(scrolls_at(&code, &jp, f, 0x166c00), None);
+	}
 
 	#[test]
 	fn rand_back_inverts_the_lcg() {
@@ -1362,15 +1423,15 @@ pub fn claims(m: &Machine, level: u32, f: u32) -> bool {
 	}
 	is_swing_rope(m, f)
 		// A Taunter callback whose data cannot be read from its code is left to the generic effects layer (it draws its packets).
-		|| (f == (*crate::retail::disc::pick(&TAUNTER, &TAUNTER_USA))[i] && taunt_slots(m, level, f).is_some())
-		|| f == (*crate::retail::disc::pick(&SUCK_TUBE, &SUCK_TUBE_USA))[i]
+		|| (f == (*crate::retail::disc::pick3(&TAUNTER, &TAUNTER_USA, &TAUNTER_JP))[i] && taunt_slots(m, level, f).is_some())
+		|| f == (*crate::retail::disc::pick3(&SUCK_TUBE, &SUCK_TUBE_USA, &SUCK_TUBE_JP))[i]
 		|| is_barrier(m, level, f)
 		|| is_barrier2(m, level, f)
 		|| is_tesla(m, f)
 		|| is_morph(m, f)
 		|| is_walloper(m, f)
 		|| is_hero_fx(m, f)
-		|| (*crate::retail::disc::pick(&VENDOR_FN, &VENDOR_FN_USA))[i] == f
+		|| (*crate::retail::disc::pick3(&VENDOR_FN, &VENDOR_FN_USA, &VENDOR_FN_JP))[i] == f
 		|| arc_fn(level) == Some(f)
 		|| super::queue_q2::claims(level, f)
 		|| super::queue_fxb::claims(level, f)

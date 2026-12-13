@@ -123,7 +123,15 @@ impl Model {
 
 	/// The first preset whose rows all have the preset's values, None = Custom.
 	pub fn preset_index(&self) -> Option<usize> {
-		self.menu.presets.iter().position(|p| p.sets.iter().all(|(id, v)| self.value_of(id) == Some(*v)))
+		// [b134 EN] a key the file lacks matches any value; [b134 coord] but an exact match wins (else Medium = High with one unset row
+		// named the High preset Medium), then the loose match with the most equal rows, ties to the later (higher) preset.
+		let presets = self.menu.presets;
+		if let Some(i) = presets.iter().position(|p| p.sets.iter().all(|(id, v)| self.value_of(id) == Some(*v))) {
+			return Some(i);
+		}
+		let loose = |p: &super::UiPresetDef| p.sets.iter().all(|(id, v)| self.value_of(id) == Some(*v) || super::live::unset(id));
+		let equal = |p: &super::UiPresetDef| p.sets.iter().filter(|(id, v)| self.value_of(id) == Some(*v)).count();
+		presets.iter().enumerate().filter(|(_, p)| loose(p)).max_by_key(|(i, p)| (equal(p), *i)).map(|(i, _)| i)
 	}
 
 	pub fn apply_preset(&mut self, p: usize) {

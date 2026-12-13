@@ -98,9 +98,52 @@ pub enum Span {
 pub struct RichText(pub Vec<Span>);
 
 impl RichText {
-	/// The text alone: breaks as a space, buttons and marks dropped.
+	/// The text alone: breaks as a space, buttons and marks dropped (on the Japan disc an either-button pair `[A]/[B]` with its "/"
+	/// too: `fold_alt`; PAL / USA unchanged).
 	pub fn plain(&self) -> String {
-		self.plain_with(|_| String::new())
+		self.plain_on(crate::retail::disc::jp())
+	}
+
+	/// `plain` with the Japan fold on or off (`jp`): pure, for tests.
+	pub fn plain_on(&self, jp: bool) -> String {
+		if jp {
+			self.fold_alt().plain_with(|_| String::new())
+		} else {
+			self.plain_with(|_| String::new())
+		}
+	}
+
+	/// `fold_alt` on the Japan disc only; PAL / USA get the text as it is (review JP1 #2).
+	pub fn fold_alt_jp(&self) -> std::borrow::Cow<'_, RichText> {
+		if crate::retail::disc::jp() {
+			std::borrow::Cow::Owned(self.fold_alt())
+		} else {
+			std::borrow::Cow::Borrowed(self)
+		}
+	}
+
+	/// Retail's either-button lead `[A]/[B]` (the Japan disc's hint lines lead with `11 2f 10` = "[Circle]/[Cross]", where PAL has
+	/// one button [C] jt/NOTES_FONT.md): kept as ONE button, the "/" and the other dropped, so a page that drops or draws its own lead
+	/// never leaves a stray "/". The kept one is Cross when the pair holds it (JP retail confirms with Circle OR Cross [C masks 0x60],
+	/// and the keyboard's confirm key is named for Cross on every screen: `menu_keys` gives Circle other keys, Tab on the map), else
+	/// the first. Texts without such a pair come back unchanged (PAL / USA).
+	pub fn fold_alt(&self) -> RichText {
+		let s = &self.0;
+		let mut out = Vec::with_capacity(s.len());
+		let mut i = 0;
+		while i < s.len() {
+			match (&s[i], s.get(i + 1), s.get(i + 2)) {
+				(Span::Button(a), Some(Span::Text(t)), Some(Span::Button(b))) if t.trim() == "/" => {
+					out.push(Span::Button(if *b == Btn::Cross { *b } else { *a }));
+					i += 3;
+				}
+				(x, ..) => {
+					out.push(x.clone());
+					i += 1;
+				}
+			}
+		}
+		RichText(out)
 	}
 
 	/// The text with each button spelled by `f`; breaks as a space, marks dropped.
@@ -131,8 +174,11 @@ impl RichText {
 pub use rac_formats::font_bytes::font_char;
 
 /// Decodes a string whose chars are the font bytes (what `frontend::Text::get` returns). A char above U+00FF is a real Unicode
-/// char and stays as it is.
+/// char and stays as it is. The Japan disc decodes through its kana table (`text_jp::decode_jp`).
 pub fn decode(s: &str) -> RichText {
+	if crate::retail::disc::jp() {
+		return super::text_jp::decode_jp(s);
+	}
 	let mut spans = Vec::new();
 	let mut run = String::new();
 	for c in s.chars() {
@@ -171,7 +217,11 @@ pub fn decode_bytes(raw: &[u8]) -> RichText {
 }
 
 /// The UI's text index (0..=4: English, French, German, Spanish, Italian) of the game's language word (0, 2, 3, 4, 5).
+/// The Japan disc has one language (its text bank is all_text slot 0): always 0, the PC words stay English.
 pub fn lang_index(word: u32) -> usize {
+	if crate::retail::disc::jp() {
+		return 0;
+	}
 	(word.saturating_sub(1) as usize).min(4)
 }
 

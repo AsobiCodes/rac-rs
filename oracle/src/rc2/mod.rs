@@ -15,11 +15,13 @@ pub const ADDRS: crate::ver::Addrs = crate::ver::Addrs { vblank_wait: 0x11b190, 
 /// USA v2.00 (SCUS-97268): the boot code 0x4000..0x1315e4 sits at the same addresses as PAL (rac2/notes_usa.md "Boot ELF"),
 /// so the same four functions (exact masked-code matches, rac2/usa/out/usa_map.tsv).
 pub const ADDRS_USA: crate::ver::Addrs = ADDRS;
+/// [J2D] JP (SCPS-15056): the same four functions at the same addresses (rc2/out/oracle_jp.tsv).
+pub const ADDRS_JP: crate::ver::Addrs = ADDRS;
 
-/// The oracle hook addresses of the R&C2 disc that runs (`ver::rc2_usa()` picks).
+/// The oracle hook addresses of the R&C2 disc that runs (`ver::rc2_jp()` picks first, then `ver::rc2_usa()`, else PAL).
 #[inline]
 pub fn addrs() -> &'static crate::ver::Addrs {
-    if crate::ver::rc2_usa() { &ADDRS_USA } else { &ADDRS }
+    if crate::ver::rc2_jp() { &ADDRS_JP } else if crate::ver::rc2_usa() { &ADDRS_USA } else { &ADDRS }
 }
 
 /// The level the game is in (0 = Aranos, also during New Game's first load) and the loader's destination level word.
@@ -28,17 +30,21 @@ pub const LEVEL: u32 = 0x1a7a78;
 pub const NEXT_LEVEL: u32 = 0x1b1680;
 pub const LEVEL_USA: u32 = 0x1a79f8;
 pub const NEXT_LEVEL_USA: u32 = 0x1b1600;
+/// [J2D] JP: the level word as USA; the loader's destination word is 0x1b1580 in the boot image (its only user,
+/// rac2 boot.rs `apply_level_override`, runs while the front end is in RAM [I]) and 0x1b1600 in the level images.
+pub const LEVEL_JP: u32 = 0x1a79f8;
+pub const NEXT_LEVEL_JP: u32 = 0x1b1580;
 
 /// The level word of the disc that runs.
 #[inline]
 pub fn level_addr() -> u32 {
-    if crate::ver::rc2_usa() { LEVEL_USA } else { LEVEL }
+    if crate::ver::rc2_jp() { LEVEL_JP } else if crate::ver::rc2_usa() { LEVEL_USA } else { LEVEL }
 }
 
 /// The loader's destination level word of the disc that runs.
 #[inline]
 pub fn next_level_addr() -> u32 {
-    if crate::ver::rc2_usa() { NEXT_LEVEL_USA } else { NEXT_LEVEL }
+    if crate::ver::rc2_jp() { NEXT_LEVEL_JP } else if crate::ver::rc2_usa() { NEXT_LEVEL_USA } else { NEXT_LEVEL }
 }
 
 /// Stub rules (oracle/stubs.txt format) and cold-boot hook rules (cold_hooks.txt format) of R&C2, used instead of R&C1's.
@@ -72,7 +78,7 @@ pub const MC_USA: crate::mc::McAddrs = crate::mc::McAddrs {
 /// The libmc addresses of the disc that runs.
 #[inline]
 pub fn mc() -> &'static crate::mc::McAddrs {
-    if crate::ver::rc2_usa() { &MC_USA } else { &MC }
+    if crate::ver::rc2_usa() || crate::ver::rc2_jp() { &MC_USA } else { &MC } // [J2D] JP = USA (rc2/out/oracle_jp.tsv)
 }
 
 /// libcdvd N-command RPC client (R&C1 0x132490; sceCdRead 0x1253a8 = R&C1 0x121450) and the words its end callback
@@ -96,13 +102,15 @@ pub const CD_USA: CdWords = CdWords { ncmd_client: 0x137550, cmd: 0x1363d4, busy
 /// The libcdvd / 989snd words of the disc that runs.
 #[inline]
 pub fn cd() -> &'static CdWords {
-    if crate::ver::rc2_usa() { &CD_USA } else { &CD_PAL }
+    if crate::ver::rc2_usa() || crate::ver::rc2_jp() { &CD_USA } else { &CD_PAL } // [J2D] JP = USA (rc2/out/oracle_jp.tsv)
 }
 
 /// Cold-boot hook rules of the disc that runs (USA: `cold_hooks_usa.txt`).
 pub const HOOKS_USA: &str = include_str!("cold_hooks_usa.txt");
+/// [J2D] JP: `cold_hooks_jp.txt` (the USA rules with the JP movie player 0x353278).
+pub const HOOKS_JP: &str = include_str!("cold_hooks_jp.txt");
 pub fn hooks() -> &'static str {
-    if crate::ver::rc2_usa() { HOOKS_USA } else { HOOKS }
+    if crate::ver::rc2_jp() { HOOKS_JP } else if crate::ver::rc2_usa() { HOOKS_USA } else { HOOKS }
 }
 
 /// 989snd's RPC sid (R&C1 bound the same sid; client 0x1a70c0, reply poll 0x132280).

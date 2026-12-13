@@ -144,6 +144,8 @@ impl PropsMaker {
 	}
 
 	/// The lazily built Metal x fire-shadow sets (metalpipe.rs) of `set` over the props layout (`vs_props`; the set's vertex entry is unused).
+	/// b129 P2: the caller's line names the sets in metalpipe.rs's build log.
+	#[track_caller]
 	pub(in crate::viewer) fn pipes<T: 'static>(&self, device: &wgpu::Device, set: fn(crate::viewer::metalpipe::Mk, wgpu::CompareFunction) -> T, z: wgpu::CompareFunction) -> crate::viewer::metalpipe::Pipes<T> {
 		let (m, dev) = (self.clone(), device.clone());
 		crate::viewer::metalpipe::Pipes::new(move |s| set(&|_vs, fs, blend, dw, cmp, cull| m.make_on(&dev, s, fs, blend, dw, cmp, cull), z))

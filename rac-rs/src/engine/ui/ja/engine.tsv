@@ -1,0 +1,32 @@
+en	ja	where	max_px	note
+# The engine's Japanese UI words (ui::ja, format in ja/table.rs). Filled by the translators from scratch_jp/ja/strings_engine.tsv.
+  OFF: DEBUG MODE	  オフ: デバッグモード	engine/achievements/screen.rs:196		literal in cause
+  OFF: OLD QUICK SAVE	  オフ: ふるい クイックセーブ	engine/achievements/screen.rs:197		literal in cause
+  OFF: STATE START	  オフ: ステートから スタート	engine/achievements/screen.rs:198		literal in cause
+ACHIEVEMENTS ARE OFF FOR THIS SESSION: DEBUG MODE WAS ON	この セッションは じっせき オフ: デバッグモードが オンでした	engine/achievements/screen.rs:215		literal in ?
+ACHIEVEMENTS ARE OFF FOR THIS SESSION: THIS QUICK SAVE HAS NO OWN-PLAY MARK	この セッションは じっせき オフ: この クイックセーブには じぶんの プレイの しるしが ありません	engine/achievements/screen.rs:219		literal in cause
+ACHIEVEMENTS ARE OFF FOR THIS SESSION: IT STARTED FROM A SAVED STATE	この セッションは じっせき オフ: セーブステートから はじまりました	engine/achievements/screen.rs:220		literal in cause
+UNLOCKED	たっせい	engine/achievements/screen.rs:227		literal in else
+LOCKED	みたっせい	engine/achievements/screen.rs:231		literal in else
+ACHIEVEMENTS   {got} / {all}   {pct}%	じっせき   {got} / {all}   {pct}%	engine/achievements/screen.rs:245		template (format!)
+HIDDEN TROPHY	ひみつの じっせき	engine/achievements/screen.rs:259		literal in ?
+KEEP PLAYING TO FIND OUT	プレイを つづけて みつけよう	engine/achievements/screen.rs:259		literal in ?
+UP/DOWN SCROLL   L1/R1 PAGE   F6/ESC/CIRCLE/TRIANGLE CLOSE	UP/DOWN スクロール   L1/R1 ページ   F6/ESC/まる/さんかく とじる	engine/achievements/screen.rs:268		literal in text
+ACHIEVEMENT UNLOCKED	じっせき たっせい!	engine/achievements/toast.rs:93		literal in text
+CLASSIC	クラシック	engine/splitview.rs:214		literal in ?
+ENHANCED	きょうか	engine/splitview.rs:214		literal in ?
+Files missing next to the game: copy the whole game folder	ゲームの そばに ファイルが ありません: ゲームフォルダを まるごと コピーしてください	engine/viewer/fgen/choice.rs:107		T5
+Not supported on this graphics card	この グラフィックカードでは つかえません	engine/viewer/fgen/choice.rs:116		T5
+Needs DLSS or FSR as the Upscaler	アップスケーラーに DLSS か FSRが ひつよう	engine/viewer/fgen/follow.rs:149		T5
+Applies after a restart	さいきどうごに ききます	engine/viewer/fgen/follow.rs:157		T5
+Applies at once	すぐに ききます	engine/viewer/fgen/follow.rs:165		T5
+Restart to save GPU time (scene still 4x MSAA)	さいきどうで GPUの ふかを へらす (いまは まだ 4x MSAA)	engine/viewer/scene_msaa.rs:156		T5
+Restart for smooth edges (scene runs without MSAA)	さいきどうで ふちを なめらかに (いまは MSAA なし)	engine/viewer/scene_msaa.rs:163		T5
+ACHIEVEMENTS	じっせき	engine/achievements/screen.rs hint_text_ja		JA3a: the hint is put together from words (no template with empty holes); same word as strings_engine.tsv
+OFF: DEBUG MODE	オフ: デバッグモード	engine/achievements/screen.rs hint_text_ja		JA3a: the hint tail without its two leading spaces (as strings_engine.tsv row 2)
+OFF: OLD QUICK SAVE	オフ: ふるい クイックセーブ	engine/achievements/screen.rs hint_text_ja		JA3a: as strings_engine.tsv row 3 without the leading spaces
+OFF: STATE START	オフ: ステートから スタート	engine/achievements/screen.rs hint_text_ja		JA3a: as strings_engine.tsv row 4 without the leading spaces
+BRONZE	ブロンズ	engine/achievements.rs Grade::label (toast + F6 list)		JA3a: grade line
+SILVER	シルバー	engine/achievements.rs Grade::label (toast + F6 list)		JA3a: grade line
+GOLD	ゴールド	engine/achievements.rs Grade::label (toast + F6 list)		JA3a: grade line
+PLATINUM	プラチナ	engine/achievements.rs Grade::label (toast + F6 list)		JA3a: grade line

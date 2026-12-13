@@ -529,6 +529,237 @@ static LEVELS_USA: [Level; 19] = [
 		ends: &[(0x2a0750, 0x2015e4), (0x2078c0, 0x2016b4), (0x2a0750, 0x2016c8), (0x201e60, 0x201428), (0x201e60, 0x2014fc)],
 	},
 ];
+/// Japan twin of `LEVELS` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+static LEVELS_JP: [Level; 19] = [
+	// veldin: world draw 0x1f8538
+	Level {
+		level: 0,
+		cursor: 0x161280,
+		runners: [
+			Runner { queue: 0, entry: 0x1f9b38, ret: 0x1f9b84, count: 0x15f524, fns: 0x16d980, args: 0x16da80 },
+			Runner { queue: 1, entry: 0x1f9cf0, ret: 0x1f9d3c, count: 0x15f528, fns: 0x16db80, args: 0x16dc80 },
+			Runner { queue: 2, entry: 0x1f9bb0, ret: 0x1f9bfc, count: 0x15f52c, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 3, entry: 0x1f9c28, ret: 0x1f9c74, count: 0x15f530, fns: 0x16df80, args: 0x16e080 },
+		],
+		ends: &[(0x2a29f0, 0x1f9004), (0x1ff9d8, 0x1f90d4), (0x2a29f0, 0x1f90e8), (0x1f9880, 0x1f8e48), (0x1f9880, 0x1f8f1c)],
+	},
+	// novalis: world draw 0x21a0b8
+	Level {
+		level: 1,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x21b6b8, ret: 0x21b704, count: 0x15f524, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 1, entry: 0x21b870, ret: 0x21b8bc, count: 0x15f528, fns: 0x16df80, args: 0x16e080 },
+			Runner { queue: 2, entry: 0x21b730, ret: 0x21b77c, count: 0x15f52c, fns: 0x16e180, args: 0x16e280 },
+			Runner { queue: 3, entry: 0x21b7a8, ret: 0x21b7f4, count: 0x15f530, fns: 0x16e380, args: 0x16e480 },
+		],
+		ends: &[(0x2b6680, 0x21ab84), (0x221868, 0x21ac54), (0x2b6680, 0x21ac68), (0x21b400, 0x21a9c8), (0x21b400, 0x21aa9c)],
+	},
+	// aridia: world draw 0x2093a0
+	Level {
+		level: 2,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x20a9a0, ret: 0x20a9ec, count: 0x15f524, fns: 0x16df00, args: 0x16e000 },
+			Runner { queue: 1, entry: 0x20aba8, ret: 0x20abf4, count: 0x15f528, fns: 0x16e100, args: 0x16e200 },
+			Runner { queue: 2, entry: 0x20aa68, ret: 0x20aab4, count: 0x15f52c, fns: 0x16e300, args: 0x16e400 },
+			Runner { queue: 3, entry: 0x20aae0, ret: 0x20ab2c, count: 0x15f530, fns: 0x16e500, args: 0x16e600 },
+		],
+		ends: &[(0x2a2140, 0x209e6c), (0x210990, 0x209f3c), (0x2a2140, 0x209f50), (0x20a6e8, 0x209cb0), (0x20a6e8, 0x209d84)],
+	},
+	// kerwan: world draw 0x1f1e20
+	Level {
+		level: 3,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x1f3420, ret: 0x1f346c, count: 0x15f524, fns: 0x16da00, args: 0x16db00 },
+			Runner { queue: 1, entry: 0x1f35d8, ret: 0x1f3624, count: 0x15f528, fns: 0x16dc00, args: 0x16dd00 },
+			Runner { queue: 2, entry: 0x1f3498, ret: 0x1f34e4, count: 0x15f52c, fns: 0x16de00, args: 0x16df00 },
+			Runner { queue: 3, entry: 0x1f3510, ret: 0x1f355c, count: 0x15f530, fns: 0x16e000, args: 0x16e100 },
+		],
+		ends: &[(0x28f250, 0x1f28ec), (0x1f92c0, 0x1f29bc), (0x28f250, 0x1f29d0), (0x1f3168, 0x1f2730), (0x1f3168, 0x1f2804)],
+	},
+	// eudora: world draw 0x1eae20
+	Level {
+		level: 4,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x1ec4a0, ret: 0x1ec4ec, count: 0x15f524, fns: 0x16da80, args: 0x16db80 },
+			Runner { queue: 1, entry: 0x1ec658, ret: 0x1ec6a4, count: 0x15f528, fns: 0x16dc80, args: 0x16dd80 },
+			Runner { queue: 2, entry: 0x1ec518, ret: 0x1ec564, count: 0x15f52c, fns: 0x16de80, args: 0x16df80 },
+			Runner { queue: 3, entry: 0x1ec590, ret: 0x1ec5dc, count: 0x15f530, fns: 0x16e080, args: 0x16e180 },
+		],
+		ends: &[(0x293898, 0x1eb96c), (0x1f2440, 0x1eba3c), (0x293898, 0x1eba50), (0x1ec1e8, 0x1eb7b0), (0x1ec1e8, 0x1eb884)],
+	},
+	// rilgar: world draw 0x2271a0
+	Level {
+		level: 5,
+		cursor: 0x161280,
+		runners: [
+			Runner { queue: 0, entry: 0x2287a0, ret: 0x2287ec, count: 0x15f524, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 1, entry: 0x2289a8, ret: 0x2289f4, count: 0x15f528, fns: 0x16df80, args: 0x16e080 },
+			Runner { queue: 2, entry: 0x228868, ret: 0x2288b4, count: 0x15f52c, fns: 0x16e180, args: 0x16e280 },
+			Runner { queue: 3, entry: 0x2288e0, ret: 0x22892c, count: 0x15f530, fns: 0x16e380, args: 0x16e480 },
+		],
+		ends: &[(0x2cb0e0, 0x227c6c), (0x22e690, 0x227d3c), (0x2cb0e0, 0x227d50), (0x2284e8, 0x227ab0), (0x2284e8, 0x227b84)],
+	},
+	// nebula: world draw 0x2100a0
+	Level {
+		level: 6,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x2116a0, ret: 0x2116ec, count: 0x15f524, fns: 0x16e080, args: 0x16e180 },
+			Runner { queue: 1, entry: 0x211858, ret: 0x2118a4, count: 0x15f528, fns: 0x16e280, args: 0x16e380 },
+			Runner { queue: 2, entry: 0x211718, ret: 0x211764, count: 0x15f52c, fns: 0x16e480, args: 0x16e580 },
+			Runner { queue: 3, entry: 0x211790, ret: 0x2117dc, count: 0x15f530, fns: 0x16e680, args: 0x16e780 },
+		],
+		ends: &[(0x2af9e8, 0x210b6c), (0x217640, 0x210c3c), (0x2af9e8, 0x210c50), (0x2113e8, 0x2109b0), (0x2113e8, 0x210a84)],
+	},
+	// umbris: world draw 0x2202a0
+	Level {
+		level: 7,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x2218a0, ret: 0x2218ec, count: 0x15f524, fns: 0x16d980, args: 0x16da80 },
+			Runner { queue: 1, entry: 0x221aa8, ret: 0x221af4, count: 0x15f528, fns: 0x16db80, args: 0x16dc80 },
+			Runner { queue: 2, entry: 0x221968, ret: 0x2219b4, count: 0x15f52c, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 3, entry: 0x2219e0, ret: 0x221a2c, count: 0x15f530, fns: 0x16df80, args: 0x16e080 },
+		],
+		ends: &[(0x2c95c8, 0x220d6c), (0x227790, 0x220e3c), (0x2c95c8, 0x220e50), (0x2215e8, 0x220bb0), (0x2215e8, 0x220c84)],
+	},
+	// batalia: world draw 0x20aec8
+	Level {
+		level: 8,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x20c4c8, ret: 0x20c514, count: 0x15f524, fns: 0x16e100, args: 0x16e200 },
+			Runner { queue: 1, entry: 0x20c680, ret: 0x20c6cc, count: 0x15f528, fns: 0x16e300, args: 0x16e400 },
+			Runner { queue: 2, entry: 0x20c540, ret: 0x20c58c, count: 0x15f52c, fns: 0x16e500, args: 0x16e600 },
+			Runner { queue: 3, entry: 0x20c5b8, ret: 0x20c604, count: 0x15f530, fns: 0x16e700, args: 0x16e800 },
+		],
+		ends: &[(0x2aad30, 0x20b994), (0x212468, 0x20ba64), (0x2aad30, 0x20ba78), (0x20c210, 0x20b7d8), (0x20c210, 0x20b8ac)],
+	},
+	// gaspar: world draw 0x217820
+	Level {
+		level: 9,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x218e20, ret: 0x218e6c, count: 0x15f524, fns: 0x16da80, args: 0x16db80 },
+			Runner { queue: 1, entry: 0x219028, ret: 0x219074, count: 0x15f528, fns: 0x16dc80, args: 0x16dd80 },
+			Runner { queue: 2, entry: 0x218ee8, ret: 0x218f34, count: 0x15f52c, fns: 0x16de80, args: 0x16df80 },
+			Runner { queue: 3, entry: 0x218f60, ret: 0x218fac, count: 0x15f530, fns: 0x16e080, args: 0x16e180 },
+		],
+		ends: &[(0x2bf2c0, 0x2182ec), (0x21f020, 0x2183bc), (0x2bf2c0, 0x2183d0), (0x218b68, 0x218130), (0x218b68, 0x218204)],
+	},
+	// orxon: world draw 0x1ebb20
+	Level {
+		level: 10,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x1ed120, ret: 0x1ed16c, count: 0x15f524, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 1, entry: 0x1ed2d8, ret: 0x1ed324, count: 0x15f528, fns: 0x16df80, args: 0x16e080 },
+			Runner { queue: 2, entry: 0x1ed198, ret: 0x1ed1e4, count: 0x15f52c, fns: 0x16e180, args: 0x16e280 },
+			Runner { queue: 3, entry: 0x1ed210, ret: 0x1ed25c, count: 0x15f530, fns: 0x16e380, args: 0x16e480 },
+		],
+		ends: &[(0x293400, 0x1ec5ec), (0x1f2fc0, 0x1ec6bc), (0x293400, 0x1ec6d0), (0x1ece68, 0x1ec430), (0x1ece68, 0x1ec504)],
+	},
+	// pokitaru: world draw 0x229d20
+	Level {
+		level: 11,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x22b320, ret: 0x22b36c, count: 0x15f524, fns: 0x16e300, args: 0x16e400 },
+			Runner { queue: 1, entry: 0x22b4d8, ret: 0x22b524, count: 0x15f528, fns: 0x16e500, args: 0x16e600 },
+			Runner { queue: 2, entry: 0x22b398, ret: 0x22b3e4, count: 0x15f52c, fns: 0x16e700, args: 0x16e800 },
+			Runner { queue: 3, entry: 0x22b410, ret: 0x22b45c, count: 0x15f530, fns: 0x16e900, args: 0x16ea00 },
+		],
+		ends: &[(0x2c5800, 0x22a7ec), (0x2312c0, 0x22a8bc), (0x2c5800, 0x22a8d0), (0x22b068, 0x22a630), (0x22b068, 0x22a704)],
+	},
+	// hoven: world draw 0x21af28
+	Level {
+		level: 12,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x21c5a8, ret: 0x21c5f4, count: 0x15f524, fns: 0x16dd80, args: 0x16de80 },
+			Runner { queue: 1, entry: 0x21c7b0, ret: 0x21c7fc, count: 0x15f528, fns: 0x16df80, args: 0x16e080 },
+			Runner { queue: 2, entry: 0x21c670, ret: 0x21c6bc, count: 0x15f52c, fns: 0x16e180, args: 0x16e280 },
+			Runner { queue: 3, entry: 0x21c6e8, ret: 0x21c734, count: 0x15f530, fns: 0x16e380, args: 0x16e480 },
+		],
+		ends: &[(0x2b9220, 0x21ba74), (0x2228a8, 0x21bb44), (0x2b9220, 0x21bb58), (0x21c2f0, 0x21b8b8), (0x21c2f0, 0x21b98c)],
+	},
+	// oltanis_orbit: world draw 0x203ea0
+	Level {
+		level: 13,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x2054a0, ret: 0x2054ec, count: 0x15f524, fns: 0x16dc00, args: 0x16dd00 },
+			Runner { queue: 1, entry: 0x205658, ret: 0x2056a4, count: 0x15f528, fns: 0x16de00, args: 0x16df00 },
+			Runner { queue: 2, entry: 0x205518, ret: 0x205564, count: 0x15f52c, fns: 0x16e000, args: 0x16e100 },
+			Runner { queue: 3, entry: 0x205590, ret: 0x2055dc, count: 0x15f530, fns: 0x16e200, args: 0x16e300 },
+		],
+		ends: &[(0x2acf90, 0x20496c), (0x20b440, 0x204a3c), (0x2acf90, 0x204a50), (0x2051e8, 0x2047b0), (0x2051e8, 0x204884)],
+	},
+	// oltanis: world draw 0x20b728
+	Level {
+		level: 14,
+		cursor: 0x161280,
+		runners: [
+			Runner { queue: 0, entry: 0x20cd28, ret: 0x20cd74, count: 0x15f524, fns: 0x16e080, args: 0x16e180 },
+			Runner { queue: 1, entry: 0x20cf80, ret: 0x20cfcc, count: 0x15f528, fns: 0x16e280, args: 0x16e380 },
+			Runner { queue: 2, entry: 0x20cdf0, ret: 0x20ce3c, count: 0x15f52c, fns: 0x16e480, args: 0x16e580 },
+			Runner { queue: 3, entry: 0x20ceb8, ret: 0x20cf04, count: 0x15f530, fns: 0x16e680, args: 0x16e780 },
+		],
+		ends: &[(0x2a8d40, 0x20c1f4), (0x212f78, 0x20c2c4), (0x2a8d40, 0x20c2d8), (0x20ca70, 0x20c038), (0x20ca70, 0x20c10c)],
+	},
+	// quartu: world draw 0x1f1ba0
+	Level {
+		level: 15,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x1f31a0, ret: 0x1f31ec, count: 0x15f524, fns: 0x16df00, args: 0x16e000 },
+			Runner { queue: 1, entry: 0x1f33a8, ret: 0x1f33f4, count: 0x15f528, fns: 0x16e100, args: 0x16e200 },
+			Runner { queue: 2, entry: 0x1f3218, ret: 0x1f3264, count: 0x15f52c, fns: 0x16e300, args: 0x16e400 },
+			Runner { queue: 3, entry: 0x1f32e0, ret: 0x1f332c, count: 0x15f530, fns: 0x16e500, args: 0x16e600 },
+		],
+		ends: &[(0x290878, 0x1f266c), (0x1f9090, 0x1f273c), (0x290878, 0x1f2750), (0x1f2ee8, 0x1f24b0), (0x1f2ee8, 0x1f2584)],
+	},
+	// kalebo: world draw 0x1f6d20
+	Level {
+		level: 16,
+		cursor: 0x161280,
+		runners: [
+			Runner { queue: 0, entry: 0x1f83a0, ret: 0x1f83ec, count: 0x15f524, fns: 0x16dd00, args: 0x16de00 },
+			Runner { queue: 1, entry: 0x1f8558, ret: 0x1f85a4, count: 0x15f528, fns: 0x16df00, args: 0x16e000 },
+			Runner { queue: 2, entry: 0x1f8418, ret: 0x1f8464, count: 0x15f52c, fns: 0x16e100, args: 0x16e200 },
+			Runner { queue: 3, entry: 0x1f8490, ret: 0x1f84dc, count: 0x15f530, fns: 0x16e300, args: 0x16e400 },
+		],
+		ends: &[(0x29b8f0, 0x1f786c), (0x1fe240, 0x1f793c), (0x29b8f0, 0x1f7950), (0x1f80e8, 0x1f76b0), (0x1f80e8, 0x1f7784)],
+	},
+	// veldin_orbit: world draw 0x1f5520
+	Level {
+		level: 17,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x1f6c20, ret: 0x1f6c6c, count: 0x15f524, fns: 0x16e200, args: 0x16e300 },
+			Runner { queue: 1, entry: 0x1f6dd8, ret: 0x1f6e24, count: 0x15f528, fns: 0x16e400, args: 0x16e500 },
+			Runner { queue: 2, entry: 0x1f6c98, ret: 0x1f6ce4, count: 0x15f52c, fns: 0x16e600, args: 0x16e700 },
+			Runner { queue: 3, entry: 0x1f6d10, ret: 0x1f6d5c, count: 0x15f530, fns: 0x16e800, args: 0x16e900 },
+		],
+		ends: &[(0x29ac78, 0x1f60ec), (0x1fcac0, 0x1f61bc), (0x29ac78, 0x1f61d0), (0x1f6968, 0x1f5f30), (0x1f6968, 0x1f6004)],
+	},
+	// veldin_finale: world draw 0x2011a0
+	Level {
+		level: 18,
+		cursor: 0x161240,
+		runners: [
+			Runner { queue: 0, entry: 0x2027a0, ret: 0x2027ec, count: 0x15f524, fns: 0x16e300, args: 0x16e400 },
+			Runner { queue: 1, entry: 0x202958, ret: 0x2029a4, count: 0x15f528, fns: 0x16e500, args: 0x16e600 },
+			Runner { queue: 2, entry: 0x202818, ret: 0x202864, count: 0x15f52c, fns: 0x16e700, args: 0x16e800 },
+			Runner { queue: 3, entry: 0x202890, ret: 0x2028dc, count: 0x15f530, fns: 0x16e900, args: 0x16ea00 },
+		],
+		ends: &[(0x2a24d8, 0x201c6c), (0x208740, 0x201d3c), (0x2a24d8, 0x201d50), (0x2024e8, 0x201ab0), (0x2024e8, 0x201b84)],
+	},
+];
 
 #[derive(Clone, Debug)]
 enum Ev {
@@ -546,8 +777,8 @@ type Prior = Option<(fn(&mut Cpu) -> bool, u64)>;
 static CHAIN: Mutex<Option<HashMap<(u32, u8), Prior>>> = Mutex::new(None);
 
 fn level_of(cpu: &Cpu) -> Option<&'static Level> {
-	let lv = cpu.mem.ram[LEVEL as usize];
-	(*crate::retail::disc::pick(&LEVELS, &LEVELS_USA)).iter().find(|l| l.level == lv)
+	let lv = cpu.mem.ram[va(LEVEL) as usize];
+	(*crate::retail::disc::pick3(&LEVELS, &LEVELS_USA, &LEVELS_JP)).iter().find(|l| l.level == lv)
 }
 
 pub fn enabled() -> bool {
@@ -556,7 +787,7 @@ pub fn enabled() -> bool {
 
 /// The hand that would run at `e` on this level without the probe (a registered hand whose code hash matches RAM).
 fn prior(cpu: &Cpu, e: u32) -> Prior {
-	let lv = cpu.mem.ram[LEVEL as usize];
+	let lv = cpu.mem.ram[va(LEVEL) as usize];
 	let mut g = CHAIN.lock().unwrap();
 	let m = g.get_or_insert_with(HashMap::new);
 	*m.entry((e, lv)).or_insert_with(|| {
@@ -573,7 +804,7 @@ fn prior(cpu: &Cpu, e: u32) -> Prior {
 /// the table at the end of a field only holds the last block's slots; the snapshot at the end of a queue run holds the run's.
 fn slot_table(cpu: &mut Cpu, level: u8) -> Vec<u64> {
 	let base = va(0x16d580u32.wrapping_add_signed(*super::LEVEL_SHIFT.get(level as usize).unwrap_or(&0)));
-	let n = cpu.mem.rd32(0x15f41c).min(0x100);
+	let n = cpu.mem.rd32(va(0x15f41cu32)).min(0x100);
 	let mut v = Vec::with_capacity(n as usize);
 	for i in 0..n {
 		v.push(cpu.mem.rd32(base + 16 * i) as u64 | (cpu.mem.rd32(base + 16 * i + 4) as u64) << 32);
@@ -661,7 +892,7 @@ fn add_probes(cpu: &mut Cpu) {
 		let mut g = PROBES.lock().unwrap();
 		let set = g.get_or_insert_with(HashSet::new);
 		for e in want {
-			if e & 3 != 0 || !(0x100000..0x1f0_0000).contains(&e) {
+			if e & 3 != 0 || !(0x100000u32..0x1f0_0000).contains(&e) {
 				continue;
 			}
 			let h = hash(&cpu.mem, e, e + 8);
@@ -676,7 +907,7 @@ fn add_probes(cpu: &mut Cpu) {
 		register_hand(Box::leak(add.into_boxed_slice()));
 		if cpu.rec.is_some() {
 			let t0 = std::time::Instant::now();
-			let lv = cpu.mem.ram[LEVEL as usize] as u32;
+			let lv = cpu.mem.ram[va(LEVEL) as usize] as u32;
 			cpu.rec = Some(Box::new(Table::build(&cpu.mem, lv)));
 			if std::env::var_os("RAC_EFX_LOG").is_some() {
 				eprintln!("efxown: {n} probes added, table rebuilt in {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);

@@ -75,7 +75,7 @@ pub const PLAYERS: [Player; 21] = [
 
 /// The players of the disc that runs (`PLAYERS` PAL, retail/disc.rs `PLAYERS_USA`).
 pub fn players() -> &'static [Player] {
-	if super::disc::usa() { &super::disc::PLAYERS_USA } else { &PLAYERS }
+	if super::disc::jp() { &super::disc_hands_jp::PLAYERS_JP } else if super::disc::usa() { &super::disc::PLAYERS_USA } else { &PLAYERS }
 }
 
 /// Which presses end a movie early. Retail's player (boot FUN_00239f70, lines 77746-77760) reads these words each field:
@@ -218,7 +218,9 @@ pub fn check_level(m: &ee_oracle::Machine, level: u32) -> bool {
 }
 
 pub fn register() {
-	if super::disc::usa() {
+	if super::disc::jp() {
+		ee_oracle::rec::register_hand(&super::disc_hands_jp::HOOKS_JP);
+	} else if super::disc::usa() {
 		ee_oracle::rec::register_hand(&super::disc::HOOKS_USA);
 	} else {
 		ee_oracle::rec::register_hand(&HOOKS);
@@ -310,8 +312,9 @@ fn wait_finish() {
 /// `frame`, which `Retail::tick` holds back until `finish` (or the drop's abort). Without a window (replays, tests,
 /// acceptance) the movie is skipped at once and no field is added, so recorded runs stay exact.
 pub fn movie_call(c: &mut Cpu) -> bool {
-	let skip = Skip::from_words(c.mem.rd32(0x15eed8) as i32, c.mem.rd32(0x15eea0), c.mem.rd32(0x15ee20), c.mem.rd32(0x15ed84) as i32);
-	let r = Request { lba: c.g(4) as u32, bytes: c.g(5) as u32, lang: c.g(8) as u32, skip, sfx: c.mem.rd32(0x15edf0) };
+	let va = super::disc::va::<u32>;
+	let skip = Skip::from_words(c.mem.rd32(va(0x15eed8)) as i32, c.mem.rd32(va(0x15eea0)), c.mem.rd32(va(0x15ee20)), c.mem.rd32(va(0x15ed84)) as i32);
+	let r = Request { lba: c.g(4) as u32, bytes: c.g(5) as u32, lang: c.g(8) as u32, skip, sfx: c.mem.rd32(va(0x15edf0)) };
 	if queue(r) {
 		if let Some(mut f) = c.vblank_cb.take() {
 			f(c);

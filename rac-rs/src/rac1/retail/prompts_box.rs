@@ -21,10 +21,14 @@ use std::sync::OnceLock;
 
 /// FUN_001fc058 of Veldin (0x1fc058, 0x6c bytes); the masks are its `jal` targets (0x28, 0x48) and the font table address (0x4c).
 const SPEC: &str = "reloc glyph_box entry 0x1fc058 len 0x6c\nmhash 0xdb86dd9fc4948660\nmask 0x28 0x3ffffff\nmask 0x48 0x3ffffff\nmask 0x4c 0xffff\n";
+/// The JAPAN disc (scratch_jp rc1/tools mkspec1_jp.py): the wrapper passes font 1 (`li a0, 1` at +0x2c) where PAL passes 2, so JP has
+/// two word-identical wrappers per level (Veldin 0x1fd338 / 0x1fd3a8, the second = PAL's 0x1fc058); the spec binds both. Both only
+/// measure and draw a string in a box, so the glyph rewrite is right for either caller.
+const SPEC_JP: &str = "reloc glyph_box_jp entry 0x1fd338 len 0x6c\nmhash 0x6f3c4beeac08bc9b\nmask 0x28 0x3ffffff\nmask 0x48 0x3ffffff\nmask 0x4c 0xffff\n";
 
 fn reloc() -> &'static Reloc {
 	static R: OnceLock<Reloc> = OnceLock::new();
-	R.get_or_init(|| Reloc::parse(SPEC).expect("the box text wrapper spec parses"))
+	R.get_or_init(|| Reloc::parse(if super::disc::jp() { SPEC_JP } else { SPEC }).expect("the box text wrapper spec parses"))
 }
 
 /// a2 = the string, a3 = its length (-1: up to the NUL, the only form the help director uses).

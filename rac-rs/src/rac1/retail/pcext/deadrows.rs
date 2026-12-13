@@ -10,6 +10,9 @@
 //! one colour per page: there a dead row's value reads "( 100 )" / "(Soft)" instead of "< 100 >" / "Soft" (`dim`): no arrows.
 use super::*;
 
+/// The title Options list's Language row (PAL text id; `frontend.rs` LANGUAGE).
+pub const ID_LANGUAGE: u32 = 0x4f2b;
+
 /// Is the row whose label or value text id is `id` dead right now? (False for every other id.)
 pub fn row_dead(id: u32) -> bool {
 	use crate::modern_menu::dead::classic;
@@ -18,6 +21,8 @@ pub fn row_dead(id: u32) -> bool {
 		pcdisp::ID_RSCALE | pcdisp::ID_VRS => classic("rscale"),
 		furopt::ID_FURSTYLE | furopt::ID_SOFT | furopt::ID_FLUFFY => classic("furstyle"),
 		lockstr::ID_LOCKSTR | lockstr::ID_LPCT => classic("lockon_strength"),
+		// Japan: one language on the disc (text bank slot 0), so the title Options list's Language row does nothing.
+		ID_LANGUAGE => crate::retail::disc::jp(),
 		_ => false,
 	}
 }

@@ -4,7 +4,7 @@
 //! painted in this order; the painter's seed is the entry's index, so new entries go LAST (the older sheets keep their pixels).
 
 use super::hand::Hand;
-use super::{achieve, desynkro, fans_a, fans_b, scenes};
+use super::{achieve, desynkro, fans_a, fans_b, fans_c, scenes};
 use super::Placement;
 
 pub struct Entry {
@@ -42,4 +42,20 @@ pub static ROSTER: &[Entry] = &[
 	Entry { name: "Ratchetenjoyer", paint: fans_b::ratchetenjoyer, place: Placement { c: [146.30, 87.17, 37.40], facing: 1.31, w: 0.80, tilt: -0.05 } },
 	Entry { name: "Tonyswan", paint: fans_b::tonyswan, place: Placement { c: [142.30, 88.24, 36.10], facing: 1.31, w: 0.95, tilt: 0.13 } },
 	Entry { name: "Luke4600", paint: fans_b::luke4600, place: Placement { c: [144.20, 101.42, 37.40], facing: -1.84, w: 0.80, tilt: -0.12 } },
+	Entry { name: "Sakkechu99", paint: fans_c::kite, place: Placement { c: [147.00, 86.98, 36.08], facing: 1.31, w: 0.84, tilt: 0.12 } },
+	Entry { name: "Vagelis Kokkalis", paint: fans_c::sail, place: Placement { c: [146.65, 87.08, 35.17], facing: 1.31, w: 0.78, tilt: -0.09 } },
+	Entry { name: "AFFENGURKENJEANS", paint: fans_c::monkey, place: Placement { c: [140.43, 101.50, 34.00], facing: -0.27, w: 0.90, tilt: 0.07 } },
+	Entry { name: "Bed Light", paint: fans_c::night, place: Placement { c: [148.36, 86.62, 35.02], facing: 1.31, w: 0.82, tilt: -0.14 } },
+	Entry { name: "Rob", paint: fans_c::guitar, place: Placement { c: [145.70, 87.33, 36.39], facing: 1.31, w: 0.84, tilt: 0.11 } },
+	Entry { name: "Tyler", paint: fans_c::rocket, place: Placement { c: [146.00, 87.25, 34.00], facing: 1.31, w: 0.78, tilt: 0.12 } },
+	Entry { name: "S", paint: fans_c::comet, place: Placement { c: [144.50, 87.65, 34.50], facing: 1.31, w: 0.90, tilt: -0.09 } },
+	Entry { name: "CrystalFissure", paint: fans_c::crystals, place: Placement { c: [144.00, 87.78, 36.00], facing: 1.31, w: 0.82, tilt: 0.07 } },
+	Entry { name: "You are a good man", paint: fans_c::kindness, place: Placement { c: [143.50, 87.92, 37.50], facing: 1.31, w: 0.84, tilt: -0.14 } },
+	Entry { name: "AlexShepard", paint: fans_c::shepherd, place: Placement { c: [142.50, 88.18, 37.50], facing: 1.31, w: 0.78, tilt: 0.11 } },
+	Entry { name: "Yuri Solomon", paint: fans_c::orbit, place: Placement { c: [143.08, 88.03, 35.40], facing: 1.31, w: 0.90, tilt: 0.12 } },
+	Entry { name: "yidg", paint: fans_c::garden, place: Placement { c: [148.56, 86.57, 34.17], facing: 1.31, w: 0.82, tilt: -0.09 } },
+	Entry { name: "Daino Selvatico", paint: fans_c::deer, place: Placement { c: [143.06, 88.04, 36.52], facing: 1.31, w: 0.84, tilt: 0.07 } },
+	Entry { name: "robotboy280", paint: fans_c::robot, place: Placement { c: [147.32, 86.89, 37.22], facing: 1.31, w: 0.78, tilt: -0.14 } },
+	Entry { name: "lombax", paint: fans_c::wrench, place: Placement { c: [145.43, 87.39, 37.79], facing: 1.31, w: 0.90, tilt: 0.11 } },
+	Entry { name: "ShallaCfw", paint: fans_c::balloon, place: Placement { c: [142.06, 88.30, 35.02], facing: 1.31, w: 0.82, tilt: 0.12 } },
 ];

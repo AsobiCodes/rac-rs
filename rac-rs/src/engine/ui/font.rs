@@ -1,10 +1,16 @@
 //! The four faces of the modern UI (Barlow Regular / Medium / SemiBold and Barlow Condensed SemiBold, SIL OFL 1.1, bundled from
 //! `fonts/`), measuring and placing text. `FontMeasure` is the `kit::TextMeasure` the layout uses, so what the layout measures is
 //! exactly what the renderer draws. Pure CPU: the parsed faces live in one `OnceLock`, widths are in em and scale with the size.
-//! Latin only (En, Fr, De, Es, It): no shaping, kerning comes from the font's own pairs. Rasterising is `glyph_cache.rs`.
+//! Latin (En, Fr, De, Es, It) in Barlow; no shaping, kerning comes from the font's own pairs. Rasterising is `glyph_cache.rs`.
+//! [JP] Per-glyph fallback: a character the role's Barlow face lacks is measured and drawn from one Japanese face (Noto Sans JP
+//! Medium, SIL OFL 1.1, `fonts/NotoSansJP-Medium-subset.ttf`, subset to the kana / punctuation of the PS2 kana sheet + ASCII; maker
+//! `scratch_jp/jt/font/mk_subset.py`), at `FALLBACK_EM` of the em (squeezed by `CONDENSED_X` in the Condensed role), with no kerning
+//! next to it. Every measure (`advance`, `kern`, `width`, `place`, `ellipsis_cut`) and the rasteriser (`outline`) take the same face, so
+//! layout and drawing agree. A character Barlow has never reaches the fallback: Latin text measures and draws as before; Japanese-script
+//! characters (`is_japanese`) use it on every disc, other characters Barlow lacks only while the Japanese UI is on.
 use super::kit::TextMeasure;
 use super::prim::FontRole;
-use ab_glyph::{Font, FontRef, GlyphId, PxScale};
+use ab_glyph::{point, Font, FontRef, Glyph, GlyphId, OutlinedGlyph, PxScale};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -13,6 +19,13 @@ const REGULAR: &[u8] = include_bytes!("fonts/Barlow-Regular.ttf");
 const MEDIUM: &[u8] = include_bytes!("fonts/Barlow-Medium.ttf");
 const SEMI_BOLD: &[u8] = include_bytes!("fonts/Barlow-SemiBold.ttf");
 const CONDENSED: &[u8] = include_bytes!("fonts/BarlowCondensed-SemiBold.ttf");
+/// [JP] The fallback face (every kana, Japanese punctuation, ASCII; 305 glyphs, ~61 KB).
+const FALLBACK: &[u8] = include_bytes!("fonts/NotoSansJP-Medium-subset.ttf");
+/// [JP] The fallback's em as a fraction of the role's em: a kana fills ~0.9 of Noto's em, Barlow's capitals 0.7 of its own, so kana
+/// at 0.9 em stand a little above the capitals, as kana stand beside Latin in Japanese print.
+pub const FALLBACK_EM: f32 = 0.9;
+/// [JP] Horizontal squeeze of fallback glyphs in the Condensed role (Barlow Condensed is ~0.85 of Barlow's width).
+pub const CONDENSED_X: f32 = 0.85;
 
 pub const ROLES: [FontRole; 4] = [FontRole::Regular, FontRole::Medium, FontRole::SemiBold, FontRole::Condensed];
 
@@ -74,8 +87,24 @@ impl Face {
 	}
 }
 
+/// [JP] Japanese script (CJK punctuation, kana, ideographs, full / half-width forms): no PAL / USA text has it (their font tables
+/// have no such glyph [I]), so the fallback face may draw it on every disc (Barlow drew the missing box for it before).
+pub fn is_japanese(c: char) -> bool {
+	matches!(c as u32, 0x3000..=0x30ff | 0x31f0..=0x31ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef)
+}
+
+/// [JP] Whether the fallback face may serve `c`: always for Japanese script (on every disc: a mod string or name with kana on PAL /
+/// USA is drawn from Noto, no missing box), any other character Barlow lacks only while the Japanese UI is on (`ui::ja::on`), so a
+/// PAL / USA string keeps Barlow's missing box and its old measure for non-Japanese characters (review JP1 #3; b126 review B n2).
+#[inline]
+pub fn fallback_allowed(c: char) -> bool {
+	is_japanese(c) || super::ja::on()
+}
+
 pub struct FontSet {
 	faces: [Face; 4],
+	/// [JP] Drawn for a character the role's face lacks (`uses_fallback`).
+	fallback: Face,
 }
 
 thread_local! {
@@ -94,36 +123,76 @@ impl FontSet {
 	/// The parsed faces (parsed once, on first use).
 	pub fn get() -> &'static FontSet {
 		static SET: OnceLock<FontSet> = OnceLock::new();
-		SET.get_or_init(|| FontSet { faces: [Face::new(REGULAR), Face::new(MEDIUM), Face::new(SEMI_BOLD), Face::new(CONDENSED)] })
+		SET.get_or_init(|| FontSet {
+			faces: [Face::new(REGULAR), Face::new(MEDIUM), Face::new(SEMI_BOLD), Face::new(CONDENSED)],
+			fallback: Face::new(FALLBACK),
+		})
 	}
 
 	fn face(&self, r: FontRole) -> &Face {
 		&self.faces[role_index(r)]
 	}
 
+	/// The role's own (Barlow) face; for a glyph use `outline`, which also covers the fallback.
 	pub fn font(&self, r: FontRole) -> &FontRef<'static> {
 		&self.face(r).font
 	}
 
-	/// Whether the face has a real glyph for `c` (glyph 0 is the missing-character box).
-	pub fn has(&self, r: FontRole, c: char) -> bool {
-		self.face(r).id(c).0 != 0
+	/// [JP] Whether `c` is drawn from the fallback face in role `r`: the role's face has no glyph for it, the fallback may serve it
+	/// (`fallback_allowed`) and has one.
+	pub fn uses_fallback(&self, r: FontRole, c: char) -> bool {
+		self.face(r).id(c).0 == 0 && fallback_allowed(c) && self.fallback.id(c).0 != 0
 	}
 
-	/// Whether all four faces have `c`.
+	/// [JP] Whether the fallback face has a glyph for `c`, whatever the switch (tests).
+	pub fn fallback_has(&self, c: char) -> bool {
+		self.fallback.id(c).0 != 0
+	}
+
+	/// [JP] Horizontal and vertical size of the fallback's em in units of the role's em.
+	fn fallback_em(r: FontRole) -> (f32, f32) {
+		(if r == FontRole::Condensed { FALLBACK_EM * CONDENSED_X } else { FALLBACK_EM }, FALLBACK_EM)
+	}
+
+	/// Whether `c` has a real glyph in role `r`, in its own face or the fallback (glyph 0 is the missing-character box).
+	pub fn has(&self, r: FontRole, c: char) -> bool {
+		self.face(r).id(c).0 != 0 || (fallback_allowed(c) && self.fallback.id(c).0 != 0)
+	}
+
+	/// Whether all four roles can draw `c` (own face or fallback).
 	pub fn covers(&self, c: char) -> bool {
 		ROLES.iter().all(|r| self.has(*r, c))
 	}
 
 	/// Advance of `c` in em.
 	pub fn advance(&self, r: FontRole, c: char) -> f32 {
+		if self.uses_fallback(r, c) {
+			return self.fallback.advance(c) * Self::fallback_em(r).0;
+		}
 		self.face(r).advance(c)
 	}
 
-	/// Kerning between two characters in em (negative = closer).
+	/// [JP] The outline of `c` in role `r` at an em of `em_px` pixels, its width scaled by `xs`, the pen `sub_x` px right of the origin
+	/// (baseline at y 0); None = no ink. The face is the one `advance` measured with.
+	pub fn outline(&self, r: FontRole, c: char, em_px: f32, xs: f32, sub_x: f32) -> Option<OutlinedGlyph> {
+		let (f, scale) = if self.uses_fallback(r, c) {
+			let (fx, fy) = Self::fallback_em(r);
+			let h = em_px * self.fallback.height_per_em;
+			(&self.fallback, PxScale { x: h * fx * xs, y: h * fy })
+		} else {
+			let s = self.px_scale(r, em_px);
+			(self.face(r), PxScale { x: s.x * xs, y: s.y })
+		};
+		f.font.outline_glyph(Glyph { id: f.id(c), scale, position: point(sub_x, 0.0) })
+	}
+
+	/// Kerning between two characters in em (negative = closer); none next to a fallback glyph.
 	pub fn kern(&self, r: FontRole, a: char, b: char) -> f32 {
 		let f = self.face(r);
-		let (ia, ib) = (f.id(a), f.id(b));
+		let (ia, ib) = (f.id(a), f.id(b)); // one lookup per character (review JP4 #9); the fallback is asked only for a missing glyph
+		if (ia.0 == 0 && self.uses_fallback(r, a)) || (ib.0 == 0 && self.uses_fallback(r, b)) {
+			return 0.0;
+		}
 		KERN.with(|k| *k.borrow_mut().entry((role_index(r) as u8, ia.0, ib.0)).or_insert_with(|| f.font.kern_unscaled(ia, ib) / f.upem))
 	}
 
@@ -207,15 +276,37 @@ impl FontSet {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FontMeasure;
 
+/// `FontMeasure` without the translation: the measure of a run that is already translated, whole (its chip pieces and key labels are
+/// drawn as they are by `instances::build_with` after `ja::apply_prims`, so the layout must not translate them piece by piece:
+/// review JP2 #2).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawMeasure;
+
+impl TextMeasure for RawMeasure {
+	fn width(&self, role: FontRole, px: f32, text: &str) -> f32 {
+		raw_width(role, px, text)
+	}
+}
+
+/// Width of an already translated run: a run with button chips piece by piece (`inline`), untranslated.
+pub fn raw_width(role: FontRole, px: f32, text: &str) -> f32 {
+	if super::inline::has(text) {
+		return super::inline::width(&RawMeasure, role, px, text); // a run with button chips (`inline`)
+	}
+	FontSet::get().width(role, px, text)
+}
+
 impl TextMeasure for FontMeasure {
 	fn width(&self, role: FontRole, px: f32, text: &str) -> f32 {
-		if super::inline::has(text) {
-			return super::inline::width(self, role, px, text); // a run with button chips (`inline`)
-		}
-		FontSet::get().width(role, px, text)
+		let text = &*super::ja::tr(text); // Japanese disc: the width of the Japanese words (`ui::ja`)
+		raw_width(role, px, &super::ja::unkept(text))
+	}
+	/// Letter spacing is added per drawn character: the Japanese words' count on the Japanese disc (b128 J m1).
+	fn drawn_chars(&self, text: &str) -> usize {
+		super::ja::unkept(&super::ja::tr(text)).chars().count()
 	}
 	/// The bundled faces are fixed for the run (`FontSet::get`): its pages may be memoized.
 	fn memo_key(&self) -> Option<u32> {
-		Some(1)
+		Some(if super::ja::on() { 2 } else { 1 }) // `ui::ja` changes the answers
 	}
 }

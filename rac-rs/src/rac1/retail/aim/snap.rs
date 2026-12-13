@@ -5,6 +5,8 @@
 //! kept buffers (no allocation per aiming field), the moby table includes its last slot and is bounded by `sane_span`, and
 //! the put-back writes only the 64-byte chunks that differ (the same bytes as a full copy).
 
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use ee_oracle::cpu::Cpu;
 use std::cell::RefCell;
 
@@ -74,7 +76,7 @@ impl Snap {
 /// The moby table's bytes `[first slot, end of the last slot)`: the end word is the START of the last slot (ram_globals.rs
 /// `moby_span`); None when the table words are not a sane span.
 fn table_bytes(c: &mut Cpu) -> Option<(usize, usize)> {
-	let (ts, te) = crate::retail::table(c.mem.ram[LEVEL] as u32);
+	let (ts, te) = crate::retail::table(c.mem.ram[va(LEVEL)] as u32);
 	let (s, e) = crate::retail::ram_globals::sane_span(c.mem.rd32(ts) & PTR, c.mem.rd32(te) & PTR)?;
 	let end = (e as usize + 0x100).min(c.mem.ram.len());
 	(s as usize <= end).then_some((s as usize, end))

@@ -17,7 +17,7 @@ const GAP: usize = 0x164000;
 /// Overlay virtual address `va` in the level image (`Level::sections[0]`): the def's low base below `GAP` when it has
 /// one, its image base otherwise.
 fn elf_at<'a>(img: &'a [u8], va: usize, len: usize, def: &OceanDef) -> Option<&'a [u8]> {
-	if crate::retail::disc::usa() {
+	if crate::retail::disc::moved() {
 		return crate::retail::disc::ov_bytes(img, va, len);
 	}
 	let base = match def.low_base {

@@ -36,6 +36,7 @@ pub fn resolve(env: Option<&str>, file: u8) -> u8 {
 }
 
 fn now() -> u8 {
+	// Japan: every style as on PAL (the engine draws kana since JT2; the pages decode through menu_model::text_jp).
 	let env = ENV.get_or_init(|| std::env::var("RAC_MENU_STYLE").ok());
 	resolve(env.as_deref(), FILE.load(Ordering::Relaxed))
 }

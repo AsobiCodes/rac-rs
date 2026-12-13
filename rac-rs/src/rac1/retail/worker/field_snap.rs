@@ -19,7 +19,7 @@ impl Worker {
 		let t_l4 = std::time::Instant::now();
 		// EFFECTS LAYER, VU1 owners: the chain walk reads RAM here; the VIF1 / VU1 feed runs on its own thread while
 		// the snapshot is built (retail/efx_vu.rs `prep` / `run`).
-		let lv = m.cpu.mem.ram[LEVEL as usize] as u32;
+		let lv = m.cpu.mem.ram[crate::retail::disc::va(LEVEL) as usize] as u32;
 		let efx_on = !front && !booting && efx_draw::enabled();
 		let t_prep = std::time::Instant::now();
 		let (mut bi, mut work, mut hand) = (None, None, None);
@@ -220,14 +220,14 @@ impl Worker {
 				ll_fmode = fm;
 			}
 			if !front && !booting && lm != ll_lmode {
-				crate::loadlog::say(|| format!("field {field}: level {} mode {ll_lmode:#x} -> {lm:#x} loader {:#x}", m.rd32(0x15ed84), m.rd32(0x15ee48) & 0xffff));
+				crate::loadlog::say(|| format!("field {field}: level {} mode {ll_lmode:#x} -> {lm:#x} loader {:#x}", m.rd32(va(0x15ed84u32)), m.rd32(va(0x15ee48u32)) & 0xffff));
 				ll_lmode = lm;
 			}
 			ll_seen_front |= front;
 			if ll_seen_front && !front && !ll_ctl && lm == 0 {
 				ll_ctl = true;
 				ll_ctl_field = field;
-				crate::loadlog::say(|| format!("field {field}: FIRST GAMEPLAY FIELD (level {} mode 0) ram {:016x}", m.rd32(0x15ed84), rec::hash_ram(&m.cpu.mem.ram[..])));
+				crate::loadlog::say(|| format!("field {field}: FIRST GAMEPLAY FIELD (level {} mode 0) ram {:016x}", m.rd32(va(0x15ed84u32)), rec::hash_ram(&m.cpu.mem.ram[..])));
 			}
 			if let (true, Some(n)) = (ll_ctl, ll_stop) {
 				if field >= ll_ctl_field + n {
@@ -239,7 +239,7 @@ impl Worker {
 			}
 			if ll_n == 50 {
 				let f = |v: u64| v as f64 / 1e6 / 50.0;
-				crate::loadlog::say(|| format!("worker field {field} front {front} fmode {fm:#x} lmode {lm:#x} level {}: per field ee {:.1} ms, rest {:.1} ms, waited {:.1} ms (loader {:#x})", m.rd32(0x15ed84), f(ll_ee), f(ll_post), f(ll_idle), m.rd32(0x15ee48) & 0xffff));
+				crate::loadlog::say(|| format!("worker field {field} front {front} fmode {fm:#x} lmode {lm:#x} level {}: per field ee {:.1} ms, rest {:.1} ms, waited {:.1} ms (loader {:#x})", m.rd32(va(0x15ed84u32)), f(ll_ee), f(ll_post), f(ll_idle), m.rd32(va(0x15ee48u32)) & 0xffff));
 				(ll_ee, ll_post, ll_idle, ll_n) = (0, 0, 0, 0);
 			}
 		}

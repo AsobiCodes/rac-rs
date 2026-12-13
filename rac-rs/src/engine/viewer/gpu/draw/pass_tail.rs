@@ -48,10 +48,19 @@ impl Round<'_> {
 	}
 }
 
+/// [PC] b127 W: with the Enhanced-water cover on (R&C2) the ABE pass-b texels mark the frame alpha by the blend constant's alpha
+/// (`waterfx/cover.rs`); set before each ABE draw (RGB 1: every strip / ocean draw sets its own RGB before it draws).
+fn mark_cover(pass: &mut wgpu::RenderPass<'_>) {
+	if crate::viewer::waterfx::cover::on() {
+		pass.set_blend_constant(crate::viewer::waterfx::cover::constant(1.0));
+	}
+}
+
 impl Gpu {
 	/// Retail draws every moby texel through one ABE pass: one batch's texels below alpha 0x80 blend here (MOBY-GS), `draws` through
 	/// both moby pipelines. `skinned`: the props batch's pose (None for every other batch).
 	pub(super) fn abe_batch(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, batch: &Batch, skinned: Skinned, draws: &[Draw], inst: &dyn Fn(&Draw) -> u32) {
+		mark_cover(pass);
 		pass.set_vertex_buffer(0, batch.vbuf.slice(..));
 		pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
 		let (pipelines, culled) = match skinned {
@@ -83,6 +92,7 @@ impl Gpu {
 	/// of the metal batch.
 	fn abe_metal(&self, pass: &mut wgpu::RenderPass<'_>, metal: Option<(&Batch, &[wgpu::BindGroup; 2])>, draws: &[Draw], texture: Option<usize>) {
 		if let Some((batch, tex)) = metal.filter(|_| !draws.is_empty()) {
+			mark_cover(pass);
 			pass.set_vertex_buffer(0, batch.vbuf.slice(..));
 			pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
 			for pipeline in self.moby_pipelines.iter() {

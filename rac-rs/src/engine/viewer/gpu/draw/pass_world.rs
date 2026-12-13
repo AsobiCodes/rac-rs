@@ -5,8 +5,24 @@ use super::pass_tail::{Blend, Mobies, Round};
 use super::*;
 use crate::viewer::gpu::moby_add::AddPart;
 
-/// [probe] Lap names of the batch loop in `pass_world` (RAC_GPU_PASSES, passtime.rs `lap`), in loop order.
-const LAPS: [&str; 9] = ["world", "tfrags", "ties", "marker", "props", "clipped", "debris", "warp", "tfrags lt"];
+/// [PC] b127 GX: the blended moby texels of the level pass, now or after the Snow & sand ground.
+mod blend;
+mod order;
+
+/// [probe] Lap names of the steps of `pass_world`'s batch loop (RAC_GPU_PASSES, passtime.rs `lap`), by step index.
+const LAPS: [&str; 11] = ["world", "tfrags", "ties", "marker", "props", "clipped", "debris", "warp", "tfrags lt", "ties lt", "water"];
+
+/// [b126 Q4i] The step of `pass_world`'s batch loop that draws the fogged water quads (`Gpu::pass_water_quads`).
+pub(super) const WATER_STEP: usize = 10;
+
+/// [b126 Q4i] rac-rs#133 item 2: the order of `pass_world`'s batch steps (0 world, 1 tfrags, 2 ties tp 0, 3 marker, 4 props,
+/// 5 clipped, 6 debris, 7 warp, 8 tfrags lt, 9 ties lt, 10 the fogged water). `water_first` (Looks `water_before_mobies`, R&C2):
+/// retail's order [C] (b126 Q4g): every terrain / tie texel, then the program-10 water (no Z), then the moby batches, so every
+/// moby texel (also the blended ones that write no Z) is drawn over the water. Otherwise the old order without the water step
+/// (R&C1: its fogged water draws after the moby pass, in `pass_world_quads`).
+pub(super) fn batch_order(water_first: bool) -> &'static [usize] {
+	if water_first { &[0, 1, 2, 8, 9, WATER_STEP, 3, 4, 5, 6, 7] } else { &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }
+}
 
 impl Gpu {
 	pub(in crate::viewer) fn pass_sky(&self, mut pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, skip: u64, star: bool) {
@@ -49,18 +65,54 @@ impl Gpu {
 			}
 	}
 
-	pub(super) fn pass_world(&self, mut pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, dc: &DrawFrame, db: &DrawBufs, water_on: bool, wrec: &mut Vec<super::waterfx::WaterDraw>) {
+	/// [PC] build 118 C1 (worldz.rs): the exact depth pre-pass of the world, tfrag and tie batches before the world batch, where
+	/// wanted (bindless multi-draw path, no warp, none of the three batches skipped). True = the tie batch owes the stencil restore.
+	fn world_prepass(pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, array: Option<(&super::bindless::Bindless, &wgpu::BindGroup)>, ties: Option<&super::bindless::Runs>, size: wgpu::Extent3d) -> bool {
+		if warp || dskip("world") || dskip("tfrags") || dskip("ties") {
+			return false;
+		}
+		match (array, ties) {
+			(Some((bl, tex_array)), Some(ties)) => crate::viewer::worldz::early(pass, bl, scene, ties, tex_array, size),
+			_ => false,
+		}
+	}
+
+	/// One tie pass `tp` of the level pass (`tie_pipelines`); `owed`: the world pre-pass drew the tie pre-pass (only its restore is left).
+	fn tie_batch(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, batch: &crate::viewer::Batch, tp: usize, array: Option<(&super::bindless::Bindless, &wgpu::BindGroup)>, multi: Option<&super::bindless::Runs>, owed: bool) {
+		pass.set_vertex_buffer(0, batch.vbuf.slice(..));
+		pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+		// [PC] perf round 3 (bindless.rs): the tie draws through the texture array (first instance = slot | word << 16).
+		if let Some((bl, tex_array)) = array {
+			pass.set_bind_group(1, tex_array, &[]);
+			if let Some(ties) = multi {
+				crate::viewer::tiez::draw_ties(pass, bl, ties, tp, self.msaa.texture().size(), owed); // [PC] lane tpre (tiez.rs): + the exact depth pre-pass of the Z-writing tie batch, where it pays
+				return;
+			}
+			for d in &batch.draws {
+				pass.set_pipeline(&bl.tie[tp][d.cull as usize]);
+				let inst = super::bindless::first_instance(d);
+				pass.draw_indexed(d.start..d.start + d.count, 0, inst..inst + 1);
+			}
+			return;
+		}
+		for d in &batch.draws {
+			pass.set_pipeline(&self.tie_pipelines[tp][d.cull as usize]);
+			pass.set_bind_group(1, &scene.bind_groups[d.texture], &[]);
+			pass.draw_indexed(d.start..d.start + d.count, 0, d.inst..d.inst + 1);
+		}
+	}
+
+	/// `defer` ([PC] b127 GX): stop before the blended moby texels (`pass_world_blend` draws them after the Snow & sand ground, so the
+	/// crater mesh never paints over an effect; groundfx/layer.rs `blend_after_ground`). [b128 X] Either way the blend step's lists
+	/// come back (`order.rs`: a snow-layer frame draws them here AND replays them over the layer's own samples).
+	#[allow(clippy::too_many_arguments)]
+	pub(super) fn pass_world(&self, mut pass: &mut wgpu::RenderPass<'_>, scene: &Scene, warp: bool, dc: &DrawFrame, db: &DrawBufs, water_on: bool, wrec: &mut Vec<super::waterfx::WaterDraw>, defer: bool) -> Option<blend::WorldBlend> {
 		let (post_on, sun) = (dc.post_on, &dc.sun);
 		let multi = &db.multi;
 		// Moby draws: the material's TEX1 word (`moby_word`), so a moby texel takes the level the PS2 picks, only for the Classic
 		// picture; Lighting Enhanced keeps the sharper plain sample (user, 2026-10-16).
-		let moby_inst = move |d: &Draw| { let word = scene.slot_words.get(d.texture).copied().unwrap_or(0); d.inst | if post_on { (word & crate::viewer::metalfx::DRAW_FLAGS) | if word & crate::viewer::gpu::scene_ctx::GS_LEVELS != 0 { word & !(crate::viewer::metalfx::DRAW_FLAGS | crate::viewer::gpu::scene_ctx::GS_LEVELS) } else { 0 } } else { word & !crate::viewer::gpu::scene_ctx::GS_LEVELS } };
-			let warp_batch = scene.warp_batch.as_ref().filter(|_| warp);
-			let marker = (scene.marker_shown && !warp).then_some(&scene.marker);
-			let props = (scene.props_shown && !warp).then_some(&scene.props);
-			let debris = scene.debris.as_ref().filter(|_| scene.props_shown && !warp);
-			let clipped = (scene.props_shown && !warp && !scene.clip_batch.draws.is_empty()).then_some(&scene.clip_batch);
-			let skinned = scene.props_sj.as_ref().map(|sj| (&self.props_gpu, sj));
+		let moby_inst = move |d: &Draw| blend::moby_inst(scene, post_on, d);
+			let blend::Batches { marker, props, debris, clipped, warp: warp_batch, skinned, metal } = self.world_batches(scene, warp);
 			let array = self.bindless.as_ref().zip(scene.tex_array.as_ref());
 			// BRIDGE-64a: with volumes this frame the deferred-list slots leave the opaque props draws for the redraw after them.
 			// M3a shadows: in retail mode a frame whose only deferred caster is the hero still draws its volumes.
@@ -71,40 +123,26 @@ impl Gpu {
 			let (props_live, props_main, props_late) = scene.props_level_draws(props.is_some(), volumes.is_some());
 			// BRIDGE-45 (NOV-35b): the props' metal faces (chrome / glass, clamp sampler) after the LOD batches. [PC] #29 (tail_order.rs):
 			// `group(g)` = the CPU-clipped and metal draws of the moby group g (0 first round, 1 late main walk, 2 late deferred list).
-			let metal = self.metal.props.as_ref().zip(self.metal.tex.as_ref()).filter(|_| scene.props_shown && !warp);
 			let group = |g: usize| (scene.clip_group(g), metal.map_or(&[][..], |(b, _)| crate::viewer::gpu::tail_order::TailOrder::group_slice(&scene.tail.metal_ends, g, &b.draws)));
 			let (clip_first, metal_first) = group(0);
 			// Retail frame order: the tfrag pass, then the tie pass (FUN_0021af28: tfrag_frame, then TieProc), so a blended tie texel
 			// mixes with the terrain behind it. The texels that write no Z (tfrag below alpha 0x60, tie below 0x40) come last.
 			// `tie`: Some(pass) for the two tie passes (`tie_pipelines`).
-			for (bi, (pipeline, batch, tie)) in [(&self.pipeline, Some(&scene.world).filter(|_| !warp), None), (&self.tfrag_pipeline, Some(&scene.tfrags).filter(|_| !warp), None), (&self.pipeline, Some(&scene.ties).filter(|_| !warp), Some(0)), (&self.pipeline, marker.filter(|_| marker_late.is_none()), None), (&self.pipeline, props, None), (&self.pipeline, clipped, None), (&self.pipeline, debris, None), (&self.pipeline, warp_batch, None), (&self.tfrag_pipeline_lt, Some(&scene.tfrags).filter(|_| !warp), None), (&self.pipeline, Some(&scene.ties).filter(|_| !warp), Some(1))].into_iter().enumerate() {
-					crate::viewer::passtime::lap(pass, if bi == 0 { "sky" } else { LAPS[bi - 1] }); // [probe] RAC_GPU_PASSES laps (passtime.rs): the previous batch's time
+			// [PC] build 118 C1 (worldz.rs): the exact depth pre-pass of the world, tfrag and tie batches, drawn at `bi` 0 where wanted;
+			// then the tie batch owes the stencil restore.
+			let (mut wz_owed, mut prev) = (false, None);
+			let steps = [(&self.pipeline, Some(&scene.world).filter(|_| !warp), None), (&self.tfrag_pipeline, Some(&scene.tfrags).filter(|_| !warp), None), (&self.pipeline, Some(&scene.ties).filter(|_| !warp), Some(0)), (&self.pipeline, marker.filter(|_| marker_late.is_none()), None), (&self.pipeline, props, None), (&self.pipeline, clipped, None), (&self.pipeline, debris, None), (&self.pipeline, warp_batch, None), (&self.tfrag_pipeline_lt, Some(&scene.tfrags).filter(|_| !warp), None), (&self.pipeline, Some(&scene.ties).filter(|_| !warp), Some(1))];
+			for &bi in batch_order((crate::looks::get().water_before_mobies)(self.level)) { // [b126 Q4i] R&C2: the fogged water before the moby batches
+					crate::viewer::passtime::lap(pass, prev.map_or("sky", |p: usize| LAPS[p])); prev = Some(bi); // [probe] RAC_GPU_PASSES laps (passtime.rs): the previous step's time
+					if bi == WATER_STEP { self.pass_water_quads(pass, warp, water_on, wrec); continue; }
+					if bi == 0 { wz_owed = Self::world_prepass(pass, scene, warp, array, multi.as_ref().map(|(t, _, _)| t), self.msaa.texture().size()); }
+				let (pipeline, batch, tie) = steps[bi];
 				let Some(batch) = batch else { continue };
 				if dskip(["world", "tfrags", "ties", "marker", "props", "clipped", "debris", "warp", "tfrags", "ties"][bi]) {
 					continue;
 				}
 				if let Some(tp) = tie {
-					pass.set_vertex_buffer(0, batch.vbuf.slice(..));
-					pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-					// [PC] perf round 3 (bindless.rs): the tie draws through the texture array (first instance = slot | word << 16).
-					if let Some((bl, tex_array)) = array {
-						pass.set_bind_group(1, tex_array, &[]);
-						if let Some((ties, _, _)) = &multi {
-							crate::viewer::tiez::draw_ties(pass, bl, ties, tp, self.msaa.texture().size()); // [PC] lane tpre (tiez.rs): + the exact depth pre-pass of the Z-writing tie batch, where it pays
-							continue;
-						}
-						for d in &batch.draws {
-							pass.set_pipeline(&bl.tie[tp][d.cull as usize]);
-							let inst = super::bindless::first_instance(d);
-							pass.draw_indexed(d.start..d.start + d.count, 0, inst..inst + 1);
-						}
-						continue;
-					}
-					for d in &batch.draws {
-						pass.set_pipeline(&self.tie_pipelines[tp][d.cull as usize]);
-						pass.set_bind_group(1, &scene.bind_groups[d.texture], &[]);
-						pass.draw_indexed(d.start..d.start + d.count, 0, d.inst..d.inst + 1);
-					}
+					self.tie_batch(pass, scene, batch, tp, array, multi.as_ref().map(|(t, _, _)| t), wz_owed && tp == 0);
 					continue;
 				}
 				// [PC] perf round 3: the props batch is posed by `vs_props` (gpuskin.rs).
@@ -188,16 +226,14 @@ impl Gpu {
 					pass.draw_indexed(d.start..d.start + d.count, 0, inst..inst + 1);
 				}
 			}
-			// Retail draws every moby texel through one ABE pass: texels below alpha 0x80 blend here (MOBY-GS).
-			if abe {
-				let b = if pre {
-					Blend { marker: marker_late.is_some(), props: &props_late, ..Blend::NONE } // the rest blended before the volumes
-				} else {
-					Blend { marker: true, props: &props_live, clip: clip_first, debris: true, warp: true, metal: metal_first }
-				};
-				self.abe_round(pass, &m, &b);
+			// [PC] b127 GX: the rest (the ABE pass, the late rounds' blends, the additive mobys, the fur) in `pass_world_blend`
+			// (pass_world/blend.rs): now, or with `defer` after the Snow & sand ground (the caller draws it).
+			let rest = blend::WorldBlend { abe, pre, marker_late: marker_late.is_some(), volumes: volumes.is_some(), props_live, props_late, tail };
+			// [b128 X] handed back also when drawn here: the level pass replays them over the snow layer (pass_world/order.rs).
+			if !defer {
+				self.pass_world_blend(pass, scene, warp, post_on, &rest);
 			}
-			self.tail_rounds_add(pass, &m, &rounds[pre as usize..], if volumes.is_some() { AddPart::Deferred } else { AddPart::All }); self.fur_draw(pass, scene, warp); // [PC] #29 (moby_add.rs): then the additive mobys (the deferred ones with volumes), over everything blended; [PC] fur (furfx.rs): the hero's blended shells last
+			Some(rest)
 	}
 
 	pub(super) fn pass_shop_models(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, cam: &Camera, eye: &Camera, aspect: f32, wfar: f32, warp: bool) {
@@ -244,5 +280,33 @@ impl Gpu {
 					}
 				}
 			}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{batch_order, WATER_STEP};
+
+	/// [b126 Q4i] R&C2 (water first): the water after every terrain / tie step and before every moby batch, each step once.
+	#[test]
+	fn water_first_order() {
+		let o = batch_order(true);
+		let at = |s: usize| o.iter().position(|&x| x == s).unwrap();
+		for s in [0, 1, 2, 8, 9] {
+			assert!(at(s) < at(WATER_STEP), "step {s} must come before the water");
+		}
+		for s in 3..=7 {
+			assert!(at(WATER_STEP) < at(s), "moby step {s} must come after the water");
+		}
+		let mut all = o.to_vec();
+		all.sort();
+		assert_eq!(all, (0..=WATER_STEP).collect::<Vec<_>>());
+		assert_eq!(o[..3], [0, 1, 2], "the world pre-pass (step 0) and the tie restore (step 2) keep their places");
+	}
+
+	/// Without the flag (R&C1) the old loop: steps 0..=9 in order, no water step.
+	#[test]
+	fn old_order() {
+		assert_eq!(batch_order(false), &(0..WATER_STEP).collect::<Vec<_>>()[..]);
 	}
 }

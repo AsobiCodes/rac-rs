@@ -74,6 +74,7 @@ unsafe extern "C" fn log_cb(_user: *mut c_void, level: i32, mod_id: *const c_cha
 	let (id, msg) = (text(mod_id), text(msg));
 	// The loader's `loaded` / `failed:` lines say which mod owns a take_input / capture_mouse (input.rs `Holds`); never dropped.
 	super::input::note_log(level, &id, &msg);
+	crate::viewer::reveal::event(&id, &msg);
 	let n = LOGGED.fetch_add(1, Ordering::Relaxed);
 	if n >= LOG_CAP {
 		if n == LOG_CAP {

@@ -6,6 +6,29 @@ fn page(mem: &mut Mem) {
 	pcctl::build_gfx(mem, super::super::pcext::BASE + 0xaa0, &rows, true, false);
 }
 
+/// The process-wide lock plus a reset on drop [b22 A]: these tests set the engine's frame-generation choice, the Upscaler and the
+/// "which values run" bits, which are statics shared by every test of the binary. Left set, they leaked into
+/// `pcmore_tests::texts_are_short_font_bytes_in_five_languages` (an FSR choice with the Upscaler Off made the French value text
+/// "< Mise a l'ech. requise >", 25 bytes). `Drop::drop` runs before the lock field drops, so the reset happens under the lock.
+struct Guarded(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+fn guarded() -> Guarded {
+	Guarded(crate::retail::pcopts::globals_guard())
+}
+
+impl Drop for Guarded {
+	fn drop(&mut self) {
+		let o = PcOptions::new();
+		fg::init(&o);
+		for v in 1..fg::KINDS.len() as i32 {
+			fg::set_runs(v, true);
+		}
+		fl::set_running(None);
+		rac_engine::viewer::upscale_choice::init(&o);
+		reset_statics();
+	}
+}
+
 /// The engine choice from `file` (`framegen=` value), FSR offered or not, and a fresh page.
 fn fresh(file: Option<&str>, fsr: bool) -> (Mem, PcOptions) {
 	let mut opts = PcOptions::new();
@@ -45,7 +68,7 @@ fn the_row_has_off_and_fsr_2x_in_the_engines_order_and_five_labels() {
 
 #[test]
 fn cross_steps_the_choice_into_the_options_file_and_says_restart() {
-	let _g = crate::retail::pcopts::globals_guard();
+	let _g = guarded();
 	let (mut mem, mut opts) = fresh(None, true);
 	assert_eq!(text(ID_VFG, 0), b"< Off >");
 	field(&mut mem, u32::MAX, [false; 2]); // first look: byte seen, no step
@@ -64,7 +87,7 @@ fn cross_steps_the_choice_into_the_options_file_and_says_restart() {
 
 #[test]
 fn a_file_that_chose_fsr_shows_it_without_restart_and_no_dlls_read_not_available() {
-	let _g = crate::retail::pcopts::globals_guard();
+	let _g = guarded();
 	let (_mem, mut opts) = fresh(Some("fsr"), true);
 	assert_eq!(text(ID_VFG, 0), b"< FSR 2x >");
 	let (mut mem2, _) = fresh(Some("fsr"), false);
@@ -91,7 +114,7 @@ fn the_row_sits_in_the_screen_section_after_renderer_with_its_own_byte_and_ids()
 
 #[test]
 fn the_title_graphics_text_key_follows_the_row_value_and_availability() {
-	let _g = crate::retail::pcopts::globals_guard();
+	let _g = guarded();
 	let _ = fresh(None, true);
 	let off = super::super::pcdisp::text_key();
 	PEND.store(fg::FSR_VALUE as i8, Ordering::Relaxed);
@@ -107,7 +130,7 @@ fn the_title_graphics_text_key_follows_the_row_value_and_availability() {
 #[test]
 fn the_classic_row_follows_the_upscaler() {
 	use rac_engine::viewer::upscale_choice as up;
-	let _g = crate::retail::pcopts::globals_guard();
+	let _g = guarded();
 	let (mut mem, mut opts) = fresh(Some("fsr"), true);
 	up::set_kind(&mut opts, 0);
 	assert_eq!(text(ID_VFG, 0), b"< Needs an upscaler >");
@@ -138,7 +161,7 @@ fn the_classic_row_follows_the_upscaler() {
 #[test]
 fn the_default_options_read_as_at_the_fork_point() {
 	use rac_engine::viewer::upscale_choice as up;
-	let _g = crate::retail::pcopts::globals_guard();
+	let _g = guarded();
 	for v in fg::DLSS_VALUES {
 		fg::set_runs(v, false);
 	}
@@ -162,5 +185,39 @@ fn the_default_options_read_as_at_the_fork_point() {
 		assert_eq!(text(ID_VFG, 0), fork[0].to_vec());
 	}
 	up::set_kind(&mut PcOptions::new(), up::FFX_VALUE);
+	reset_statics();
+}
+/// [b22 A] Every value text the row can show, in every language and state, fits the widest cell (`pcctl::VALUE_MAX`). The French
+/// "Needs an upscaler" was 25 bytes and only `pcmore_tests` saw it, by a leaked choice.
+#[test]
+fn every_value_text_of_every_state_fits_the_widest_cell() {
+	use rac_engine::viewer::upscale_choice as up;
+	let _g = guarded();
+	let (_m, mut opts) = fresh(Some("fsr"), true);
+	up::set_kind(&mut opts, 0);
+	for v in fg::DLSS_VALUES {
+		fg::set_runs(v, true);
+	}
+	let mut french_needs = false;
+	let mut restart = [false; 5]; // per language: a walked text ends in the restart suffix ("< DLSS 2x - reinicio >" was 23 bytes)
+	for state in 0..5 {
+		match state {
+			0 => {}
+			1 => drop(up::set_kind(&mut opts, up::FFX_VALUE)),
+			2 => drop(up::set_kind(&mut opts, up::DLSS_VALUE)),
+			3 => PEND.store(2, Ordering::Relaxed),
+			_ => PEND.store(fg::FSR_VALUE as i8, Ordering::Relaxed),
+		}
+		for l in 0..5 {
+			let t = value_text(l);
+			assert!(t.len() <= pcctl::VALUE_MAX, "state {state} language {l}: {} bytes {:?}", t.len(), String::from_utf8_lossy(&t));
+			french_needs |= t.starts_with(b"< \x8cchelle");
+			let r = super::super::pcrender::RESTART[l].as_bytes();
+			restart[l] |= t.windows(r.len()).any(|w| w == r);
+		}
+	}
+	assert!(french_needs, "the French Needs-an-upscaler text was walked");
+	// The case that overflowed besides it: the Spanish restart suffix. Fails if a change of `restart_for` stops the walk reaching it.
+	assert_eq!(restart, [true; 5], "a text with the restart suffix was walked in every language");
 	reset_statics();
 }

@@ -475,6 +475,24 @@ mod tests {
 		}
 	}
 
+	/// [b127 G] R&C1 ground: the pads, grey stone, glass and the light panel lose their blades, the grass textures keep them
+	/// (census `veg_census`: level:tex, mean colour, step, flat, line, dir).
+	#[test]
+	fn fragment_ground_rule_on_measured_textures() {
+		#[rustfmt::skip]
+		let table: &[(&str, [f32; 3], f32, f32, f32, f32, bool)] = &[
+			("1:8", [66.0, 101.0, 35.0], 3.8, 0.10, 1.5, 1.05, true), ("1:10", [116.0, 106.0, 83.0], 3.7, 0.07, 1.7, 1.04, true),
+			("3:3", [62.0, 80.0, 32.0], 1.4, 0.88, 1.8, 1.03, true), ("3:9", [84.0, 93.0, 67.0], 3.7, 0.36, 6.3, 1.42, true),
+			("10:19", [124.0, 115.0, 88.0], 7.4, 0.00, 1.7, 1.27, true), ("16:40", [75.0, 120.0, 91.0], 5.5, 0.00, 5.8, 1.06, true),
+			("0:65", [131.0, 128.0, 106.0], 3.6, 0.35, 5.6, 1.24, false), ("0:66", [109.0, 115.0, 96.0], 1.2, 0.97, 1.5, 1.08, false),
+			("0:67", [130.0, 127.0, 105.0], 3.2, 0.43, 5.6, 1.29, false), ("17:81", [42.0, 171.0, 118.0], 0.2, 1.00, 1.7, 1.06, false),
+			("15:141", [78.0, 86.0, 74.0], 2.0, 0.02, 1.8, 2.76, false), ("13:13", [34.0, 159.0, 146.0], 4.3, 0.34, 26.9, 1.33, false),
+		];
+		for &(name, mean, step, flat, line, dir, want) in table {
+			assert_eq!(fragment_ground_measures(mean, step, flat, line, dir), want, "texture {name}");
+		}
+	}
+
 	/// [b85 F] The grain measure: noise has a ratio near 1, a smooth ramp about 4 and runs one way.
 	#[test]
 	fn grain_of_noise_and_ramp() {
@@ -548,6 +566,34 @@ const SMOOTH_STEP: f32 = 4.0;
 const DIR_MAX: f32 = 3.0;
 /// Glow-bright: a mean channel at least this (R&C1 leaves at most 160; Rilgar's yellow tubes 203, Kalebo's 182).
 const GLOW_MEAN: f32 = 180.0;
+
+/// [b126 Q10b] A ground texture of a level with terrain fragments (R&C1) outside the swamp that may carry blades (rac-rs#105: blades on
+/// Rilgar's slime pipe and planks): not glow-bright (`GLOW_MEAN`: Rilgar's yellow-green slime 36 / 77 at 203 / 213, R&C1 grass at most
+/// 171) and not hard-edged with a grain that runs one way (wood planks, panel rails and light strips: Rilgar 19 line 6.4 dir 2.52,
+/// Veldin 62 / Veldin 2 39 line 13.5 dir 3.60, level 17's light panel 65 line 22.4 dir 3.95; every other planted R&C1 ground texture
+/// with a line of 4 or more has dir at most 1.63). Census numbers: b126/handoff_Q10b.md.
+pub(super) fn fragment_ground_like(t: &Texture, mean: [f32; 3]) -> bool {
+	let (step, flat, line) = detail(t);
+	fragment_ground_measures(mean, step, flat, line, grain(t).1)
+}
+
+/// [b127 G] Also a grey-green or bluish texture (blue at least `GROUND_BLUE_MAX` of green: Veldin's metal pads 65 / 66 / 67, Quartu's
+/// grey stone 141 / 142, Kerwan's road and grate, Gemlik's teal glass; real grass sits at 0.4 - 0.78) and a featureless one (no grain and
+/// all flat: level 17's smooth glowing light panel 81, step 0.2) carry no blades.
+///
+/// `fragment_ground_like` on the measures: the mean opaque colour (bytes), `detail()` and `grain().1`.
+pub(super) fn fragment_ground_measures(mean: [f32; 3], step: f32, flat: f32, line: f32, dir: f32) -> bool {
+	mean.iter().cloned().fold(0.0, f32::max) < GLOW_MEAN
+		&& !(line >= LINE_MAX && dir >= GROUND_DIR_MAX)
+		&& mean[2] < GROUND_BLUE_MAX * mean[1].max(1.0)
+		&& !(step < FEATURELESS_STEP && flat > FEATURELESS_FLAT)
+}
+
+/// Blue over green at which a R&C1 ground texture is no longer earthy (R&C1 grass at most 0.783 (Novalis 10); the pads 0.83 - 0.84).
+const GROUND_BLUE_MAX: f32 = 0.80;
+
+/// One-way grain of a hard-edged ground texture (see `fragment_ground_like`).
+const GROUND_DIR_MAX: f32 = 2.2;
 
 /// [b85 F] A ground texture of a swamp level with terrain fragments (R&C1 Umbris) that may carry the swamp plants: no hard edges, some
 /// grain and no shading that runs one way (rac-rs#123: blades on Umbris' metal ledges and plates). The colour is the shade's business

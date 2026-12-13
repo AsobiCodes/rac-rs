@@ -14,12 +14,15 @@ pub enum Cap {
 	Esc,
 	Backspace,
 	Space,
+	/// The Tab key (a page's second action).
+	Tab,
 }
 
 // Not retail text: the key names as the five languages' keyboards and manuals print them.
 const ENTER: T5 = ["Enter", "Entr\u{e9}e", "Enter", "Intro", "Invio"];
 const ESC: T5 = ["Esc", "\u{c9}chap", "Esc", "Esc", "Esc"];
 const BACKSPACE: T5 = ["Backspace", "Retour arri\u{e8}re", "R\u{fc}cktaste", "Retroceso", "Backspace"];
+const TAB: T5 = ["Tab", "Tab", "Tab", "Tab", "Tab"];
 const SPACE: T5 = ["Space", "Espace", "Leertaste", "Espacio", "Spazio"];
 
 /// Set-1 scan codes of the physical Q and E keys.
@@ -90,6 +93,7 @@ pub fn name_in(c: Cap, lang: usize) -> &'static str {
 		Cap::Esc => &ESC,
 		Cap::Backspace => &BACKSPACE,
 		Cap::Space => &SPACE,
+		Cap::Tab => &TAB,
 	};
 	pick(t, lang)
 }

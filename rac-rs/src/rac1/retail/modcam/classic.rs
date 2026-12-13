@@ -101,7 +101,7 @@ pub(super) fn drives(st: &St) -> bool {
 /// `step`'s verdict for this field: why retail's camera runs (None = the modern camera drives). Camera Classic borrows it while
 /// the strafe aim is held on flat ground (the aim mode's own terms, `step`).
 pub(super) fn why(c: &mut Cpu, lv: &Lv, rec: u32, st: &St) -> Option<String> {
-	let form = c.mem.rd8(BODY_FORM);
+	let form = c.mem.rd8(crate::retail::disc::va(BODY_FORM));
 	RATCHET.store(form == 0, Ordering::Relaxed);
 	let borrow = !st.active && aim_mode(st.inp.aim, crate::retail::pcext::strafe_on(), Frame::carry(FLAT.a, hero_up(c, lv)).0.flat(), form);
 	let was = BORROW.swap(borrow, Ordering::Relaxed);

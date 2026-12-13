@@ -418,6 +418,82 @@ fn the_hint_names_f6_only_while_it_opens_the_list_and_says_when_cheated() {
 	assert!(CHEAT_LINE.is_ascii() && CHEAT_LINE.contains("OFF") && CHEAT_LINE.contains("DEBUG"));
 }
 
+fn qbits(q: &[crate::overlay::Quad]) -> Vec<u32> {
+	q.iter().flat_map(|q| [q.tex as u32].into_iter().chain(q.rect.iter().chain(&q.uv).chain(&q.colour).chain([&q.angle]).map(|f| f.to_bits())).chain([q.corners.is_some() as u32])).collect()
+}
+
+/// Puts `words::lang()` back to the pack's own at the end of a test, also when it fails.
+struct LangGuard;
+impl Drop for LangGuard {
+	fn drop(&mut self) {
+		super::words::set_test_lang(None);
+	}
+}
+
+/// [b20 B3] The PAL-language path of the HUD pass: `hint_of` draws exactly the hint rect + the glyphs of `hint_text_in(lang)` for each of the 5
+/// languages, and no two languages draw the same picture.
+#[test]
+fn the_hint_is_drawn_in_each_pal_language() {
+	use super::screen::{hint_of, hint_text_in};
+	use super::toast::scale;
+	use crate::overlay::{self, ui_text::Texts};
+	let _g = LangGuard;
+	let (w, h) = (1920.0, 1080.0);
+	let facts = (3, 35, false, super::CheatCause::Debug);
+	let mut seen: Vec<Vec<u32>> = Vec::new();
+	for lang in 0..5 {
+		super::words::set_test_lang(Some(lang));
+		let mut out = Vec::new();
+		hint_of(&mut out, w, h, facts, &mut Texts::with(false, w, h));
+		let s = hint_text_in(lang, 3, 35, false, super::CheatCause::Debug);
+		let (k, size) = (scale(h), 14.0 * scale(h));
+		let tw = overlay::text_width(&s, size);
+		let mut want = Vec::new();
+		overlay::rect(&mut want, [w * 0.5 - tw * 0.5 - 8.0 * k, h - size - 26.0 * k, tw + 16.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, super::screen::HINT_BACK]);
+		overlay::text(&mut want, &s, w * 0.5 - tw * 0.5, h - size - 21.0 * k, size, [1.0, 1.0, 1.0, 0.9]);
+		assert_eq!(qbits(&out), qbits(&want), "lang {lang}: {s}");
+		assert!(out.len() > 5);
+		seen.push(qbits(&out));
+	}
+	for i in 0..5 {
+		for j in i + 1..5 {
+			assert_ne!(seen[i], seen[j], "languages {i} and {j} draw the same hint");
+		}
+	}
+}
+
+/// [b20 B3] `list_of` per PAL language: header, footer and the cheat line are the language's words (read from the UI-text sink), and the
+/// picture of the glyph path differs from language to language.
+#[test]
+fn the_list_is_drawn_in_each_pal_language() {
+	use super::screen::list_of;
+	use crate::overlay::ui_text::Texts;
+	let _g = LangGuard;
+	let _s = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+	let p: &'static AchPack = Box::leak(Box::new(pack()));
+	let hb = Hub { pack: p, store: Store::new(p), path: tmp("list_lang"), queue: VecDeque::new(), last_save: None, dirty: false, unreadable: true };
+	let (w, h) = (1920.0, 1080.0);
+	let mut seen: Vec<Vec<u32>> = Vec::new();
+	for lang in 0..5 {
+		super::words::set_test_lang(Some(lang));
+		let (mut out, mut t) = (Vec::new(), Texts::with(true, w, h));
+		list_of(&mut out, w, h, &hb, Some(super::CheatCause::Debug), &mut t);
+		let texts: Vec<&str> = t.lines().iter().map(|l| l.text.as_str()).collect();
+		assert!(texts.contains(&{ let (g, a) = hb.store.counts(); super::words::header(g, a, if a > 0 { g * 100 / a } else { 0 }, lang) }.as_str()), "lang {lang} header in {texts:?}");
+		assert!(texts.contains(&super::words::footer(lang)), "lang {lang} footer");
+		assert!(texts.contains(&super::words::cheat_line(super::CheatCause::Debug, lang)) || lang == 0, "lang {lang} cheat line");
+		assert!(texts.iter().any(|l| *l == super::words::status_word(false, lang)), "lang {lang} status word in {texts:?}");
+		let (mut glyphs, mut off) = (Vec::new(), Texts::with(false, w, h));
+		list_of(&mut glyphs, w, h, &hb, Some(super::CheatCause::Debug), &mut off);
+		seen.push(qbits(&glyphs));
+	}
+	for i in 0..5 {
+		for j in i + 1..5 {
+			assert_ne!(seen[i], seen[j], "languages {i} and {j} draw the same list");
+		}
+	}
+}
+
 /// B16: the longest name wraps to two lines at a space, readable (floor 14 px per 1080 lines), instead of shrinking to 9 px.
 #[test]
 fn a_long_pop_up_name_wraps_at_a_space_and_stays_readable() {
@@ -530,6 +606,7 @@ fn a_hosted_list_leaves_keys_pad_and_picture_to_the_page() {
 	use super::screen::{close, draw_in, is_open, key_in, open, pad_in};
 	use winit::keyboard::KeyCode as K;
 	let _g = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+	let _u = crate::overlay::ui_text::test_lock(); // draw_in reads the UI pass's scene flag
 	let p: &'static AchPack = Box::leak(Box::new(pack()));
 	*hub() = Some(Hub { pack: p, store: Store::new(p), path: tmp("hosted"), queue: VecDeque::new(), last_save: None, dirty: false, unreadable: true });
 	let quads = || {
@@ -631,4 +708,155 @@ fn a_newer_version_file_is_kept() {
 	assert_eq!(s.load(&path), Loaded::Read);
 	assert!(path.with_extension("json.broken").exists());
 	let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// [b22 T] The hint's plate is dark enough that white text keeps a contrast of at least 4.5:1 over the brightest chrome metal (white).
+#[test]
+fn the_hint_plate_keeps_text_readable_on_light_metal() {
+	let back = 1.0 - super::screen::HINT_BACK; // white metal under the black plate
+	let lum = |v: f32| v;
+	let ratio = (lum(0.9) + 0.05) / (lum(back) + 0.05);
+	assert!(ratio >= 4.5, "contrast {ratio}");
+}
+
+/// [b23 T1] The hint badge sits ABOVE a page's chrome: with a page scene up, its plate is a UI-pass box that comes BEFORE its text in
+/// the UI pass's list (the HUD pass lies under the page, so a plate there was hidden: Modern 2.0 bottom chrome). Without a page the
+/// plate stays an overlay quad and the PAL / USA quads are unchanged. Fails for the old order (plate in the HUD pass, text above).
+#[test]
+fn the_hint_plate_is_drawn_between_the_page_chrome_and_the_text() {
+	use super::screen::hint_of;
+	use crate::overlay::ui_text::{self, Slot, Texts};
+	use crate::ui::prim::Prim;
+	let _g = LangGuard;
+	let _s = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+	let _u = ui_text::test_lock();
+	let (w, h) = (1920.0, 1080.0);
+	let facts = (6, 35, false, super::CheatCause::None);
+	ui_text::take((1920, 1080)); // the UI pass is linked
+	let (mut out, mut t) = (Vec::new(), Texts::on_top_with(true, w, h)); // the page flag is given: no test writes the scene flag
+	hint_of(&mut out, w, h, facts, &mut t);
+	assert!(out.is_empty(), "no HUD-pass quad under the page's chrome: {} quads", out.len());
+	assert_eq!(t.plates().len(), 1);
+	assert!((t.plates()[0].colour[3] - super::screen::HINT_BACK).abs() < 1e-6);
+	assert_eq!(t.lines().len(), 1, "the text goes to the UI pass in the same slot (every language)");
+	t.commit(Slot::Hint);
+	let list = ui_text::take((1920, 1080));
+	let plate = list.iter().position(|p| matches!(p, Prim::RRect { fill, .. } if fill.a > 200 && fill.r == 0));
+	let text = list.iter().position(|p| matches!(p, Prim::Text(r) if r.text.contains("ACHIEVEMENTS")));
+	assert!(plate.is_some() && text.is_some() && plate < text, "plate {plate:?} before text {text:?}");
+	ui_text::clear(Slot::Hint);
+	// No page: the plate is the overlay quad again (PAL / USA draw the old HUD pass quads).
+	let (mut out, mut t) = (Vec::new(), Texts::on_top_with(false, w, h));
+	hint_of(&mut out, w, h, facts, &mut t);
+	assert!(t.plates().is_empty() && t.lines().is_empty() && out.len() > 5, "HUD path: {} quads", out.len());
+	assert!((out[0].colour[3] - super::screen::HINT_BACK).abs() < 1e-6, "the plate is the first quad");
+}
+
+/// [b24 H] The badge's slot lifetime: with a page up it lives in the UI pass (slot Hint); the first frame without the page (the game
+/// stays paused) puts the HUD quads back AND empties the slot, so the next UI pass holds no second badge; opening the list empties
+/// it too. The badge goes over a page only on Modern 2.0 and only with a pause page up (`badge_over_page`).
+#[test]
+fn the_hint_slot_is_empty_the_frame_after_its_page_closes() {
+	use super::screen::hint_with;
+	use crate::overlay::ui_text::{self, Slot};
+	use crate::ui::prim::Prim;
+	let _g = LangGuard;
+	let _s = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+	let _u = ui_text::test_lock();
+	let (w, h) = (1920.0, 1080.0);
+	let facts = (6, 35, false, super::CheatCause::None);
+	let badge = |list: &[Prim]| list.iter().any(|p| matches!(p, Prim::Text(r) if r.text.contains("ACHIEVEMENTS")));
+	ui_text::take((1920, 1080)); // linked
+	ui_text::clear(Slot::Hint);
+	let mut out = Vec::new();
+	hint_with(&mut out, w, h, facts, true, true);
+	assert!(out.is_empty() && badge(&ui_text::take((1920, 1080))), "page up: the badge is in the UI pass");
+	hint_with(&mut out, w, h, facts, false, false); // the page ended, the game stays paused
+	assert!(out.len() > 5, "the HUD badge is back");
+	assert!(!badge(&ui_text::take((1920, 1080))), "and the UI pass holds none: never two badges");
+	// Another UI page (Modern 1.0): the HUD plate, the text left of the footer, never centred over it.
+	let mut o2 = Vec::new();
+	hint_with(&mut o2, w, h, facts, false, true);
+	assert!(o2.iter().all(|q| q.rect[0] < w * 0.25), "left end of the bottom row");
+	hint_with(&mut o2, w, h, facts, false, false);
+	// The skin and the page kind: no pause page / not Modern 2.0 = the HUD look.
+	ui_text::note_scene(true);
+	ui_text::note_pause_page(true);
+	assert!(crate::ui::skin::scoped(crate::ui::skin::Skin::V2, ui_text::badge_over_page));
+	assert!(!crate::ui::skin::scoped(crate::ui::skin::Skin::V1, ui_text::badge_over_page), "Modern 1.0 / Original keep the old look");
+	ui_text::note_pause_page(false);
+	assert!(!crate::ui::skin::scoped(crate::ui::skin::Skin::V2, ui_text::badge_over_page), "vendor, Galactic Map: no badge over them");
+	ui_text::note_scene(false);
+}
+
+/// [b25 P m3] The badge frame by frame through `draw_in`, with the flags as the game and the UI pass write them (`note_scene(true)`
+/// from `UiGpu::set_scene` before the HUD pass, `note_pause_page` from the game, `note_scene(false)` when `take_prims` drains the
+/// queue): a Modern 2.0 pause page up = plate and text in the UI pass, no HUD quad; the page closed, still paused = the centred HUD
+/// badge and an empty slot; another page (no pause page) or Modern 1.0 = the HUD badge left of the footer; the list open = the list,
+/// no badge; the unavailable `draw` empties the slot. Japanese disc: no page = the plate is the one HUD quad and the text a UI line;
+/// a pause page = both in the UI pass. Fails for a badge one frame behind its page (b24 review n1) or a slot left behind.
+#[test]
+fn the_badge_follows_its_page_frame_by_frame() {
+	use super::screen::{close, draw, draw_in, open};
+	use crate::overlay::ui_text::{self, Slot};
+	use crate::ui::prim::Prim;
+	use crate::ui::skin::{scoped, Skin};
+	let _g = LangGuard;
+	let _s = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+	let _u = ui_text::test_lock();
+	let (w, h) = (1920.0, 1080.0);
+	let p: &'static AchPack = Box::leak(Box::new(pack()));
+	*hub() = Some(Hub { pack: p, store: Store::new(p), path: tmp("badge_frames"), queue: VecDeque::new(), last_save: None, dirty: false, unreadable: true });
+	set_hosted(false);
+	close();
+	ui_text::take((1920, 1080)); // the UI pass is linked
+	ui_text::clear(Slot::Hint);
+	// One display frame: the page flags, the HUD pass (paused), then the UI pass's list of the same frame.
+	let frame = |scene: bool, pause: bool, skin: Skin| {
+		ui_text::note_scene(scene);
+		ui_text::note_pause_page(pause);
+		let mut out = Vec::new();
+		scoped(skin, || draw_in(&mut out, w, h, true));
+		let list = ui_text::take((1920, 1080));
+		ui_text::note_scene(false); // `take_prims` drained the queue
+		(out, list)
+	};
+	let badge = |l: &[Prim]| l.iter().any(|p| matches!(p, Prim::Text(r) if r.text.contains("ACHIEVEMENTS")));
+	let plate = |l: &[Prim]| l.iter().any(|p| matches!(p, Prim::RRect { fill, .. } if fill.a > 200 && fill.r == 0));
+	let (out, list) = frame(true, true, Skin::V2);
+	assert!(out.is_empty() && badge(&list) && plate(&list), "pause page up: plate + text in the UI pass, {} HUD quads", out.len());
+	let (out, list) = frame(false, false, Skin::V2);
+	assert!(out.len() > 5 && !badge(&list) && !plate(&list), "page closed, still paused: the HUD badge, the slot empty");
+	let mid = out[0].rect[0] + out[0].rect[2] * 0.5;
+	assert!((mid - w * 0.5).abs() < 1.0, "centred without a page: plate middle {mid}");
+	let (out, list) = frame(true, false, Skin::V2);
+	assert!(!badge(&list) && out.len() > 5 && out.iter().all(|q| q.rect[0] < w * 0.25), "another page: the HUD badge left of its footer");
+	let (out, list) = frame(true, true, Skin::V1);
+	assert!(!badge(&list) && out.len() > 5 && out.iter().all(|q| q.rect[0] < w * 0.25), "Modern 1.0 pause page: the HUD look, left");
+	let (_, list) = frame(true, true, Skin::V2);
+	assert!(badge(&list), "the badge over the page again");
+	open();
+	let (out, list) = frame(true, true, Skin::V2);
+	assert!(!out.is_empty() && !badge(&list), "the open list replaces the badge: {} list quads", out.len());
+	close();
+	frame(true, true, Skin::V2);
+	if !super::available() {
+		// No pack in the engine tests: `draw` takes the game-without-a-list branch, which empties the slots.
+		let mut out = Vec::new();
+		draw(&mut out, w, h, true);
+		assert!(out.is_empty() && !badge(&ui_text::take((1920, 1080))), "no game list: no badge left in the UI pass");
+	}
+	// Japanese disc: the UI font draws the text in every case; the plate joins it only over a pause page.
+	let ja = std::sync::Arc::new(crate::ui::ja::Table::from_tsvs(&[crate::ui::ja::ENGINE_TSV]));
+	crate::ui::ja::scoped_table(ja, || {
+		let word = |l: &[Prim]| l.iter().any(|p| matches!(p, Prim::Text(r) if r.text.contains("\u{3058}\u{3063}\u{305b}\u{304d}")));
+		let (out, list) = frame(false, false, Skin::V2);
+		assert!(out.len() == 1 && word(&list) && !plate(&list), "no page: the HUD plate, the UI line; {} HUD quads", out.len());
+		let (out, list) = frame(true, true, Skin::V2);
+		assert!(out.is_empty() && word(&list) && plate(&list), "pause page: plate and text in the UI pass, {} HUD quads", out.len());
+	});
+	ui_text::note_pause_page(false);
+	ui_text::clear(Slot::Hint);
+	ui_text::clear(Slot::Ach);
+	*hub() = None;
 }

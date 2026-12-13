@@ -7,7 +7,7 @@
 //! A field that is not an overlay field (the title and menus before the world: the software GS's whole picture) only keeps the
 //! GPU's local memory up to date (`no_draw`); a field of an overlay window whose sharp picture is off does the same.
 use super::{draw::gpu, hd_target, Gs, Hd, Overlay, Vtx};
-use crate::gsfull::overlay::{hud_at, is_fx, last_world_seg, OvlField};
+use crate::gsfull::overlay::{hud_at, is_fx, last_world, OvlField};
 
 /// R&C2 routing state of the capture (`Gs::rc2`).
 #[derive(Default)]
@@ -96,6 +96,9 @@ impl Gs {
     /// samples the HUD buffer itself is a screen effect over the 3D picture that the native picture does not have.
     fn rc2_skip(&self, at: u64) -> bool {
         let c = ((at >> 9) & 1) as usize;
+        if self.rc2.hud && crate::gsfull::zlayer::is_depth_repack(at, self.r[0x4c + c], self.r[6 + c], self.r[0x4e + c]) {
+            return true;
+        }
         if let Some(fb) = self.rc2.last.filter(|_| !self.rc2.hud) {
             if (self.r[0x4c + c] & 0x1ff) as u32 * 32 == fb {
                 return true;
@@ -131,7 +134,7 @@ impl Gs {
             self.gpu_fill(gpu::CUR);
             self.cur.rows = rows;
         }
-        let (last1, t0) = (last_world_seg(&f.segs), self.prof.is_some().then(std::time::Instant::now));
+        let (last1, t0) = (last_world(of), self.prof.is_some().then(std::time::Instant::now));
         for (i, seg) in f.segs.iter().enumerate() {
             (self.rc2.fx, self.rc2.path) = (is_fx(seg), seg.1);
             let end = f.segs.get(i + 1).map_or(f.qs.len(), |s| s.0 as usize);

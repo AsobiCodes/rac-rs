@@ -19,6 +19,8 @@ pub(in crate::retail::pcext) fn reset_globals() {
 	rac_engine::viewer::upscale_choice::init(&opts);
 	rac_engine::detail_option::init(&opts); // [b104 BM-1] a preset test leaves Surface detail at its level; the Preset row checks it
 	rac_engine::snow_option::init(&opts); // [b91] a preset test leaves Snow & sand at its level; the Preset row now checks it
+	rac_engine::lava_option::init(&opts); // [b133 FX] Lava and Weapon effects are in the preset compare too
+	rac_engine::wfx_option::init(&opts);
 }
 
 /// The test lock, and `reset_globals` when the test ends (also when it panics).

@@ -5,7 +5,8 @@
 //! that follows the focus with a scroll bar, and in a cheated session (Debug mode) a banner card first over the full list. The engine
 //! hands the rows (`achievements::list_view`), the words are this pack's (5 languages). Pure: facts in, `Built` out; the input and the
 //! card texts' prims are `pause_host/ach.rs`, the HUD list stays the Classic style's (and the fallback when the UI pipes are refused).
-use super::pause::{branch, header, tabs, Built, Facts};
+use super::pause::{header, tab_words, tabs, Built, Facts};
+use rac_engine::ui::kit::pause_tabs::{self, Extra as ExtraTab};
 use super::title::{word, BACK};
 use crate::achievements::{ListView, RowView};
 use crate::achievements::Grade;
@@ -113,13 +114,17 @@ fn card_of(i: usize, r: &RowView, lang: usize) -> AchCard {
 	AchCard { index: i, name, desc, grade: r.grade.colour(), unlocked: r.unlocked, prog: (!r.unlocked && r.max > 0 && !r.masked).then(|| (r.progress as f32 / r.max as f32).clamp(0.0, 1.0)) }
 }
 
-/// The page for the open list. `f.view.page` is the pause page under it (its tab stays marked).
+/// The page for the open list. `f.view.page` is the pause page to return to when the list closes.
 pub fn build(f: &Facts, a: &AchFacts) -> Built {
 	let page = f.view.page;
 	let lang = f.lang;
-	let (tab_list, _, goodies) = tabs(f).unwrap_or_default();
-	let sel_tab = branch(page);
-	let menu: Vec<MenuButton> = tab_list.iter().enumerate().map(|(i, t)| MenuButton { text: t.text.clone(), selected: Some(i) == sel_tab, live: false }).collect();
+	let (words, goodies) = match tabs(f) {
+		Some((list, _, goodies)) => (list.into_iter().map(|t| t.text).collect(), goodies),
+		None => (tab_words(f.text, f.lang, f.goodies), f.goodies),
+	};
+	let map_tab = words.len() - 1;
+	let mut menu = words.into_iter().map(|text| MenuButton { text, selected: false, live: false }).collect();
+	pause_tabs::append(&mut menu, f.lang, Some(ExtraTab::Achievements), false);
 	let v = &a.view;
 	let banner = v.cheated.then(|| word(&BANNER, lang).to_string());
 	let shown = CARDS - usize::from(banner.is_some());
@@ -141,7 +146,7 @@ pub fn build(f: &Facts, a: &AchFacts) -> Built {
 	let screen = PageScreen { menu, panel, dialog: None, hints, device: f.device, glyphs: f.glyphs, shell: Some(header(f)), footer: String::new(), ..Default::default() }; // no footer: the page under the list's is not this page's (R22 m3)
 	let n_items = cards.len() + usize::from(banner.is_some());
 	Built {
-		menu: vec![None; tab_list.len()],
+		menu: vec![None; screen.menu.len()],
 		items: vec![None; n_items],
 		buttons: Vec::new(),
 		screen,
@@ -151,7 +156,7 @@ pub fn build(f: &Facts, a: &AchFacts) -> Built {
 		goodies,
 		grid: None,
 		ach: Some(AchBuilt { n, first, focus, page: shown, banner, cards }),
-		map_tab: tab_list.len().saturating_sub(1),
+		map_tab,
 		keys: None,
 	}
 }

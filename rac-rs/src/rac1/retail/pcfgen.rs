@@ -34,7 +34,8 @@ static LABEL: T5 = [b"Frame Generation", b"G\x8cn\x8cration d'images", b"Frame-G
 static OFF: T5 = [b"Off", b"Non", b"Aus", b"No", b"No"];
 /// The row while the Upscaler is Off (lane fglive). [I] wording, native review wanted.
 #[rustfmt::skip]
-pub(super) static NEEDS_UPSCALER: T5 = [b"Needs an upscaler", b"Mise \x85 l'\x8cch. requise", b"Hochskalierung n\x9ftig", b"Requiere escalado", b"Richiede upscaling"];
+// [b22 A] French was "Mise \x85 l'\x8cch. requise": 25 bytes in the cell with "< >", past the 22 of the widest cell (pcctl `VALUE_MAX`); now 19. German "Hochskalierung n\x9ftig" was 24 (found by the new fit test), now 21.
+pub(super) static NEEDS_UPSCALER: T5 = [b"Needs an upscaler", b"\x8cchelle requise", b"Skalierung n\x9ftig", b"Requiere escalado", b"Richiede upscaling"];
 /// The row with no value but Off this PC can run.
 #[rustfmt::skip]
 pub(super) static NOT_AVAILABLE: T5 = [b"Not available", b"Indisponible", b"Nicht vorhanden", b"No disponible", b"Non disponibile"];

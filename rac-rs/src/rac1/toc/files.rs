@@ -140,6 +140,16 @@ const FONT_TABLES: [u32; 3] = [0x1defd0, 0x1df370, 0x1df710];
 
 const GLYPHS: usize = 232;
 
+/// The boot executable's file name on each disc and how far its glyph tables sit above PAL's `FONT_TABLES`: USA +0x80; Japan
+/// (SCPS-15037 v1.02) +0x200 [C: rc1/tools/font_jp.py, the three PAL tables byte-identical at 0x1df1d0 / 0x1df570 / 0x1df910].
+/// Without the Japan row the title had no font, so no art (`frontend::Art` needs one) and no menu at all (J1Y).
+const BOOT_ELFS: [(&[u8], u32); 3] = [(b"SCES_509.16", 0), (b"SCUS_971.99", 0x80), (b"SCPS_150.37", 0x200)];
+
+/// The glyph-table shift of a root directory entry's name, or None for any other file.
+fn boot_shift(name: &[u8]) -> Option<u32> {
+	BOOT_ELFS.iter().find(|(n, _)| name.starts_with(n)).map(|&(_, s)| s)
+}
+
 /// Read the boot ELF off the disc's ISO9660 root and parse the three glyph tables.
 pub fn font_glyph_tables(disc: &mut Disc) -> R<Vec<Vec<Glyph>>> {
 	let pvd = disc.read_sectors(16, 1).map_err(|e| e.to_string())?;
@@ -155,8 +165,8 @@ pub fn font_glyph_tables(disc: &mut Disc) -> R<Vec<Vec<Glyph>>> {
 		}
 		let nl = dir[at + 32] as usize;
 		let name = &dir[at + 33..at + 33 + nl];
-		if name.starts_with(b"SCES_509.16") || name.starts_with(b"SCUS_971.99") {
-			file = Some((u32_at(&dir, at + 2)? as u64, u32_at(&dir, at + 10)? as usize, if name.starts_with(b"SCUS") { 0x80 } else { 0 }));
+		if let Some(shift) = boot_shift(name) {
+			file = Some((u32_at(&dir, at + 2)? as u64, u32_at(&dir, at + 10)? as usize, shift));
 			break;
 		}
 		at += len;
@@ -183,4 +193,35 @@ pub fn font_glyph_tables(disc: &mut Disc) -> R<Vec<Vec<Glyph>>> {
 		);
 	}
 	Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::boot_shift;
+
+	#[test]
+	fn boot_executable_names_give_the_glyph_table_shift_per_disc() {
+		assert_eq!(boot_shift(b"SCES_509.16;1"), Some(0));
+		assert_eq!(boot_shift(b"SCUS_971.99;1"), Some(0x80));
+		assert_eq!(boot_shift(b"SCPS_150.37;1"), Some(0x200));
+		assert_eq!(boot_shift(b"SYSTEM.CNF;1"), None);
+		assert_eq!(boot_shift(b"IOPRP243.IMG;1"), None);
+	}
+
+	/// The Japan disc's glyph tables (+0x200) are PAL's, entry for entry (J1Y; skipped where either image is missing).
+	#[test]
+	fn japan_glyph_tables_read_and_equal_pal() {
+		let jp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../disc/rc1_jp.iso");
+		let pal = "./Ratchet & Clank (Europe) (En,Fr,De,Es,It) (v1.00).iso";
+		if !std::path::Path::new(jp).is_file() || !std::path::Path::new(pal).is_file() {
+			return;
+		}
+		let read = |p: &str| -> Vec<Vec<(u16, u16, i16, i16)>> {
+			let mut d = crate::iso::Disc::open(std::path::Path::new(p)).unwrap();
+			super::font_glyph_tables(&mut d).unwrap().iter().map(|t| t.iter().map(|g| (g.u, g.v, g.dy, g.adv)).collect()).collect()
+		};
+		let (j, p) = (read(jp), read(pal));
+		assert_eq!(j.len(), 3);
+		assert_eq!(j, p);
+	}
 }

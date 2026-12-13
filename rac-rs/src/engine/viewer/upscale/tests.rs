@@ -162,7 +162,7 @@ fn a_reset_frame_has_no_motion() {
 	let u = motion_uniforms(&cur, &cur, &cur, SIZE, [0.0; 2], true);
 	assert_eq!(u.misc[1], 1.0);
 	assert_eq!(u.prev, u.cur);
-	assert_eq!(std::mem::size_of::<MotionUniforms>(), 416, "motion.wgsl U is 6 mat4 + 2 vec4");
+	assert_eq!(std::mem::size_of::<MotionUniforms>(), 624, "motion.wgsl U is 6 mat4 + 2 vec4 + 13 vec4 (b134 MV lava rows)");
 }
 
 #[test]

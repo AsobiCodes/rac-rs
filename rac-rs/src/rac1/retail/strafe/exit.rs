@@ -50,11 +50,11 @@ pub(super) fn upper_step(u: f32, dd: f32, aim: bool, was_aim: bool, cut: bool) -
 /// without one); keeps `s.drawn` current and steps the offset. `aim` = the strafe aim is in force this field; `s.was_aim` must
 /// still hold last field's.
 pub(super) fn field(s: &mut S, m: &ee_oracle::Machine, aim: bool) -> (u32, f32, f32) {
-	let moby = m.rd32(HERO_MOBY) & 0x01ff_ffff;
+	let moby = m.rd32(crate::retail::disc::va(HERO_MOBY)) & 0x01ff_ffff;
 	let drawn = if moby != 0 { m.rdf(moby + 0x48) } else { 0.0 };
 	let dd = if s.have_drawn && moby != 0 { wrap(drawn - s.drawn) } else { 0.0 };
 	(s.drawn, s.have_drawn) = (drawn, moby != 0);
-	let pos = [m.rdf(HERO_POS), m.rdf(HERO_POS + 4), m.rdf(HERO_POS + 8)];
+	let pos = [m.rdf(crate::retail::disc::va(HERO_POS)), m.rdf(crate::retail::disc::va(HERO_POS) + 4), m.rdf(crate::retail::disc::va(HERO_POS) + 8)];
 	let level = m.level() as u32;
 	let e = s.ex;
 	let jump = e.have && (0..3).map(|k| (pos[k] - e.pos[k]).powi(2)).sum::<f32>() > TELEPORT * TELEPORT;
@@ -63,9 +63,9 @@ pub(super) fn field(s: &mut S, m: &ee_oracle::Machine, aim: bool) -> (u32, f32, 
 		|| moby != e.moby
 		|| level != e.level
 		|| jump
-		|| m.rd8(BODY_FORM) != 0
+		|| m.rd8(crate::retail::disc::va(BODY_FORM)) != 0
 		|| m.rd32(va(GAME_MODE)) != 0
-		|| !FREE_STATES.contains(&m.rd32(HERO_STATE));
+		|| !FREE_STATES.contains(&m.rd32(crate::retail::disc::va(HERO_STATE)));
 	s.ex = Exit { upper: upper_step(e.upper, dd, aim, s.was_aim, cut), moby, level, pos, have: true };
 	(moby, drawn, dd)
 }

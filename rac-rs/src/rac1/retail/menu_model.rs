@@ -8,6 +8,7 @@ pub mod extra;
 pub mod pages;
 pub mod pcpage;
 pub mod text;
+pub mod text_jp;
 pub mod view;
 #[cfg(test)]
 mod tests;

@@ -7,6 +7,7 @@ use super::binding::Binding;
 use super::cabi::{Dll, Loader};
 use super::host::{self, HostState};
 use super::layout;
+use super::old_loader;
 use super::json::{self, Json};
 use super::Omni;
 use std::path::{Path, PathBuf};
@@ -65,8 +66,19 @@ pub fn is_native_manifest(j: &Json) -> bool {
 	j.get("plugin").is_some() || j.get("type").and_then(Json::str) == Some("native")
 }
 
+/// Under which key would OmniLoader file this folder? Every cheap rule of its `check_manifest` is mirrored in `manifest_check.rs` [b21 L];
+/// what cannot be mirrored is answered on the safe side for the old-loader refusal (`Key::Unclaimed` for an unsure script folder, [b22 A]).
+fn loader_key(j: &Json, root: &Path) -> super::manifest_check::Key {
+	super::manifest_check::key_of(j, root)
+}
+
 /// The mod folders under `dir`, in folder-name order.
 pub fn find_mods(dir: &Path) -> Vec<ModDir> {
+	find_mods_checked(dir).into_iter().map(|(m, _)| m).collect()
+}
+
+/// `find_mods` with, per folder, the key the loader files it under (`loader_key`).
+pub fn find_mods_checked(dir: &Path) -> Vec<(ModDir, super::manifest_check::Key)> {
 	let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
 	let mut out = Vec::new();
 	for e in rd.flatten() {
@@ -75,9 +87,10 @@ pub fn find_mods(dir: &Path) -> Vec<ModDir> {
 		let folder = e.file_name().to_string_lossy().into_owned();
 		let parsed = json::parse(&text).ok();
 		let id = parsed.as_ref().and_then(|j| j.get("id").and_then(Json::str).map(str::to_string)).unwrap_or_else(|| folder.clone());
-		out.push(ModDir { folder, id, native: parsed.as_ref().is_some_and(is_native_manifest) });
+		let key = parsed.as_ref().map_or(super::manifest_check::Key::Folder, |j| loader_key(j, &e.path()));
+		out.push((ModDir { folder, id, native: parsed.as_ref().is_some_and(is_native_manifest) }, key));
 	}
-	out.sort_by(|a, b| a.folder.cmp(&b.folder));
+	out.sort_by(|a, b| a.0.folder.cmp(&b.0.folder));
 	out
 }
 
@@ -120,7 +133,8 @@ pub fn start(ntsc: bool, c: &mut ee_oracle::cpu::Cpu) -> Option<Omni> {
 		return None;
 	}
 	let dir = mods_dir();
-	let found = find_mods(&dir);
+	let checked = find_mods_checked(&dir);
+	let found: Vec<ModDir> = checked.iter().map(|(m, _)| m.clone()).collect();
 	if found.is_empty() {
 		return None;
 	}
@@ -142,13 +156,40 @@ pub fn start(ntsc: bool, c: &mut ee_oracle::cpu::Cpu) -> Option<Omni> {
 	}
 	let native = found.iter().any(|m| m.native && plan.enabled.contains(&m.id));
 	let (disc, note) = layout::disc_string(&super::game::get().discs, ntsc, std::env::var("RAC_OMNI_DISC").ok().as_deref(), native);
-	if let Some(n) = note {
+	if let Some(n) = layout::note_for(super::game_ext::data_disc(ntsc), note) {
 		eprintln!("omni: {n}");
 	}
 	let _held = super::lock::enter();
 	let result = (|| -> Result<Omni, String> {
 		let dll = Dll::open(&path)?;
 		let text = binding_text();
+		// [J2E3] A disc whose native mods cannot run (R&C1 JP: no JP data map): every switched-on native mod is refused with the reason
+		// (the binding's `refuse_mods`, which the host and the loader both read); script mods load as usual.
+		let text = match super::game_ext::native_refusal().filter(|_| native) {
+			Some(why) => {
+				let ids: Vec<&str> = found.iter().filter(|m| m.native && plan.enabled.contains(&m.id)).map(|m| m.id.as_str()).collect();
+				ids.iter().for_each(|id| eprintln!("omni: native mod {id} {why}")); // the binding's wording: "<id> <reason>"
+				refuse_in_binding(&text, &ids, why)?
+			}
+			None => text,
+		};
+		// [b17 L, review b16 M1] A loader before ABI 1.9 serves native thunks / handles only on its loading thread: every switched-on native
+		// mod (hooking or not) would skip the game's code on the game thread and fault. Those are refused with the reason (old_loader.rs
+		// [b18 B m1]); script mods load. A 1.9 loader refuses nothing. (An id refused above keeps its first reason.)
+		old_loader::record(dll.minor(), &checked);
+		let old = old_loader::refused_ids(dll.minor(), &checked, &plan.enabled);
+		let text = if old.is_empty() {
+			text
+		} else {
+			eprintln!("{}", old_loader::log_line(dll.minor(), &dll.version(), &old));
+			let ids: Vec<&str> = old.iter().map(String::as_str).collect();
+			refuse_in_binding(&text, &ids, &old_loader::reason(dll.minor(), &dll.version()))?
+		};
+		// [JP gaps] a disc whose core data moves (R&C1 Japan): the pack maps the binding's absolute addresses once (game_ext::set_abs_map)
+		let text = match super::game_ext::abs_map() {
+			Some(f) => layout::map_abs(&text, f)?,
+			None => text,
+		};
 		let binding = Binding::parse(&text)?;
 		let state: &'static HostState = Box::leak(Box::new(HostState { binding, ntsc, disc }));
 		let h = host::make(state);
@@ -194,5 +235,46 @@ pub fn start(ntsc: bool, c: &mut ee_oracle::cpu::Cpu) -> Option<Omni> {
 			eprintln!("omni: mods are off: {e}");
 			None
 		}
+	}
+}
+
+/// [J2E3] The binding text with `ids` added to its top-level `refuse_mods` (id -> reason; created when missing). An id the binding already
+/// refuses keeps its own reason.
+pub fn refuse_in_binding(text: &str, ids: &[&str], why: &str) -> Result<String, String> {
+	let mut j = json::parse(text)?;
+	let Json::Obj(top) = &mut j else { return Err("the binding is not an object".into()) };
+	if !top.iter().any(|(k, _)| k == "refuse_mods") {
+		top.push(("refuse_mods".into(), Json::Obj(Vec::new())));
+	}
+	for (k, v) in top.iter_mut() {
+		if let ("refuse_mods", Json::Obj(r)) = (k.as_str(), v) {
+			for id in ids {
+				if !r.iter().any(|(k, _)| k == id) {
+					r.push((id.to_string(), Json::Str(why.to_string())));
+				}
+			}
+		}
+	}
+	Ok(j.to_text())
+}
+
+#[cfg(test)]
+mod refuse_tests {
+	use super::*;
+
+	/// [J2E3] The refused ids land in `refuse_mods` (created when missing), an existing reason stays, the rest of the text is kept.
+	#[test]
+	fn native_refusal_lands_in_refuse_mods() {
+		let t = refuse_in_binding(r#"{"game":"rac1"}"#, &["xbox-icons", "lock-strafe"], "no JP map").unwrap();
+		let j = json::parse(&t).unwrap();
+		let r = j.get("refuse_mods").expect("refuse_mods");
+		assert_eq!(r.get("xbox-icons").and_then(Json::str), Some("no JP map"));
+		assert_eq!(r.get("lock-strafe").and_then(Json::str), Some("no JP map"));
+		assert_eq!(j.get("game").and_then(Json::str), Some("rac1"));
+		let t2 = refuse_in_binding(r#"{"refuse_mods":{"difficulty":"own"}}"#, &["difficulty", "ammo-max"], "no JP map").unwrap();
+		let j2 = json::parse(&t2).unwrap();
+		let r2 = j2.get("refuse_mods").unwrap();
+		assert_eq!(r2.get("difficulty").and_then(Json::str), Some("own"));
+		assert_eq!(r2.get("ammo-max").and_then(Json::str), Some("no JP map"));
 	}
 }

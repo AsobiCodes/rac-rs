@@ -183,6 +183,6 @@ pub(super) fn build(f: &Facts, m: &dyn TextMeasure, k: &Knobs, page: Page, tab: 
 		crate::modern_menu::style::lead2::button(&mut out, EQUIP, true, f.device, f.glyphs, Symbol::Cross, &word);
 		EQUIP
 	});
-	let upgrade = chosen.filter(|c| c.owned && page == Page::Weapons && button.is_some()).map(|c| (c.id as u32, f.lang));
+	let upgrade = super::upgrade_of(page, chosen, button.is_some(), f.lang);
 	GridBuilt { prims: out, cells, targets, groups, hole, uv: uv_of(src), flat_sel, button, ring: None, upgrade }
 }

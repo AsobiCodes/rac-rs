@@ -91,6 +91,31 @@ impl ChopGuard {
         }
         ChopGuard { save }
     }
+
+    /// [PC] (speed, build 119) Puts back the MXCSR this guard saved until the returned `ChopLift` drops, then `CSR_CHOP`
+    /// again. For a cold call (a hardware access through the interpreter) inside a guard held across several VU macro
+    /// groups: that call runs under the thread's normal MXCSR, exactly as if the guard had ended before it.
+    #[inline]
+    pub fn lift(&self) -> ChopLift {
+        unsafe {
+            asm!("ldmxcsr dword ptr [{s}]", s = in(reg) &self.save as *const u32, options(nostack));
+        }
+        ChopLift(())
+    }
+}
+
+/// See `ChopGuard::lift`: restores `CSR_CHOP` on drop.
+#[must_use = "bind the lift (`let _h = g.lift();`): dropped at once it re-chops before the cold call"]
+pub struct ChopLift(());
+
+impl Drop for ChopLift {
+    #[inline]
+    fn drop(&mut self) {
+        let csr = CSR_CHOP;
+        unsafe {
+            asm!("ldmxcsr dword ptr [{c}]", c = in(reg) &csr as *const u32, options(nostack));
+        }
+    }
 }
 
 impl Drop for ChopGuard {
@@ -331,7 +356,7 @@ fn sqrtss_nc(a: f32) -> f32 {
     x
 }
 /// Needs a live `ChopGuard`; equals `div(a, b, CSR_CHOP)`.
-#[inline]
+#[inline(always)]
 pub fn div_nc(a: u32, b: u32) -> u32 {
     if b & 0x7f80_0000 == 0 {
         return ((a ^ b) & 0x8000_0000) | MAX;
@@ -339,7 +364,7 @@ pub fn div_nc(a: u32, b: u32) -> u32 {
     fout(divss_nc(fin(a), fin(b)))
 }
 /// Needs a live `ChopGuard`; equals `sqrt(b, CSR_CHOP)`.
-#[inline]
+#[inline(always)]
 pub fn sqrt_nc(b: u32) -> u32 {
     let v = b & 0x7fff_ffff;
     if v & 0x7f80_0000 == 0 {
@@ -348,7 +373,7 @@ pub fn sqrt_nc(b: u32) -> u32 {
     fout(sqrtss_nc(fin(v)))
 }
 /// Needs a live `ChopGuard`; equals `rsqrt(a, b, CSR_CHOP)`.
-#[inline]
+#[inline(always)]
 pub fn rsqrt_nc(a: u32, b: u32) -> u32 {
     div_nc(a, sqrt_nc(b))
 }
@@ -382,13 +407,119 @@ pub fn min(a: u32, b: u32) -> u32 {
 }
 
 // ---- VU lanes ----
+// [PC] (speed, b118 K4) `vin` / `vout` and the FAST ops on whole vectors (SSE2, branch-free): the per-lane `fin` /
+// `fout` (kept as `vin_ref` / `vout_ref`, the test oracle) were most of the host time of a recompiled COP2 macro op.
 #[inline(always)]
 pub fn vin(v: [u32; 4]) -> [f32; 4] {
-    [fin(v[0]), fin(v[1]), fin(v[2]), fin(v[3])]
+    unsafe { std::mem::transmute(clamp_v(ld(v))) }
 }
 #[inline(always)]
 pub fn vout(v: [f32; 4]) -> [u32; 4] {
+    unsafe { vstore(clamp_v(std::mem::transmute(v))) }
+}
+#[cfg(test)]
+pub fn vin_ref(v: [u32; 4]) -> [f32; 4] {
+    [fin(v[0]), fin(v[1]), fin(v[2]), fin(v[3])]
+}
+#[cfg(test)]
+pub fn vout_ref(v: [f32; 4]) -> [u32; 4] {
     [fout(v[0]), fout(v[1]), fout(v[2]), fout(v[3])]
+}
+#[inline(always)]
+unsafe fn ld(v: [u32; 4]) -> __m128i {
+    _mm_loadu_si128(v.as_ptr() as *const __m128i)
+}
+/// `fin` = `fout` on 4 lanes: exponent 255 -> sign | FLT_MAX, every other word unchanged. The exponent-255 words are
+/// exactly those whose magnitude (as a non-negative integer) is above 0x7f7fffff; for them v ^ (mag ^ MAX) = sign | MAX.
+#[inline(always)]
+unsafe fn clamp_v(v: __m128i) -> __m128i {
+    let mag = _mm_and_si128(v, _mm_set1_epi32(0x7fff_ffff));
+    let big = _mm_cmpgt_epi32(mag, _mm_set1_epi32(MAX as i32));
+    _mm_xor_si128(v, _mm_and_si128(big, _mm_xor_si128(mag, _mm_set1_epi32(MAX as i32))))
+}
+/// `fz` on 4 lanes: exponent 0 -> signed zero, else `clamp_v`.
+#[inline(always)]
+unsafe fn fz_v(v: __m128i) -> __m128i {
+    let z = _mm_cmpeq_epi32(_mm_and_si128(v, _mm_set1_epi32(0x7f80_0000)), _mm_setzero_si128());
+    sel(z, _mm_and_si128(v, _mm_set1_epi32(0x8000_0000u32 as i32)), clamp_v(v))
+}
+macro_rules! pv_nc {
+    ($name:ident, $ins:literal) => {
+        /// Needs a live `ChopGuard`.
+        #[inline(always)]
+        unsafe fn $name(a: __m128i, b: __m128i) -> __m128i {
+            let mut x = _mm_castsi128_ps(a);
+            asm!(concat!($ins, " {x}, {y}"), x = inout(xmm_reg) x, y = in(xmm_reg) _mm_castsi128_ps(b), options(nostack, nomem));
+            _mm_castps_si128(x)
+        }
+    };
+}
+pv_nc!(addv_nc, "addps");
+pv_nc!(subv_nc, "subps");
+pv_nc!(mulv_nc, "mulps");
+// FAST (a `ChopGuard` holds MXCSR at CSR_CHOP): the old form was `vout(op(vin(a), vin(b)))`. Rounding toward zero turns
+// an overflow into +-FLT_MAX (never inf), and finite operands give no NaN (no inf - inf, no 0 * inf), so that `vout`
+// is the identity and is skipped (as `vu0aot` and `hs_fast` already do); MADD / MSUB skip the `vin` of the finite
+// product the same way. Checked bit for bit against the old form under a guard (`fast_ops_match_scalar_form`).
+#[inline(always)]
+fn fast_add(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    unsafe { vstore(addv_nc(clamp_v(ld(a)), clamp_v(ld(b)))) }
+}
+#[inline(always)]
+fn fast_sub(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    unsafe { vstore(subv_nc(clamp_v(ld(a)), clamp_v(ld(b)))) }
+}
+#[inline(always)]
+fn fast_mul(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    unsafe { vstore(mulv_nc(clamp_v(ld(a)), clamp_v(ld(b)))) }
+}
+/// MADD (NEG = false) / MSUB: acc +- s * t, as `vadd_g::<FAST>(acc, vmul_g::<FAST>(s, t))` (resp. `vsub_g`).
+#[inline(always)]
+pub fn vmadd_g<const FAST: bool, const NEG: bool>(acc: [u32; 4], s: [u32; 4], t: [u32; 4]) -> [u32; 4] {
+    if FAST {
+        unsafe {
+            let p = mulv_nc(clamp_v(ld(s)), clamp_v(ld(t)));
+            let a = clamp_v(ld(acc));
+            vstore(if NEG { subv_nc(a, p) } else { addv_nc(a, p) })
+        }
+    } else if NEG {
+        vsub(acc, vmul(s, t))
+    } else {
+        vadd(acc, vmul(s, t))
+    }
+}
+/// `max` / `min` per lane (the raw operand bits are returned; ties and +-0 pick `b`, as the scalar forms). The `fz`
+/// values are finite normals or zeros, so the compares do not depend on MXCSR (DAZ has nothing to flush).
+#[inline(always)]
+pub fn vmax(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    unsafe {
+        let (x, y) = (ld(a), ld(b));
+        let g = _mm_castps_si128(_mm_cmpgt_ps(_mm_castsi128_ps(fz_v(x)), _mm_castsi128_ps(fz_v(y))));
+        vstore(sel(g, x, y))
+    }
+}
+#[inline(always)]
+pub fn vmin(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    unsafe {
+        let (x, y) = (ld(a), ld(b));
+        let g = _mm_castps_si128(_mm_cmplt_ps(_mm_castsi128_ps(fz_v(x)), _mm_castsi128_ps(fz_v(y))));
+        vstore(sel(g, x, y))
+    }
+}
+/// CLIP judgement bits of x, y, z (+x 1, -x 2, +y 4, -y 8, +z 16, -z 32) against w = |fz(t_w)|, as the scalar loop
+/// `fz(s[l]) > w` / `fz(s[l]) < -w` (finite normals or zeros: the compares do not depend on MXCSR).
+#[inline(always)]
+pub fn vclip_bits(s: [u32; 4], tw: u32) -> u32 {
+    unsafe {
+        let w = _mm_and_si128(fz_v(_mm_set1_epi32(tw as i32)), _mm_set1_epi32(0x7fff_ffff));
+        let nw = _mm_xor_si128(w, _mm_set1_epi32(0x8000_0000u32 as i32));
+        let v = _mm_castsi128_ps(fz_v(ld(s)));
+        let g = _mm_movemask_ps(_mm_cmpgt_ps(v, _mm_castsi128_ps(w))) as u32 & 7;
+        let l = _mm_movemask_ps(_mm_cmplt_ps(v, _mm_castsi128_ps(nw))) as u32 & 7;
+        // Spread lane bits 0..2 to even positions 0, 2, 4.
+        let sp = |m: u32| (m & 1) | ((m & 2) << 1) | ((m & 4) << 2);
+        sp(g) | (sp(l) << 1)
+    }
 }
 // [PC] (speed) `vadd` / `vsub` / `vmul` without MXCSR switching: the same results as
 // `vout(addps(vin(a), vin(b), CSR_CHOP))` etc. (round toward zero, DAZ, FTZ, exponent-255 operands as +-FLT_MAX,
@@ -539,28 +670,130 @@ pub fn vitof(v: [u32; 4], sc: f32) -> [u32; 4] {
 /// lane (`sc` = 1, 16, 4096, 32768). The power-of-two product is exact for normal results under any rounding; a denormal
 /// operand or product truncates to 0 either way, and an overflow (FLT_MAX under round-toward-zero, inf otherwise, both
 /// +-FLT_MAX after `fout`) saturates in `cvt_w` either way.
+/// [PC] (speed, b118 K4) On whole vectors (SSE2): CVTTPS2DQ truncates exactly while |p| < 2^31 (exponent field <=
+/// 0x4e800000, the `cvt_w` test); above it gives 0x80000000, which the positive lanes turn into 0x7fffffff (^ all ones).
+/// A product below 1 (denormal or tiny, flushed or not) truncates to 0, as before. The scalar form is `vftoi_ref`.
 #[inline(always)]
 pub fn vftoi(v: [u32; 4], sc: f32) -> [u32; 4] {
+    unsafe {
+        let mut p = _mm_castsi128_ps(clamp_v(ld(v)));
+        asm!("mulps {x}, {y}", x = inout(xmm_reg) p, y = in(xmm_reg) _mm_set1_ps(sc), options(nostack, nomem));
+        let pi = _mm_castps_si128(p);
+        let r = _mm_cvttps_epi32(p);
+        let ov = _mm_cmpgt_epi32(_mm_and_si128(pi, _mm_set1_epi32(0x7f80_0000)), _mm_set1_epi32(0x4e80_0000));
+        let pos = _mm_cmpgt_epi32(pi, _mm_set1_epi32(-1));
+        vstore(_mm_xor_si128(r, _mm_and_si128(ov, pos)))
+    }
+}
+#[cfg(test)]
+pub fn vftoi_ref(v: [u32; 4], sc: f32) -> [u32; 4] {
     let f = |b: u32| cvt_w(fout(fin(b) * sc));
     [f(v[0]), f(v[1]), f(v[2]), f(v[3])]
 }
 /// The same with FAST = true: no MXCSR switching, a `ChopGuard` must be alive.
 #[inline(always)]
 pub fn vadd_g<const FAST: bool>(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-    if FAST { vout(addps_nc(vin(a), vin(b))) } else { vadd(a, b) }
+    if FAST { fast_add(a, b) } else { vadd(a, b) }
 }
 #[inline(always)]
 pub fn vsub_g<const FAST: bool>(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-    if FAST { vout(subps_nc(vin(a), vin(b))) } else { vsub(a, b) }
+    if FAST { fast_sub(a, b) } else { vsub(a, b) }
 }
 #[inline(always)]
 pub fn vmul_g<const FAST: bool>(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-    if FAST { vout(mulps_nc(vin(a), vin(b))) } else { vmul(a, b) }
+    if FAST { fast_mul(a, b) } else { vmul(a, b) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn csr_now() -> u32 {
+        let mut v: u32 = 0;
+        unsafe { asm!("stmxcsr dword ptr [{s}]", s = in(reg) &mut v as *mut u32, options(nostack)) };
+        v
+    }
+
+    /// build 119 G: `ChopGuard::lift` puts the saved MXCSR back for its lifetime, `CSR_CHOP` after it, the saved one at the
+    /// guard's end; a nested guard inside a lift ends with the lifted value again.
+    #[test]
+    fn chop_lift_restores() {
+        let host = csr_now();
+        assert_ne!(host, CSR_CHOP);
+        {
+            let g = ChopGuard::new();
+            assert_eq!(csr_now(), CSR_CHOP);
+            {
+                let _h = g.lift();
+                assert_eq!(csr_now(), host);
+                {
+                    let _n = ChopGuard::new();
+                    assert_eq!(csr_now(), CSR_CHOP);
+                }
+                assert_eq!(csr_now(), host);
+            }
+            assert_eq!(csr_now(), CSR_CHOP);
+            let a = [0x3f80_0001u32, 0x4000_0003, 0xbf7f_ffff, 0x7f7f_ffff];
+            let x = vmadd_g::<true, false>(a, a, a);
+            let _h = g.lift();
+            drop(_h);
+            assert_eq!(vmadd_g::<true, false>(a, a, a), x);
+        }
+        assert_eq!(csr_now(), host);
+    }
+
+    /// build 119 G micro-bench (ignored; `-- --ignored --nocapture bench_held_guard`): 64 groups of 3 FAST MADD ops with a
+    /// RAM-like store between groups, one ChopGuard per group (build 118) vs one guard held over all groups (build 119; the
+    /// store's cold branch would take `lift`, never taken here). Interleaved A/B rounds.
+    #[test]
+    #[ignore]
+    fn bench_held_guard() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        const G: usize = 64;
+        const N: usize = 20_000;
+        let mut ram = vec![0u32; 1024];
+        let mut v = [[0x3f80_0001u32, 0x3f7f_fff3, 0x3e00_0011, 0x3c00_0001]; 4];
+        let run_a = |v: &mut [[u32; 4]; 4], ram: &mut Vec<u32>| {
+            for i in 0..G {
+                {
+                    let _g = ChopGuard::new();
+                    v[0] = vmadd_g::<true, false>(v[0], v[1], v[2]);
+                    v[1] = vmadd_g::<true, false>(v[1], v[2], v[3]);
+                    v[2] = vmadd_g::<true, true>(v[2], v[3], v[0]);
+                }
+                let a = black_box(i * 4) & 1023;
+                if let Some(w) = ram.get_mut(a) { *w = v[0][0]; } else { black_box(0); }
+            }
+        };
+        let run_b = |v: &mut [[u32; 4]; 4], ram: &mut Vec<u32>| {
+            let _g = ChopGuard::new();
+            for i in 0..G {
+                v[0] = vmadd_g::<true, false>(v[0], v[1], v[2]);
+                v[1] = vmadd_g::<true, false>(v[1], v[2], v[3]);
+                v[2] = vmadd_g::<true, true>(v[2], v[3], v[0]);
+                let a = black_box(i * 4) & 1023;
+                if let Some(w) = ram.get_mut(a) { *w = v[0][0]; } else { let _h = _g.lift(); black_box(0); }
+            }
+        };
+        // same results either way
+        let (mut va, mut vb) = (v, v);
+        let (mut ra, mut rb) = (ram.clone(), ram.clone());
+        run_a(&mut va, &mut ra);
+        run_b(&mut vb, &mut rb);
+        assert_eq!(va, vb);
+        assert_eq!(ra, rb);
+        for round in 0..8 {
+            let t = Instant::now();
+            for _ in 0..N { run_a(&mut v, &mut ram); }
+            let a = t.elapsed().as_nanos() as f64 / (N * G) as f64;
+            let t = Instant::now();
+            for _ in 0..N { run_b(&mut v, &mut ram); }
+            let b = t.elapsed().as_nanos() as f64 / (N * G) as f64;
+            println!("round {round}: per group  A guard/group {a:.2} ns  B held {b:.2} ns");
+        }
+        black_box(v);
+    }
 
     fn rnd(s: &mut u64) -> u32 {
         *s ^= *s << 13;
@@ -598,5 +831,152 @@ mod tests {
             }
             assert_eq!(cvt_s(a), cvt_s_ref(a), "cvt.s {a:08x}");
         }
+    }
+
+    // ---- b118 K4: the SIMD VU lane helpers against the old scalar forms (kept as `*_ref` / written out here) ----
+    const SPECIAL: [u32; 24] = [
+        0, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, 0x807f_ffff, 0x0080_0000, 0x8080_0000, 0x3f80_0000, 0xbf80_0000,
+        0x7f7f_ffff, 0xff7f_ffff, 0x7f7f_fffe, 0x7f00_0000, 0x7f80_0000, 0xff80_0000, 0x7f80_0001, 0x7fc0_0000, 0xffc0_0000,
+        0x7fff_ffff, 0xffff_ffff, 0x4e80_0000, 0x4f00_0000, 0x0100_0000,
+    ];
+    /// Vectors: every lane from SPECIAL in all pairings over 2 lanes (the other 2 lanes random), then random words.
+    fn lanes(n: usize, s: &mut u64) -> Vec<[u32; 4]> {
+        let mut out = Vec::with_capacity(n + SPECIAL.len() * SPECIAL.len());
+        for &x in SPECIAL.iter() {
+            for &y in SPECIAL.iter() {
+                out.push([x, y, word(s), SPECIAL[(rnd(s) % 24) as usize]]);
+            }
+        }
+        while out.len() < n {
+            out.push([word(s), word(s), word(s), word(s)]);
+        }
+        out
+    }
+    fn old_fast(k: u8, a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+        match k {
+            0 => vout_ref(addps_nc(vin_ref(a), vin_ref(b))),
+            1 => vout_ref(subps_nc(vin_ref(a), vin_ref(b))),
+            _ => vout_ref(mulps_nc(vin_ref(a), vin_ref(b))),
+        }
+    }
+
+    #[test]
+    fn vin_vout_match_scalar() {
+        let mut s = 0x1234_5678_9abc_def1u64;
+        for v in lanes(2_000_000, &mut s) {
+            assert_eq!(vin(v).map(f32::to_bits), vin_ref(v).map(f32::to_bits), "vin {v:08x?}");
+            let f = v.map(f32::from_bits);
+            assert_eq!(vout(f), vout_ref(f), "vout {v:08x?}");
+        }
+    }
+
+    #[test]
+    fn fast_ops_match_scalar_form() {
+        let mut s = 0x0bad_cafe_dead_beefu64;
+        let (va, vb, vc) = (lanes(1_500_000, &mut s), lanes(1_500_000, &mut s), lanes(1_500_000, &mut s));
+        let _g = ChopGuard::new();
+        for i in 0..va.len() {
+            let (a, b, c) = (va[i], vb[i], vc[(i * 7) % vc.len()]);
+            assert_eq!(vadd_g::<true>(a, b), old_fast(0, a, b), "add {a:08x?} {b:08x?}");
+            assert_eq!(vsub_g::<true>(a, b), old_fast(1, a, b), "sub {a:08x?} {b:08x?}");
+            assert_eq!(vmul_g::<true>(a, b), old_fast(2, a, b), "mul {a:08x?} {b:08x?}");
+            assert_eq!(vmadd_g::<true, false>(c, a, b), old_fast(0, c, old_fast(2, a, b)), "madd {c:08x?} {a:08x?} {b:08x?}");
+            assert_eq!(vmadd_g::<true, true>(c, a, b), old_fast(1, c, old_fast(2, a, b)), "msub {c:08x?} {a:08x?} {b:08x?}");
+        }
+    }
+
+    #[test]
+    fn slow_madd_max_min_clip_match_scalar() {
+        let mut s = 0x5151_7a7a_0f0f_e1e1u64;
+        let (va, vb) = (lanes(1_000_000, &mut s), lanes(1_000_000, &mut s));
+        for i in 0..va.len() {
+            let (a, b, c) = (va[i], vb[i], va[(i * 13) % va.len()]);
+            assert_eq!(vmadd_g::<false, false>(c, a, b), vadd(c, vmul(a, b)), "madd {a:08x?}");
+            assert_eq!(vmadd_g::<false, true>(c, a, b), vsub(c, vmul(a, b)), "msub {a:08x?}");
+            assert_eq!(vmax(a, b), std::array::from_fn(|l| max(a[l], b[l])), "max {a:08x?} {b:08x?}");
+            assert_eq!(vmin(a, b), std::array::from_fn(|l| min(a[l], b[l])), "min {a:08x?} {b:08x?}");
+            let w = fz(b[3]).abs();
+            let mut cb = 0;
+            for l in 0..3 {
+                let v = fz(a[l]);
+                cb |= ((v > w) as u32) << (2 * l) | ((v < -w) as u32) << (2 * l + 1);
+            }
+            assert_eq!(vclip_bits(a, b[3]), cb, "clip {a:08x?} w {:08x}", b[3]);
+        }
+        // The same under a ChopGuard (DAZ on): max / min / clip must not change.
+        let _g = ChopGuard::new();
+        for i in 0..va.len() {
+            let (a, b) = (va[i], vb[i]);
+            assert_eq!(vmax(a, b), std::array::from_fn(|l| max(a[l], b[l])), "max/g {a:08x?} {b:08x?}");
+            assert_eq!(vmin(a, b), std::array::from_fn(|l| min(a[l], b[l])), "min/g {a:08x?} {b:08x?}");
+        }
+    }
+
+    #[test]
+    fn fast_itof_ftoi_clip() {
+        let mut s = 0x7777_1111_3333_9999u64;
+        let v = lanes(1_000_000, &mut s);
+        let fsc = [1.0f32, 16.0, 4096.0, 32768.0];
+        let isc = [1.0f32, 0.0625, 1.0 / 4096.0, 1.0 / 32768.0];
+        for x in &v {
+            for &sc in &fsc {
+                assert_eq!(vftoi(*x, sc), vftoi_ref(*x, sc), "ftoi {x:08x?} {sc}");
+            }
+        }
+        // Under a guard: the old FAST loops of `vu_upper_g` are the reference.
+        let _g = ChopGuard::new();
+        for x in &v {
+            for &sc in &fsc {
+                let r: [u32; 4] = std::array::from_fn(|l| cvt_w(fout(mulss_nc(fin(x[l]), sc))));
+                assert_eq!(vftoi(*x, sc), r, "ftoi/g {x:08x?} {sc}");
+            }
+            for &sc in &isc {
+                let r: [u32; 4] = std::array::from_fn(|l| fout(mulss_nc(cvtsi2ss_nc(x[l] as i32), sc)));
+                assert_eq!(vitof(*x, sc), r, "itof/g {x:08x?} {sc}");
+            }
+        }
+    }
+
+    /// `cargo test --release -p ee-core --lib -- --ignored --nocapture bench_`: ns per op, old scalar form vs new,
+    /// interleaved A / B rounds (20 x old then new) so a machine-wide stall hits both.
+    fn bench<F: FnMut(&[[u32; 4]]) -> [u32; 4], G: FnMut(&[[u32; 4]]) -> [u32; 4]>(name: &str, mut old: F, mut new: G) {
+        let mut s = 0x4242_4242_1717_1717u64;
+        let v: Vec<[u32; 4]> = (0..4096).map(|_| [word(&mut s), word(&mut s), word(&mut s), word(&mut s)]).collect();
+        let (mut to, mut tn) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let reps = 400usize;
+        for _ in 0..20 {
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                std::hint::black_box(old(std::hint::black_box(&v)));
+            }
+            to += t.elapsed();
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                std::hint::black_box(new(std::hint::black_box(&v)));
+            }
+            tn += t.elapsed();
+        }
+        assert_eq!(old(&v), new(&v), "{name}");
+        let ops = (20 * reps * (v.len() - 1)) as f64;
+        println!("{name}: old {:.3} ns / op, new {:.3} ns / op", to.as_nanos() as f64 / ops, tn.as_nanos() as f64 / ops);
+    }
+    #[test]
+    #[ignore]
+    fn bench_fast_ops() {
+        let _g = ChopGuard::new();
+        // A dependent chain (acc = f(acc, v[i], v[i + 1])) as the recompiled matrix code runs it.
+        fn chain<F: Fn([u32; 4], [u32; 4], [u32; 4]) -> [u32; 4]>(f: F) -> impl FnMut(&[[u32; 4]]) -> [u32; 4] {
+            move |v: &[[u32; 4]]| {
+                let mut acc = [0x3f80_0000u32; 4];
+                for i in 0..v.len() - 1 {
+                    acc = f(acc, v[i], v[i + 1]);
+                }
+                acc
+            }
+        }
+        bench("FAST madd", chain(|c, a, b| old_fast(0, c, old_fast(2, a, b))), chain(|c, a, b| vmadd_g::<true, false>(c, a, b)));
+        bench("FAST add", chain(|c, a, _| old_fast(0, c, a)), chain(|c, a, _| vadd_g::<true>(c, a)));
+        bench("max", chain(|c, a, _| std::array::from_fn(|l| max(c[l], a[l]))), chain(|c, a, _| vmax(c, a)));
+        bench("ftoi4", chain(|c, a, _| { let r = vftoi_ref(a, 16.0); [r[0] ^ c[0], r[1], r[2], r[3]] }), chain(|c, a, _| { let r = vftoi(a, 16.0); [r[0] ^ c[0], r[1], r[2], r[3]] }));
     }
 }

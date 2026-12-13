@@ -281,10 +281,10 @@ impl Cpu {
             ADD => fpu::vadd_g::<FAST>(s, t),
             SUB => fpu::vsub_g::<FAST>(s, t),
             MUL => fpu::vmul_g::<FAST>(s, t),
-            MADD => fpu::vadd_g::<FAST>(self.vacc, fpu::vmul_g::<FAST>(s, t)),
-            MSUB => fpu::vsub_g::<FAST>(self.vacc, fpu::vmul_g::<FAST>(s, t)),
-            MAX => [fpu::max(s[0], t[0]), fpu::max(s[1], t[1]), fpu::max(s[2], t[2]), fpu::max(s[3], t[3])],
-            _ => [fpu::min(s[0], t[0]), fpu::min(s[1], t[1]), fpu::min(s[2], t[2]), fpu::min(s[3], t[3])],
+            MADD => fpu::vmadd_g::<FAST, false>(self.vacc, s, t),
+            MSUB => fpu::vmadd_g::<FAST, true>(self.vacc, s, t),
+            MAX => fpu::vmax(s, t),
+            _ => fpu::vmin(s, t),
         }
     }
 

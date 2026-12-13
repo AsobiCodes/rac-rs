@@ -1,5 +1,5 @@
 --!nonstrict
--- Arsenal Mastery 2016 for Ratchet & Clank 2 and (build 83) Ratchet & Clank 1: loads the modules, calls their setup, and dispatches
+-- Arsenal Mastery for Ratchet & Clank 2 and (build 83) Ratchet & Clank 1: loads the modules, calls their setup, and dispatches
 -- on_frame / events to them. A module that is missing or fails is skipped with one log line. Module order: game first, then stats
 -- economy drops powers ui (levels / grids / data / draw are pure helpers the others require). On R&C1 (r1_which.luau) game / stats /
 -- sound return their r1_* twins, powers is r1_powers, and r1_xp (the mod's own weapon XP from damage) runs first: it registers no
@@ -35,7 +35,7 @@ end
 
 if omni == nil or type(omni.has) ~= "function" or not omni.has("omni.events") then
 	local a = omni or openrac -- compat: a loader of the same format names its table `openrac`
-	if a ~= nil then a.log("[am16] this port has no omni extension (events): Arsenal Mastery 2016 does nothing here") end
+	if a ~= nil then a.log("[am16] this port has no omni extension (events): Arsenal Mastery does nothing here") end
 	return
 end
 
@@ -50,7 +50,7 @@ log("game " .. W.id)
 local game = require("game")
 local okg, errg = pcall(game.setup, log)
 if not okg then
-	log("this binding has no weapon fields (" .. string.sub(tostring(errg), 1, 100) .. "): Arsenal Mastery 2016 does nothing here")
+	log("this binding has no weapon fields (" .. string.sub(tostring(errg), 1, 100) .. "): Arsenal Mastery does nothing here")
 	return
 end
 
@@ -75,7 +75,7 @@ do
 	end
 end
 
-local files = { "stats", "economy", "drops", W.mod("powers"), "ui", "enemies" }
+local files = { "style", "stats", "economy", "drops", W.mod("powers"), "ui", "enemies", "hudbar" }
 if W.rac1 then table.insert(files, 1, "r1_xp") end
 local modules = {}
 local loaded = {}
@@ -102,6 +102,21 @@ end
 
 -- A call that errors is logged (the first three times); a module whose same call errors MAX_FAILS times in a row is dropped.
 local MAX_FAILS = 8
+
+-- The native presentation listens only for earned increases, never save restores.
+if W.rac1 and loaded.r1_xp then
+	local levels = require("levels")
+	loaded.r1_xp.on_gain = function(slot, before, after)
+		local wp = game.by_slot[slot] or (slot == 8 and require("style").wrench)
+		if not wp then return end
+		local challenge = game.challenge()
+		local old = levels.level_of(wp, before, 0, challenge)
+		local new = levels.level_of(wp, after, 0, challenge)
+		if new > old then
+			omni.log(string.format("rac.upgrade %s %d %d", wp.name, old, new))
+		end
+	end
+end
 
 local function failed_call(i, e, what, err)
 	local n = (e.fl[what] or 0) + 1

@@ -5336,6 +5336,176 @@
         "ntsc": "0x40E40020"
       },
       "about": "[b83 PA] Host-computed: with the sharp font, the average advance of one letter / digit in game pixels (x, the 512-wide space) at size 1 and width 1 on the current window (a string of n characters at size s is about n * s * this wide); 0.0 with the game font or before the first frame. Read-only."
+    },
+    {
+      "name": "rac1.pc.mastery_slot",
+      "type": "u32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40100",
+        "ntsc": "0x40E40100"
+      },
+      "about": "0x414D0000 plus the last loaded slot when classic Arsenal Mastery data exists."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_8",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40120",
+        "ntsc": "0x40E40120"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_9",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40124",
+        "ntsc": "0x40E40124"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_10",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40128",
+        "ntsc": "0x40E40128"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_11",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4012C",
+        "ntsc": "0x40E4012C"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_13",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40134",
+        "ntsc": "0x40E40134"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_14",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40138",
+        "ntsc": "0x40E40138"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_15",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4013C",
+        "ntsc": "0x40E4013C"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_16",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40140",
+        "ntsc": "0x40E40140"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_17",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40144",
+        "ntsc": "0x40E40144"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_18",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40148",
+        "ntsc": "0x40E40148"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_19",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4014C",
+        "ntsc": "0x40E4014C"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_20",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40150",
+        "ntsc": "0x40E40150"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_21",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40154",
+        "ntsc": "0x40E40154"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_23",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E4015C",
+        "ntsc": "0x40E4015C"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_24",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40160",
+        "ntsc": "0x40E40160"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
+    },
+    {
+      "name": "rac1.pc.mastery_xp_25",
+      "type": "f32",
+      "readonly": true,
+      "address": {
+        "pal": "0x40E40164",
+        "ntsc": "0x40E40164"
+      },
+      "about": "Original Arsenal Mastery XP for this item on the last save load."
     }
   ]
 }

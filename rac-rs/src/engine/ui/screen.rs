@@ -141,10 +141,12 @@ fn detail(m: &Model) -> Option<Detail> {
 		Meter { label: t(&c.speed_impact), level, max: 3, text: t(&c.cost_names[level as usize - 1]) }
 	});
 	Some(Detail {
-		path: format!("{} \u{b7} {}", t(&tab.name), t(&tab.sections[r.sec].title)),
+		// [JP] The path and Now / Default parts are translated one by one: the joined, upper-cased eyebrow ("DISPLAY · SCREEN ·
+		// DEFAULT WINDOWED") has no table row. Off (PAL / USA): `ja::tr` hands each part back unchanged.
+		path: format!("{} \u{b7} {}", ja(t(&tab.name)), ja(t(&tab.sections[r.sec].title))),
 		title: t(&r.row.label),
-		now: Some((t(&c.now), m.value_text(i))),
-		default: Some((t(&c.default), m.default_text(i))),
+		now: Some((ja(t(&c.now)), ja(m.value_text(i)))),
+		default: Some((ja(t(&c.default)), ja(m.default_text(i)))),
 		body: t(&r.row.desc),
 		// [PC] A greyed row says why first (rows.rs `Dead`), then the run-time note, then the row's own.
 		note: m.dead_rule_of(i).map(|d| &d.why).or_else(|| super::live::note(r.row.id)).or(r.row.note.as_ref()).map(t),
@@ -152,6 +154,15 @@ fn detail(m: &Model) -> Option<Detail> {
 		meter,
 		footer: Some(Footer { note: t(&c.peek_note), button: t(&c.view_game), lead: HintKind::Peek }),
 	})
+}
+
+/// `s` in Japanese while `ui::ja` is on, else `s` itself (no copy).
+fn ja(s: String) -> String {
+	let j = match super::ja::tr(&s) {
+		std::borrow::Cow::Borrowed(b) if std::ptr::eq(b, s.as_str()) => None,
+		j => Some(j.into_owned()),
+	};
+	j.unwrap_or(s)
 }
 
 fn hints(m: &Model) -> Vec<Hint> {

@@ -116,11 +116,13 @@ fn missions_hint_bar_is_right_aligned_and_clickable() {
 }
 
 #[test]
-fn map_tab_is_last_and_alone_selected() {
+fn map_tab_precedes_desktop_tabs_and_is_alone_selected() {
 	let k = keys();
 	let b = page_of(Stage::Map, known(), true, &k);
 	assert_eq!(b.map_tab, 2);
-	assert_eq!(b.screen.menu.len(), 3);
+	assert_eq!(b.screen.menu.len(), 5);
+	assert_eq!(b.screen.menu[3].text, "PC Options");
+	assert_eq!(b.screen.menu[4].text, "Achievements");
 	assert!(b.screen.menu.iter().enumerate().all(|(i, t)| t.selected == (i == 2) && !t.live));
 	assert!(b.screen.shell.is_some() && b.screen.hints.is_empty());
 }

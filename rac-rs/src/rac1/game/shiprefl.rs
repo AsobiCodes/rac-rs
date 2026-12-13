@@ -25,7 +25,7 @@ impl ShipMesh {
 	pub(super) fn from_overlay(ov: &[u8]) -> Option<ShipMesh> {
 		// USA: Veldin's overlay image (level 0), the PAL addresses mapped.
 		let at = |va: usize, len: usize| {
-			if crate::retail::disc::usa() {
+			if crate::retail::disc::moved() {
 				return crate::retail::disc::ov_bytes(ov, crate::retail::disc::va_level(0, va as u32) as usize, len);
 			}
 			ov.get(va.checked_sub(IMAGE_BASE)?..)?.get(..len)

@@ -159,10 +159,10 @@ fn want_flag(eye_z: f32, face: Option<f32>, flag: bool) -> Option<bool> {
 fn settle(c: &mut Cpu, lv: &Lv, eye: [f32; 3]) {
 	let flag = lv.water_flag();
 	let on = c.mem.rd32(flag) & 0xff != 0;
-	let in_water = matches!(c.mem.rd32(HERO_GROUP_WORD), 0x11 | 0x12);
+	let in_water = matches!(c.mem.rd32(va(HERO_GROUP_WORD)), 0x11 | 0x12);
 	let Ok(mut last) = LAST_FACE.lock() else { return };
 	let face = if in_water {
-		let z = f32::from_bits(c.mem.rd32(HERO_WATER_Z));
+		let z = f32::from_bits(c.mem.rd32(va(HERO_WATER_Z)));
 		*last = z.is_finite().then_some((lv.level, z));
 		Some(z)
 	} else {
@@ -196,7 +196,7 @@ impl MeshCache {
 	fn save(c: &mut Cpu, lv: &Lv) -> Option<MeshCache> {
 		let (data, keys) = (c.mem.rd32(lv.res + 4), c.mem.rd32(lv.res + 8));
 		let ram_len = c.mem.ram.len();
-		let fits = |a: u32, n: u32| a >= 0x10_0000 && a as usize + n as usize <= ram_len; // plain RAM, above the kernel's page
+		let fits = |a: u32, n: u32| a >= 0x10_0000u32 && a as usize + n as usize <= ram_len; // plain RAM, above the kernel's page
 		(fits(keys, CACHE_KEYS) && fits(data, CACHE_DATA)).then(|| MeshCache { keys: (keys, ram(c, keys, CACHE_KEYS)), data: (data, ram(c, data, CACHE_DATA)) })
 	}
 	fn put_back(&self, c: &mut Cpu) {
@@ -217,7 +217,7 @@ const IRQ_ENABLE: u32 = 0x1_0001;
 /// the cold-boot field timer, a matured VIF1 stop nor an interrupt: the event state is held off for the walk and Status.IE / EIE are
 /// cleared, so a line that was pending before the walk, or one a DMA kick of the probe raises, is not taken inside it. Everything is
 /// given back unchanged (a line that was pending stays pending and is taken at the next block entry, as without the walk).
-struct Clock {
+pub(super) struct Clock {
 	icount: u64,
 	now: u64,
 	limit: u64,
@@ -228,14 +228,14 @@ struct Clock {
 }
 
 impl Clock {
-	fn hold(c: &mut Cpu) -> Clock {
+	pub(super) fn hold(c: &mut Cpu) -> Clock {
 		let m = &mut c.mem;
 		let held = Clock { icount: c.icount, now: m.now, limit: m.limit, due: m.due, tick: m.tick, dirty: m.irq_dirty, status: c.cp0[12] };
 		(m.tick, m.due, m.limit, m.irq_dirty) = (u64::MAX, u64::MAX, u64::MAX, false);
 		c.cp0[12] &= !IRQ_ENABLE;
 		held
 	}
-	fn release(self, c: &mut Cpu) {
+	pub(super) fn release(self, c: &mut Cpu) {
 		c.icount = self.icount;
 		c.cp0[12] = self.status;
 		let m = &mut c.mem;

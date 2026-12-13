@@ -23,17 +23,22 @@ const GLOSS_FN_USA: [u32; 19] = [
 	0x2935b8, 0x2a70a8, 0x292d28, 0x27ff00, 0x2844b0, 0x2bbd08, 0x2a06b0, 0x2ba260, 0x29b940, 0x2aff08, 0x2840b8, 0x2b64b0, 0x2a9e40, 0x29d9c8, 0x299960,
 	0x281500, 0x28c490, 0x28b818, 0x293160,
 ];
+/// Japan twin of `GLOSS_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const GLOSS_FN_JP: [u32; 19] = [
+	0x295628, 0x2a9038, 0x294ce0, 0x281e88, 0x2864d0, 0x2bdd18, 0x2a2620, 0x2bc200, 0x29d8d0, 0x2b1ef8, 0x286038, 0x2b8438, 0x2abe58, 0x29f948, 0x29b978,
+	0x2834b0, 0x28e490, 0x28d8b0, 0x295110,
+];
 /// First code word of the callback (`addiu sp, sp, -0x1d0`); a level whose RAM differs draws nothing [C].
 const PROLOGUE: u32 = 0x27bd_fe30;
 
 /// The gloss quads retail drew this field outside mode 6 (empty when no ship is queued).
 pub fn cutscene_gloss(m: &Machine, level: u32) -> Vec<WorldQuad> {
-	let (Some(&f), Some((fa, aa))) = ((*crate::retail::disc::pick(&GLOSS_FN, &GLOSS_FN_USA)).get(level as usize), super::draw_queue(level)) else { return Vec::new() };
+	let (Some(&f), Some((fa, aa))) = ((*crate::retail::disc::pick3(&GLOSS_FN, &GLOSS_FN_USA, &GLOSS_FN_JP)).get(level as usize), super::draw_queue(level)) else { return Vec::new() };
 	if m.rd32(f) != PROLOGUE {
 		return Vec::new();
 	}
 	// Queue B runs after queue A, so its last entry is the field's last call.
-	let last = [(0x15f428u32, fa + 0x200, aa + 0x200), (0x15f424, fa, aa)].into_iter().find_map(|(count, fns, args)| {
+	let last = [(va(0x15f428u32), fa + 0x200, aa + 0x200), (va(0x15f424u32), fa, aa)].into_iter().find_map(|(count, fns, args)| {
 		(0..m.rd32(count).min(0x40)).rev().find(|&i| m.rd32(fns + 4 * i) == f).map(|i| m.rd32(args + 4 * i) & 0x01ff_ffff)
 	});
 	let Some(moby) = last.filter(|&a| a != 0) else { return Vec::new() };
@@ -75,5 +80,5 @@ pub fn gloss_for(m: &Machine, level: u32, class: u32, tex: usize) -> Vec<WorldQu
 
 /// Effects layer claimed set (retail/efx_draw.rs): the gloss callback this module draws.
 pub fn claims(level: u32, f: u32) -> bool {
-	f != 0 && (*crate::retail::disc::pick(&GLOSS_FN, &GLOSS_FN_USA)).get(level as usize) == Some(&f)
+	f != 0 && (*crate::retail::disc::pick3(&GLOSS_FN, &GLOSS_FN_USA, &GLOSS_FN_JP)).get(level as usize) == Some(&f)
 }

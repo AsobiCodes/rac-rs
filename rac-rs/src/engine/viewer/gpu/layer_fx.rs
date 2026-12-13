@@ -95,6 +95,10 @@ pub struct LayerFx {
 	pool_quads: Vec<PoolQuad>,
 	/// Per sprite of the last `set_particles` that had `pool_quads`: taken over by the smoke volumes or the fire (`Gpu::pool_taken`).
 	taken: Vec<bool>,
+	/// [b134 WS] Slots handed out by `Gpu::layer_key` since the last `set_layer_tris`: the pool sprites drawn with them (and the quads the
+	/// smoke volumes / the fire / the weapon kit hold under their keys and give back at draw time) are drawn AFTER that call, so it must
+	/// not hand their slot to another texture (`pin`).
+	handed: Vec<u32>,
 }
 
 /// [PC] A pool sprite's own quad (`Gpu::set_pool_quads`): corners in quad order (two triangles 0 1 2 and 0 2 3), uv, colour (1.0 = 128).
@@ -130,6 +134,19 @@ impl LayerFx {
 		Some((free, true))
 	}
 
+	/// [b134 WS] A new call (`tick`): the slots handed out to pool sprites since the last call count as used in it, so `slot` never
+	/// recycles one for a new texture. [C] fg1 0316 crafted Gravity Bomb state, Fire or Smoke on: a pool sprite taken over by the smoke
+	/// volumes or the fire leaves the layer list, so its texture looked least recently used; a new texture of the same call (e.g. the
+	/// blank one of the untextured snow lines) was uploaded into its slot and the quad given back at draw time drew as a blank WHITE
+	/// SQUARE (build 131..133; none with `RAC2_FXNATIVE=0` or Fire and Smoke Off). The sprites' textures are textures of the same field,
+	/// so the pinned slots and the call's own fit in `SLOTS` (no texture of the call is refused for them).
+	fn pin(&mut self) {
+		let (tick, handed) = (self.tick, std::mem::take(&mut self.handed));
+		for e in self.slots.values_mut().filter(|e| handed.contains(&e.0)) {
+			e.1 = tick;
+		}
+	}
+
 	/// The effect-record quads that light the scene (`lit`); empty unless a pack hands effect records (R&C1 never does).
 	pub(in crate::viewer) fn lit(&self) -> &BTreeMap<u32, Vec<Vertex>> {
 		&self.lit
@@ -161,9 +178,17 @@ impl LayerFx {
 impl Gpu {
 	/// [PC] The `part_verts` texture key a texture (`WorldTri::id`) has after the last `set_layer_tris` (| `NODEPTH` when `depth` is
 	/// false), None = not held. A pool sprite whose `tex` is `FX_TEX` + this key draws with that layer texture.
-	pub fn layer_key(&self, id: u64, depth: bool) -> Option<u32> {
-		let k = LAYER_KEY + self.layer_fx.slots.get(&id)?.0;
-		self.fx_tex.contains_key(&(k as usize)).then_some(if depth { k } else { k | NODEPTH })
+	/// [b134 WS] The slot is kept for this texture through the next `set_layer_tris` (`LayerFx::pin`).
+	pub fn layer_key(&mut self, id: u64, depth: bool) -> Option<u32> {
+		let slot = self.layer_fx.slots.get(&id)?.0;
+		let k = LAYER_KEY + slot;
+		if !self.fx_tex.contains_key(&(k as usize)) {
+			return None;
+		}
+		if !self.layer_fx.handed.contains(&slot) {
+			self.layer_fx.handed.push(slot);
+		}
+		Some(if depth { k } else { k | NODEPTH })
 	}
 
 	/// [PC] The quads the sprites of the next `set_particles` call draw as (parallel to its sprite list; R&C2's effect quads). Never
@@ -213,10 +238,17 @@ impl Gpu {
 
 	/// Replaces the layer triangles drawn this frame and the next ones (until the next call) by `tris`.
 	pub fn set_layer_tris(&mut self, tris: &[WorldTri]) {
+		self.set_layer_tris_with_fallback(tris, &[]);
+	}
+
+	/// After set_particles, hold replaced layers for Classic and passes without
+	/// post-processing. Both lists use the same texture slots and vertex layout.
+	pub fn set_layer_tris_with_fallback(&mut self, tris: &[WorldTri], fallback: &[WorldTri]) {
 		self.part_verts.retain(|(_, _, k), _| !LAYER_KEYS.contains(k));
 		self.layer_fx.tick += 1;
+		self.layer_fx.pin();
 		self.layer_fx.lit.clear();
-		for t in tris {
+		for (i, t) in tris.iter().chain(fallback).enumerate() {
 			let fx_tex = &self.fx_tex;
 			let Some((slot, upload)) = self.layer_fx.slot(t.id, |s| fx_tex.contains_key(&((LAYER_KEY + s) as usize))) else { continue };
 			let key = LAYER_KEY + slot;
@@ -225,11 +257,16 @@ impl Gpu {
 				self.fx_tex.insert(key as usize, bind);
 				self.layer_fx.tints.insert(key, crate::viewer::partfx::tint_of(&t.tex));
 			}
-			let out = self.part_verts.entry((0, t.additive, key | flags(t))).or_default();
+			let part_key = (0, t.additive, key | flags(t));
 			// A replace triangle's normal x carries its alpha test for the shader (viewer/layer_replace.wgsl `vs_layer`).
 			let word = if t.replace { t.alpha.first_draw(t.zwrite).word() as f32 } else { 0.0 };
 			let v = |i: usize| Vertex { pos: t.pos[i], uv: t.uv[i], normal: [word, 0.0, 0.0], colour: t.col[i], light: [0.0; 4] };
-			out.extend([v(0), v(1), v(2), v(2)]);
+			let quad = [v(0), v(1), v(2), v(2)];
+			if i >= tris.len() {
+				self.wfx.hold_layer(part_key, quad);
+				continue;
+			}
+			self.part_verts.entry(part_key).or_default().extend(quad);
 			if t.effect && t.additive {
 				self.layer_fx.lit.entry(key).or_default().extend([v(0), v(1), v(2), v(2)]);
 			}
@@ -264,6 +301,46 @@ mod tests {
 			assert!(g.slot(id, |_| true).is_some());
 		}
 		assert_eq!(g.slot(500, |_| true), None);
+	}
+
+	/// [b134 WS] A slot handed to a pool sprite before a call is not recycled in it: the new texture takes another one (or, with every
+	/// slot taken by the call and the sprites, none), and the hand-outs end with the call.
+	#[test]
+	fn a_slot_handed_to_a_pool_sprite_survives_the_next_call() {
+		let mut f = LayerFx::default();
+		f.tick = 1;
+		for id in 0..SLOTS as u64 {
+			assert!(f.slot(id, |_| true).is_some());
+		}
+		// Call 2: the sprite of texture 0 (slot 0, the least recently used) was handed out; its triangles left the layer list.
+		let s0 = f.slots[&0].0;
+		f.handed.push(s0);
+		f.tick = 2;
+		f.pin();
+		assert!(f.handed.is_empty(), "the hand-outs end with the call");
+		let (s, up) = f.slot(1000, |_| true).unwrap();
+		assert!(up && s != s0, "the new texture takes another slot, not the sprite's ({s})");
+		assert_eq!(f.slots.get(&0).map(|e| e.0), Some(s0), "texture 0 keeps its slot");
+		// Without the hand-out the oldest slot is recycled (the build 133 behaviour this guards against).
+		let mut g = LayerFx::default();
+		g.tick = 1;
+		for id in 0..SLOTS as u64 {
+			assert!(g.slot(id, |_| true).is_some());
+		}
+		g.tick = 2;
+		g.pin();
+		let _ = g.slot(1000, |_| true).unwrap();
+		assert_eq!(g.slots.len(), SLOTS, "one texture made room");
+		// Every slot used in the call or handed out: a new texture is refused rather than steal a held one.
+		let mut h = LayerFx::default();
+		h.tick = 1;
+		for id in 0..SLOTS as u64 {
+			assert!(h.slot(id, |_| true).is_some());
+		}
+		h.handed = h.slots.values().map(|e| e.0).collect();
+		h.tick = 2;
+		h.pin();
+		assert_eq!(h.slot(2000, |_| true), None);
 	}
 
 	#[test]

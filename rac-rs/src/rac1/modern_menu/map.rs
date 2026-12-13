@@ -160,10 +160,11 @@ impl Built {
 	}
 }
 
-/// The shell of the page: the header texts and the tab bar, the last tab (Map) selected.
+/// The shell of the page: the header texts and the tab bar, Map selected before the desktop tabs.
 fn screen_of(f: &Facts) -> PageScreen {
 	let last = f.tabs.len().saturating_sub(1);
-	let menu = f.tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.clone(), selected: i == last, live: false }).collect();
+	let mut menu = f.tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.clone(), selected: i == last, live: false }).collect();
+	rac_engine::ui::kit::pause_tabs::append(&mut menu, f.lang, None, false);
 	PageScreen { menu, panel: Panel::None, shell: Some(f.shell.clone()), device: f.device, glyphs: f.glyphs, ..PageScreen::default() }
 }
 

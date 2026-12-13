@@ -56,14 +56,6 @@ end
 -- Does the weapon change form at L5 (evolve)?
 local function evolves(wp) return wp.kind == "evo" or wp.kind == "evo2" end
 
--- Damage factor from the level alone (DESIGN 1): base form L1..L4 1 + 0.08 (L-1); the evolved form L5..L10 1 + 0.07 (L-5) over
--- retail's evolved damage. Weapons without an evolve keep growing: 1 + 0.06 (L-1).
-function M.level_mult(wp, l, fi)
-	if not evolves(wp) then return 1 + 0.06 * (l - 1) end
-	if (fi or 0) == 0 then return 1 + 0.08 * (math.min(l, 4) - 1) end
-	return 1 + 0.07 * math.max(0, l - 5)
-end
-
 -- The threshold words (item +0x6c, units of 32 XP) the mod wants now: { [item id] = value } for the chain's records.
 -- Base record = L5 (retail evolves there); the Mega record = L10 (retail turns it Ultra there).
 function M.threshold_words(wp)

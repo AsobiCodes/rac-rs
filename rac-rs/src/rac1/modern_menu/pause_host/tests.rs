@@ -180,9 +180,14 @@ fn the_root_steps_tabs_sideways_and_other_pages_do_not() {
 	act(&mut st, Action::Right, T + 20);
 	assert_eq!(request().map(|r| r.sub), Some(6));
 	act(&mut st, Action::Right, T + 30);
-	assert!(request().is_none() && pulses().is_empty(), "the Map tab (last): the focus only, Enter opens the map");
+	assert!(request().is_none() && pulses().is_empty(), "the Map tab: the focus only, Enter opens the map");
 	assert_eq!(current(&st, T + 30), 7);
-	act(&mut st, Action::Right, T + 40);
+	for i in [8, 9] {
+		act(&mut st, Action::Right, T + 40);
+		assert_eq!(current(&st, T + 40), i);
+		assert!(request().is_none() && pulses().is_empty());
+	}
+	act(&mut st, Action::Right, T + 50);
 	assert_eq!(request().map(|r| r.sub), Some(0), "wraps");
 	let mut st = options();
 	for a in [Action::Left, Action::Right, Action::TabPrev, Action::TabNext, Action::Reset] {
@@ -498,10 +503,8 @@ fn keys_and_the_pad_drive_a_grid_page_and_the_pad_strictness_is_unchanged() {
 	assert_eq!(request().map(|r| r.sub), Some(5), "a pad Down steps inside the grid");
 	tap(&mut st, CROSS);
 	assert_eq!(request().map(|r| (r.sub, r.confirm)), Some((5, true)), "Cross confirms the focused cell");
-	tap(&mut st, L1);
-	tap(&mut st, R1);
 	tap(&mut st, SQUARE);
-	assert!(request().is_none() && pulses().is_empty(), "L1, R1 and Square do nothing here, as on the other pages");
+	assert!(request().is_none() && pulses().is_empty(), "Square does nothing here (L1 / R1 switch the tabs since b126 Q2f: q2f_ tests)");
 	let back = menu_keys::screen(st.snap.as_ref().unwrap()).back;
 	tap(&mut st, TRIANGLE);
 	tap(&mut st, CIRCLE);
@@ -600,6 +603,35 @@ fn tab_center(st: &State, i: usize) -> (f32, f32) {
 }
 
 #[test]
+fn desktop_tabs_open_real_pages_without_retail_commands() {
+	use crate::retail::modern_swallow::{take_open, Open, Tab};
+	use crate::achievements as a;
+	let _w = world();
+	let _ = take_open();
+	a::close();
+	let mut st = root();
+	select(&mut st, 8, false, T);
+	assert!(take_open().is_none());
+	map_tab_frame(&mut st, T + 500);
+	assert_eq!(current(&st, T + 500), 8);
+	act(&mut st, Action::Confirm, T + 500);
+	assert_eq!(take_open(), Some(Open { tab: Tab::Display, front: false }));
+	assert_eq!(take_open(), None);
+	let mut child = options();
+	let tab = child.built.as_ref().unwrap().map_tab + 2;
+	let (x, y) = tab_center(&child, tab);
+	click(&mut child, x, y, T);
+	assert!(a::is_open());
+	a::close();
+	assert!(child.pending.is_none());
+	child_tabs::after_map(&mut st, 9, T);
+	child_tabs::poll(&mut st, T);
+	assert!(a::is_open());
+	a::close();
+	assert!(request().is_none() && pulses().is_empty());
+}
+
+#[test]
 fn a_click_on_another_tab_of_a_child_page_goes_back_then_selects_that_tab() {
 	let _w = world();
 	let st = weapons_page(0);
@@ -662,7 +694,11 @@ fn a_landed_page_without_its_facts_keeps_the_last_picture_briefly() {
 	install(root());
 	assert!(hold_unbuilt(1000) && hold_unbuilt(1000 + HOLD_MS));
 	assert!(!hold_unbuilt(1001 + HOLD_MS), "then the classic page");
-	lock().as_mut().unwrap().unbuilt = None; // what a built frame (`end`) does
+	let page = root();
+	let drawn = end(page.built.unwrap(), page.snap.as_ref(), page.win);
+	assert!(!drawn.is_empty());
+	assert_eq!(repeat(), drawn, "the native page is replayed across the gap");
+	cmd::stamp(None);
 	assert!(hold_unbuilt(5000));
 	UP.store(false, Ordering::Relaxed);
 	lock().as_mut().unwrap().unbuilt = None;
@@ -829,4 +865,84 @@ fn the_achievements_list_closes_with_the_menu_and_the_page() {
 	a::open();
 	set_up(false);
 	assert!(!a::is_open() && !up(), "the page given back closes it too");
+}
+
+// ---- [b126 Q2f] L1 / R1 (Q / E) switch the tabs from a child page (child_tabs::bump; rac-rs2#28 class) ----
+
+#[test]
+fn q2f_bumper_tab_wraps_both_ways() {
+	use child_tabs::bumper_tab;
+	assert_eq!(bumper_tab(0, 10, false), Some(9), "L1 on Weapons = Achievements");
+	assert_eq!(bumper_tab(7, 8, true), Some(0));
+	assert_eq!(bumper_tab(5, 7, true), Some(6));
+	assert_eq!(bumper_tab(5, 7, false), Some(4));
+	assert_eq!(bumper_tab(0, 0, true), None);
+}
+
+#[test]
+fn shoulders_wrap_between_weapons_and_the_achievements_tab() {
+	let _w = world();
+	let mut child = weapons_page(0);
+	crate::achievements::close();
+	tap(&mut child, L1);
+	assert!(crate::achievements::is_open());
+	let mut list = ach_page(view_of(Page::Root, &ROOT, 5), snap(2, &ROOT, 5));
+	tap(&mut list, R1);
+	assert!(!crate::achievements::is_open());
+	assert_eq!(list.pending.map(|p| p.tab()), Some(0));
+	assert!(request().is_none() && pulses().is_empty());
+}
+
+#[test]
+fn q2f_pad_shoulders_on_a_child_page_switch_the_tab_once() {
+	let _w = world();
+	let mut st = gadgets_page();
+	tap(&mut st, L1);
+	assert_eq!(pulses().len(), 1, "L1 on Gadgets: one Back towards the root");
+	assert_eq!(st.pending.map(|p| p.tab()), Some(0), "the switch goes to Weapons");
+	let was = st.pending;
+	tap(&mut st, R1);
+	tap(&mut st, L1);
+	assert_eq!((st.pending, pulses().len(), request().is_none()), (was, 0, true), "no second switch while one runs");
+	// The game is on the root page now: the switch selects Weapons.
+	let mut root = root();
+	root.pending = was;
+	install(root);
+	begin(None);
+	assert_eq!(request().map(|r| (r.sub, r.confirm)), Some((0, true)), "Select Weapons, confirmed");
+	assert!(lock().as_ref().unwrap().pending.is_none());
+	drain();
+}
+
+#[test]
+fn q2f_keyboard_q_e_on_a_child_page_switch_the_tab_without_repeat() {
+	let _w = world();
+	install(options());
+	assert!(key(KeyCode::KeyQ, true, false), "Q is the page's");
+	assert_eq!(pulses().len(), 1, "Q on Options: one Back towards the root");
+	let g = lock();
+	let st = g.as_ref().unwrap();
+	assert_eq!(st.pending.map(|p| p.tab()), Some(4), "Q on Options (tab 5) = Help");
+	assert!(!st.rep.is_holding(), "one switch per press: no key repeat is registered");
+	drop(g);
+	assert!(!key(KeyCode::KeyQ, false, false));
+	drain();
+}
+
+#[test]
+fn q2f_the_shoulders_keep_retails_rules_on_quick_select_the_root_and_a_question() {
+	let _w = world();
+	// Quick Select: retail's L1 / R1 turn the ring (`grid::turn_ring`), never a tab switch.
+	let mut st = weapons_page(0);
+	st.built.as_mut().unwrap().page = Page::QuickSelect;
+	tap(&mut st, R1);
+	assert!(st.pending.is_none() && pulses().is_empty(), "no ring in this fixture: nothing at all");
+	// The root: R1 steps its own tab list as before.
+	let mut st = root();
+	tap(&mut st, R1);
+	assert!(st.pending.is_none() && request().is_some(), "the root's tab step");
+	// A question takes only its own buttons.
+	let mut st = quit();
+	tap(&mut st, L1);
+	assert!(st.pending.is_none() && pulses().is_empty() && request().is_none());
 }

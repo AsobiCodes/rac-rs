@@ -76,7 +76,12 @@ pub fn place_one(role: Face, s: &str, bx: [u16; 4], orig: [u16; 4]) -> Vec<Line>
 }
 
 /// Greedy word wrap of `s` (breaks at spaces and after hyphens or slashes) into lines of at most `w` px; None if a word is wider.
+/// Japanese text (no spaces) breaks between characters, the engine's `wrap_with` (today's labels are Latin on every disc: JP = 0).
 fn wrap(role: Face, s: &str, w: f32) -> Option<Vec<String>> {
+	if rac_engine::ui::kit::text::has_cjk(s) {
+		let lines = rac_engine::ui::kit::text::wrap_with(s, w, |t| width(role, t));
+		return lines.iter().all(|l| width(role, l) <= w).then_some(lines);
+	}
 	let mut pieces: Vec<String> = Vec::new();
 	for word in s.split(' ') {
 		let mut cur = String::new();

@@ -51,7 +51,8 @@ impl App {
 /// words with any other button as a chip too. None for an empty text.
 fn key_row(r: &RichText, style: btn_text::Style, key: &dyn Fn(Btn) -> String, bit: u16) -> Option<KeyRow> {
 	let (mut leads, mut rest, mut leading) = (Vec::new(), Vec::new(), true);
-	for s in &r.0 {
+	// A JP "[Circle]/[Cross]" lead is one button (`fold_alt`, Japan disc only): no stray "/" between the chips and the words.
+	for s in &r.fold_alt_jp().0 {
 		match s {
 			Span::Button(b) if leading => leads.push(btn_text::chip(*b, style, key)),
 			Span::Text(t) if leading && t.trim().is_empty() => {}

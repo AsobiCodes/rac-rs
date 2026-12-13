@@ -127,11 +127,15 @@ struct Inner<T> {
 	make: Box<dyn Fn(usize) -> T + Send + Sync>,
 	/// Bit `set`: a background build of the set was queued (`Pipes::prewarm`).
 	queued: AtomicU8,
+	/// [PC] b129 P2: who made it (the source line of the `Pipes::new` / `LevelMaker::pipes` / `PropsMaker::pipes` call), for the log
+	/// line of a set built off the background pool (`get`).
+	at: &'static std::panic::Location<'static>,
 }
 
 impl<T> Pipes<T> {
+	#[track_caller]
 	pub(crate) fn new(make: impl Fn(usize) -> T + Send + Sync + 'static) -> Pipes<T> {
-		Pipes { inner: Arc::new(Inner { sets: Default::default(), make: Box::new(make), queued: AtomicU8::new(0) }) }
+		Pipes { inner: Arc::new(Inner { sets: Default::default(), make: Box::new(make), queued: AtomicU8::new(0), at: std::panic::Location::caller() }) }
 	}
 
 	/// Set `set` (`set(metal, fls)`), built now if it is not yet (waits for a build another thread has started).
@@ -140,11 +144,21 @@ impl<T> Pipes<T> {
 		if let Some(t) = c.get() {
 			return t;
 		}
-		// [PC] RAC_DIAG spikes.txt: a build (or the wait for one under way) off the background pool held this thread's frame.
-		if !std::thread::current().name().is_some_and(|n| n.starts_with("pipewarm")) {
-			crate::diag::cause(crate::diag::PIPELINE);
+		let thread = std::thread::current();
+		if thread.name().is_some_and(|n| n.starts_with("pipewarm")) {
+			return c.get_or_init(|| (self.inner.make)(set));
 		}
-		c.get_or_init(|| (self.inner.make)(set))
+		// [PC] RAC_DIAG spikes.txt: a build (or the wait for one under way) off the background pool held this thread's frame.
+		crate::diag::cause(crate::diag::PIPELINE);
+		// [PC] b129 P2: and the log names the set (P1: one 44..60 ms 'pipeline' frame per session that no line named).
+		let (t0, mut built) = (std::time::Instant::now(), false);
+		let t = c.get_or_init(|| {
+			built = true;
+			(self.inner.make)(set)
+		});
+		let what = if built { "built" } else { "waited for" };
+		eprintln!("metalpipe: set {set} of {} {what} on thread {} in {:.1} ms", self.inner.at, thread.name().unwrap_or("?"), t0.elapsed().as_secs_f64() * 1e3);
+		t
 	}
 
 	/// Builds the sets of `group(metal, fire)` now (no build stall later when a fire's map starts or stops being read).
@@ -186,18 +200,31 @@ impl<T: Send + Sync + 'static> Pipes<T> {
 	/// pool's). The lookup-off set is queued first: `Gpu::fls_sets` draws with it while the other one still builds.
 	pub(crate) fn prewarm_in(&self, metal: bool, fire: bool, guard: Option<(&wgpu::Device, super::pipe_guard::Effect)>) {
 		for s in group(metal, fire) {
-			if self.inner.queued.fetch_or(1 << s, Ordering::Relaxed) & (1 << s) == 0 {
-				let (inner, guard) = (self.inner.clone(), guard.map(|(d, e)| (d.clone(), e)));
-				super::pipewarm::submit(Box::new(move || {
-					let build = || {
-						inner.sets[s].get_or_init(|| (inner.make)(s));
-					};
-					match guard {
-						Some((d, e)) => drop(super::pipe_guard::guard(&d, e, build)),
-						None => build(),
-					}
-				}));
-			}
+			self.queue(s, guard);
+		}
+	}
+
+	/// [PC] b129 P2: queues the background build of set `s` alone, once, unless it is built (`Gpu::fls_sets`: the set the frame draws
+	/// with while no light reads a fire shadow map, for every pipeline, from the first level frame on).
+	pub(crate) fn prewarm_set(&self, s: usize) {
+		if self.inner.sets[s].get().is_none() {
+			self.queue(s, None);
+		}
+	}
+
+	/// Queues the background build of set `s` (inside effect `guard`'s build guard), once per set.
+	fn queue(&self, s: usize, guard: Option<(&wgpu::Device, super::pipe_guard::Effect)>) {
+		if self.inner.queued.fetch_or(1 << s, Ordering::Relaxed) & (1 << s) == 0 {
+			let (inner, guard) = (self.inner.clone(), guard.map(|(d, e)| (d.clone(), e)));
+			super::pipewarm::submit(Box::new(move || {
+				let build = || {
+					inner.sets[s].get_or_init(|| (inner.make)(s));
+				};
+				match guard {
+					Some((d, e)) => drop(super::pipe_guard::guard(&d, e, build)),
+					None => build(),
+				}
+			}));
 		}
 	}
 
@@ -209,6 +236,21 @@ impl<T: Send + Sync + 'static> Pipes<T> {
 			Op::Warmed => return self.warmed(metal, fire),
 		}
 		true
+	}
+}
+
+/// [PC] b129 P2: a `Pipes` of any pipeline type (`Gpu::level_pipes`: one list for `fls_op` and the drawn-set prewarm).
+pub(crate) trait SetOps {
+	fn op(&self, op: Op, metal: bool, fire: bool) -> bool;
+	fn prewarm_set(&self, s: usize);
+}
+
+impl<T: Send + Sync + 'static> SetOps for Pipes<T> {
+	fn op(&self, op: Op, metal: bool, fire: bool) -> bool {
+		Pipes::op(self, op, metal, fire)
+	}
+	fn prewarm_set(&self, s: usize) {
+		Pipes::prewarm_set(self, s)
 	}
 }
 
@@ -237,6 +279,7 @@ impl Gpu {
 		let lit = super::flit::lit_maps(rows) && !super::flitquad::fire_bad();
 		let want = if !super::flit::reads_maps(rows) { Fls::Off } else if lit { Fls::Fire } else { Fls::Plain };
 		let (m, fire) = (on(), want == Fls::Fire);
+		self.drawn_prewarm(m);
 		if can && super::sunshadow::omni::lights(gi) > 0 {
 			self.fls_op(Op::Prewarm, m, false);
 			if fire {
@@ -269,15 +312,35 @@ impl Gpu {
 	/// `op` on the sets `group(m, fire)` of every pipeline that holds the lookup (Metal `m`; vegetation and fur use Metal's default
 	/// set); false only for `Op::Warmed` with a set not built yet.
 	fn fls_op(&self, op: Op, m: bool, fire: bool) -> bool {
-		let (p, g, f) = (&self.props_gpu, self, fire);
-		let level = [
-			g.pipeline.op(op, m, f), g.pipeline_cull.op(op, m, f), g.moby_pipelines.op(op, m, f), g.moby_cull.op(op, m, f), g.shrub_pipelines.op(op, m, f),
-			g.tfrag_pipeline.op(op, m, f), g.tfrag_pipeline_lt.op(op, m, f), g.tie_pipelines.op(op, m, f),
-			p.pipeline.op(op, m, f), p.pipeline_cull.op(op, m, f), p.moby_pipelines.op(op, m, f), p.moby_cull.op(op, m, f),
+		// Every pipeline gets the op (no short cut: Prewarm / Warm must reach all).
+		let level = self.level_pipes().fold(true, |ok, p| p.op(op, m, fire) & ok);
+		let (veg, fur) = (self.veg.fls_op(op, fire), self.fur.fls_op(op, fire, &self.device));
+		level && veg && fur
+	}
+
+	/// The Metal-following sets (Deref: the pass's Metal set) of the level, the props and the bindless path.
+	fn level_pipes(&self) -> impl Iterator<Item = &dyn SetOps> {
+		let (p, g) = (&self.props_gpu, self);
+		let level: [&dyn SetOps; 12] = [
+			&g.pipeline, &g.pipeline_cull, &g.moby_pipelines, &g.moby_cull, &g.shrub_pipelines, &g.tfrag_pipeline, &g.tfrag_pipeline_lt, &g.tie_pipelines,
+			&p.pipeline, &p.pipeline_cull, &p.moby_pipelines, &p.moby_cull,
 		];
-		let bindless = self.bindless.as_ref().is_none_or(|b| [b.tie.op(op, m, f), b.pipeline.op(op, m, f), b.pipeline_cull.op(op, m, f), b.shrub_faded.op(op, m, f)].iter().all(|&x| x));
-		let (veg, fur) = (self.veg.fls_op(op, f), self.fur.fls_op(op, f, &self.device));
-		level.iter().all(|&x| x) && bindless && veg && fur
+		let bindless = self.bindless.as_ref().map(|b| -> [&dyn SetOps; 4] { [&b.tie, &b.pipeline, &b.pipeline_cull, &b.shrub_faded] });
+		level.into_iter().chain(bindless.into_iter().flatten())
+	}
+
+	/// [PC] b129 P2 (P1 cause 2: one 44..60 ms 'pipeline' frame per session, a few seconds into a level, inside the level pass): each
+	/// `Pipes` built its set on the render thread on its FIRST draw, so a draw kind first seen later (a moby with a cull mode in the
+	/// blended pass, the vegetation, ...) built its pipelines inside that frame. From the first level frame on, the set the frames draw
+	/// with while no light reads a fire shadow map (Metal `m`, lookup off; the lookup's sets are `fls_op`'s) of every Metal-following
+	/// pipeline and of the vegetation is queued for the background pool, once per set; the render thread then finds it built (or waits
+	/// for a build under way, the first level frame). The same pipelines, built earlier: the pictures are unchanged.
+	fn drawn_prewarm(&self, m: bool) {
+		let s = set_of(m, Fls::Off);
+		for p in self.level_pipes() {
+			p.prewarm_set(s);
+		}
+		self.veg.prewarm_drawn();
 	}
 }
 
@@ -333,7 +396,9 @@ impl LevelMaker {
 		}))
 	}
 
-	/// The lazily built sets (Metal x fire shadows) of `set` (one of the set functions below; `z` = the retail depth test).
+	/// The lazily built sets (Metal x fire shadows) of `set` (one of the set functions below; `z` = the retail depth test). The caller's
+	/// line names them in the build log (`Pipes::get`).
+	#[track_caller]
 	pub(crate) fn pipes<T: 'static>(&self, set: fn(Mk, wgpu::CompareFunction) -> T, z: wgpu::CompareFunction) -> Pipes<T> {
 		let m = self.clone();
 		Pipes::new(move |s| set(&|vs, fs, blend, dw, cmp, cull| m.prim(s, vs, fs, blend, dw, cmp, wgpu::PrimitiveState { cull_mode: cull, ..Default::default() }), z))
@@ -353,19 +418,27 @@ pub(crate) fn opaque_cull(mk: Mk, z: wgpu::CompareFunction) -> [wgpu::RenderPipe
 	[wgpu::Face::Back, wgpu::Face::Front].map(|f| mk("vs", "fs", None, true, z, Some(f)))
 }
 
+/// [PC] b127 W: pass b's blend. With the Enhanced-water cover on (R&C2, `waterfx/cover.rs on`) its alpha marks the frame alpha
+/// (the blend constant's alpha K: alpha-over at K = 0); otherwise plain alpha-over as before (R&C1 unchanged).
+fn moby_b_blend() -> Option<wgpu::BlendState> {
+	Some(super::waterfx::cover::blend(super::waterfx::cover::on()))
+}
+
 /// The moby ABE passes (texel alpha pass a with Z writes, b without).
 pub(crate) fn moby(mk: Mk, _z: wgpu::CompareFunction) -> [wgpu::RenderPipeline; 2] {
-	[mk("vs", "fs_moby_a", ALPHA, true, LE, None), mk("vs", "fs_moby_b", ALPHA, false, LE, None)]
+	let b = moby_b_blend();
+	[mk("vs", "fs_moby_a", ALPHA, true, LE, None), mk("vs", "fs_moby_b", b, false, LE, None)]
 }
 
 /// The ABE pass keeps each packet's VU1 cull mode, as the opaque pass does (a culled packet sends no back / front faces to the GS at
 /// all, whatever the texel alpha): index 2 * (cull - 1) + pass.
 pub(crate) fn moby_cull(mk: Mk, _z: wgpu::CompareFunction) -> [wgpu::RenderPipeline; 4] {
-	let [[a, b], [c, d]] = [wgpu::Face::Back, wgpu::Face::Front].map(|f| [mk("vs", "fs_moby_a", ALPHA, true, LE, Some(f)), mk("vs", "fs_moby_b", ALPHA, false, LE, Some(f))]);
+	let blend_b = moby_b_blend();
+	let [[a, b], [c, d]] = [wgpu::Face::Back, wgpu::Face::Front].map(|f| [mk("vs", "fs_moby_a", ALPHA, true, LE, Some(f)), mk("vs", "fs_moby_b", blend_b, false, LE, Some(f))]);
 	[a, b, c, d]
 }
 
-/// REN-CULL-SHRUB: the faded shrub meshes with / without Z write (texel alpha x A >= 12). Retail shrub TEST_1 ZTST GEQUAL (BRIDGE-27)
+/// REN-CULL-SHRUB: the faded shrub meshes with / without Z write (legacy entry names, both use SHRUB_AREF from GS TEST_1). Retail shrub TEST_1 ZTST GEQUAL (BRIDGE-27)
 /// = LessEqual here (as `moby`); Less dropped coplanar decal shrubs (Eudora dirt paths) along terrain edges, leaving thin lines.
 pub(crate) fn shrub_faded(mk: Mk, _z: wgpu::CompareFunction) -> [wgpu::RenderPipeline; 2] {
 	[mk("vs_shrub", "fs_shrub_ge12", ALPHA, true, LE, None), mk("vs_shrub", "fs_shrub_lt12", ALPHA, false, LE, None)]
@@ -556,5 +629,40 @@ mod tests {
 		}
 		assert_eq!(built.load(Ordering::SeqCst), 5, "each set built once (the fire group is one set)");
 		assert_eq!(*p.get(set(false, false)), set(false, false));
+	}
+
+	/// b129 P2: `prewarm_set` builds that one set on the pool, once; a set the caller built already is never queued.
+	#[test]
+	fn prewarm_set_builds_one_set_once_on_the_pool() {
+		let built = Arc::new(AtomicU32::new(0));
+		let b = built.clone();
+		let p = Pipes::new(move |s| {
+			b.fetch_add(1, Ordering::SeqCst);
+			(s, std::thread::current().name().map(str::to_owned))
+		});
+		let (s, other) = (set_of(false, Fls::Off), set_of(true, Fls::Off));
+		p.prewarm_set(s);
+		p.prewarm_set(s);
+		let t = std::time::Instant::now();
+		while p.inner.sets[s].get().is_none() {
+			assert!(t.elapsed().as_secs() < 20, "the pool builds the queued set");
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+		p.prewarm_set(s);
+		assert_eq!(built.load(Ordering::SeqCst), 1, "built once");
+		assert!(p.get(s).1.as_deref().is_some_and(|n| n.starts_with("pipewarm")), "built by the pool");
+		assert_eq!(p.get(other).0, other);
+		p.prewarm_set(other);
+		assert_eq!(p.inner.queued.load(Ordering::Relaxed), 1 << s, "only the queued set; a built one is not queued");
+		assert_eq!(built.load(Ordering::SeqCst), 2);
+	}
+
+	/// b129 P2: each `Pipes` keeps the source line that made it (the build log's name of the set).
+	#[test]
+	fn each_pipes_keeps_its_call_site() {
+		let (a, b) = (Pipes::new(|s| s), Pipes::new(|s| s));
+		assert!(a.inner.at.file().ends_with("metalpipe.rs"));
+		assert_eq!(a.inner.at.line(),b.inner.at.line());
+		assert_ne!(a.inner.at.column(), b.inner.at.column(), "two calls on one line differ by column");
 	}
 }

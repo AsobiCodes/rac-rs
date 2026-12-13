@@ -98,7 +98,7 @@ use crate::ui::skin::{scoped, Skin};
 fn shell_screen(tabs: &[&str], sel: usize, device: Device) -> PageScreen {
 	PageScreen {
 		menu: tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.to_string(), selected: i == sel, live: true }).collect(),
-		shell: Some(Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into() }),
+		shell: Some(Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into(), ..Default::default() }),
 		device,
 		..Default::default()
 	}
@@ -301,5 +301,20 @@ fn the_window_set_by_the_renderer_is_what_a_page_without_a_scale_draws_at() {
 		let (l, _) = scoped(Skin::V2, || page_draw::frame(&s, &EST));
 		let hd = l.shell.as_ref().and_then(|b| b.v2.as_ref()).expect("2.0 header");
 		assert_eq!(hd.win, win, "{w}x{h}: the page follows the window the renderer set");
+	}
+}
+
+#[test]
+fn v2_shell_without_tab_keys_draws_none() {
+	// [b127] Quick Select (its L1 / R1 turn the ring): the shell asks for no LB / RB tab keys; the tabs start where the prev key stood.
+	for device in [Device::Keyboard, Device::Pad] {
+		let mut s = shell_screen(&TABS, 1, device);
+		let (with, _) = place(&s, Skin::V2, DESIGN_RECT);
+		s.shell.as_mut().unwrap().no_tab_keys = true;
+		let (menu, sb) = place(&s, Skin::V2, DESIGN_RECT);
+		let h = sb.v2.as_ref().expect("2.0 head");
+		assert!(h.caps.is_empty(), "{:?}", h.caps);
+		assert_eq!(menu.len(), TABS.len());
+		assert!(menu[0].rect.x < with[0].rect.x, "{:?} vs {:?}", menu[0].rect, with[0].rect);
 	}
 }

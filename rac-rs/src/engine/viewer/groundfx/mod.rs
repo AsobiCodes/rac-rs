@@ -21,6 +21,7 @@ mod layer;
 mod layer_job;
 pub(crate) mod crater_mesh;
 pub(crate) mod keep_clear;
+mod keep_job;
 mod burst;
 mod burst_gpu;
 
@@ -161,6 +162,7 @@ fn collect_rows<'t>(rows: &[crate::ground_rows::GroundRow], meshes: &[Mesh], tfr
 	let mut others: Vec<([[f32; 3]; 3], u32)> = Vec::new();
 	// [b110 K] M1: R&C1's `meshes` are its placed mobies at their load pose: no keep faces (RAC_SNOW_LOG counts what they were).
 	let mut mobies: Vec<[[f32; 3]; 3]> = Vec::new();
+	let mut unlisted: Vec<[[f32; 3]; 3]> = Vec::new();
 	for (m, mask, lit) in sets {
 		let moby = is_moby(m);
 		for (fi, &(key, f)) in m.faces.iter().enumerate() {
@@ -171,6 +173,9 @@ fn collect_rows<'t>(rows: &[crate::ground_rows::GroundRow], meshes: &[Mesh], tfr
 			let p = [a, b, c];
 			if listed.is_none_or(|(k, _)| k != GroundKind::Snow) && surface::up_facing(&p) {
 				if !moby {
+					if listed.is_none() {
+						unlisted.push(p); // [b132 K] a possible decal over listed sand / dirt (`Surface::mark_over`)
+					}
 					others.push((p, key & mask));
 				} else if log() >= 1 {
 					mobies.push(p);
@@ -210,7 +215,13 @@ fn collect_rows<'t>(rows: &[crate::ground_rows::GroundRow], meshes: &[Mesh], tfr
 	}
 	static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 	s.id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-	s.keep = std::sync::Arc::new(keep_of(&s, &others, &mobies, ties, shrubs, textures));
+	if s.tris.iter().any(|t| t.kind != GroundKind::Snow) {
+		let n = s.mark_over(unlisted.into_iter());
+		if log() >= 1 {
+			eprintln!("snow: {n} unlisted faces lie over sand / dirt (crater accept treats them as no ground)");
+		}
+	}
+	s.keep = std::sync::Arc::new(keep_of(&s, others, mobies, ties, shrubs, textures));
 	if log() >= 1 {
 		let n = |k: GroundKind| s.tris.iter().filter(|t| t.kind == k).count();
 		let listed = kinds.values().filter(|k| k.is_some()).count();
@@ -244,125 +255,22 @@ fn is_moby(m: &Mesh) -> bool {
 /// terrain / world faces per texture identity. [b109 S2] Also the shrubs' faces (Siberius's blue ice plates and the snow banks are
 /// shrubs, [C] RAC_DRAWSKIP=shrub); dev A/B without a rebuild: `RAC_TUNE=snow_keep_ties=0` / `snow_keep_shrubs=0` leave a source out.
 /// [b110 K] Faces are taken up to the deepest snow option (`DEPTH_CM`) and cleared within the depth in force (m5); `mobies` (only
-/// filled with RAC_SNOW_LOG) are the placed-moby faces left out (M1); RAC_SNOW_LOG=1 also logs this function's time and thread (n2).
-fn keep_of<'t>(s: &Surface, others: &[([[f32; 3]; 3], u32)], mobies: &[[[f32; 3]; 3]], ties: impl Iterator<Item = &'t Mesh>, shrubs: impl Iterator<Item = &'t Mesh>, textures: &HashMap<u32, Texture>) -> keep_clear::Keep {
+/// filled with RAC_SNOW_LOG) are the placed-moby faces left out (M1); RAC_SNOW_LOG=1 also logs the build's time and thread (n2).
+/// [b113 K4] built on the "snow keep" thread (keep_job.rs): this thread only copies what the build reads (`keep_job::gather`, the
+/// pieces nowhere near the snow skipped) and returns a late Keep whose set comes later (the layer worker's `factor_at` waits for
+/// it, `set_tie` never does).
+fn keep_of<'t>(s: &Surface, others: Vec<([[f32; 3]; 3], u32)>, mobies: Vec<[[f32; 3]; 3]>, ties: impl Iterator<Item = &'t Mesh>, shrubs: impl Iterator<Item = &'t Mesh>, textures: &HashMap<u32, Texture>) -> keep_clear::Keep {
 	if !s.tris.iter().any(|t| t.kind == GroundKind::Snow) {
 		return keep_clear::Keep::default();
 	}
 	let t0 = std::time::Instant::now();
 	let live = crate::ground_tune::get().snow_depth_m() + keep_clear::OVER;
 	let reach = crate::ground_tune::DEPTH_CM.1 as f32 / 100.0 + keep_clear::OVER;
-	let mut k = keep_clear::Keep::new(live, reach);
-	k.add(s, others.iter().map(|o| o.0));
-	let terrain = k.len();
-	let at = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
-	let (ms_terrain, t1) = (at(t0), std::time::Instant::now());
-	// [b112 K3b] m3: where the snow is, so pieces nowhere near it are skipped before their faces are read.
-	let occ = keep_clear::SnowOcc::new(s);
-	let (ms_occ, t2) = (at(t1), std::time::Instant::now());
-	// [b109 S3] Shrubs and ties through `keep_clear::pick` (flat covering faces; a shrub only as a whole low plate).
-	let mut pk = Picker { textures, cover: HashMap::new(), faces: Vec::new(), out: Vec::new(), near: HashMap::new(), shown: 0, bottoms: 0, weld: keep_clear::Welded::default(), occ, pieces: 0, skipped: 0 };
-	let n_ties = if crate::devtune::f32("snow_keep_ties", 1.0) != 0.0 { ties.enumerate().map(|(i, m)| pk.add(&mut k, s, m, false, Some(i))).sum::<usize>() } else { 0 };
-	let (ms_ties, t3) = (at(t2), std::time::Instant::now());
-	let n_shrubs = if crate::devtune::f32("snow_keep_shrubs", 1.0) != 0.0 { shrubs.map(|m| pk.add(&mut k, s, m, true, None)).sum::<usize>() } else { 0 };
-	let ms_shrubs = at(t3);
-	let ms = at(t0);
-	if log() >= 1 {
-		let mut v: Vec<_> = pk.near.iter().collect();
-		v.sort_by_key(|e| format!("{:?}", e.0));
-		eprintln!("snow: keep pick of the shrubs / ties near the snow: {v:?}");
-		let n_moby = mobies.iter().filter(|p| keep_clear::Keep::keeps(s, live, p)).count();
-		eprintln!("snow: keep set built in {ms:.1} ms on thread {:?} (terrain / world {ms_terrain:.1} ms, snow cells {ms_occ:.1} ms, ties {ms_ties:.1} ms, shrubs {ms_shrubs:.1} ms; {} of {} tie / shrub pieces skipped, nowhere near the snow); left out {n_moby} placed-moby faces over the snow (of {}), {} bottom faces of closed pieces", std::thread::current().name().unwrap_or("?"), pk.skipped, pk.pieces, mobies.len(), pk.bottoms);
-	}
-	if log() >= 1 {
-		let mut by_tex: HashMap<u32, usize> = HashMap::new();
-		for (_, key) in others.iter().filter(|o| keep_clear::Keep::keeps(s, reach, &o.0)) {
-			*by_tex.entry(*key).or_default() += 1;
-		}
-		eprintln!("snow: keep {} faces over the snow (reach {reach:.2} m): {terrain} terrain / world, {n_ties} ties, {n_shrubs} shrubs", k.len());
-		let mut v: Vec<_> = by_tex.into_iter().collect();
-		v.sort_by_key(|e| std::cmp::Reverse(e.1));
-		for (key, n) in v.iter().take(12) {
-			let h = textures.get(key).filter(|t| !t.rgba.is_empty()).map_or(0, metalfx::texture_hash);
-			eprintln!("snow: keep  {n} faces of texture {h:#018x} (key {key:#x})");
-		}
-	}
-	k
-}
-
-/// [b109 S3] `keep_of`'s pass over the shrubs / ties: per texture whether it covers (`keep_clear::clear_share`, cached), buffers
-/// reused per piece; RAC_SNOW_LOG=1: the pick per piece near the snow and the first pieces' shape.
-struct Picker<'a> {
-	textures: &'a HashMap<u32, Texture>,
-	cover: HashMap<u32, f32>,
-	faces: Vec<([[f32; 3]; 3], bool)>,
-	out: Vec<[[f32; 3]; 3]>,
-	near: HashMap<(&'static str, keep_clear::Pick), usize>,
-	shown: usize,
-	/// [b110 K] m4: picked faces left out as the bottom of a closed piece.
-	bottoms: usize,
-	/// [b111 K2] m1: the current piece's welded parts (`keep_clear::closed_under`), buffers reused per piece.
-	weld: keep_clear::Welded,
-	/// [b112 K3b] m3: where the listed snow is; the pieces seen and those skipped by it (RAC_SNOW_LOG).
-	occ: keep_clear::SnowOcc,
-	pieces: usize,
-	skipped: usize,
-}
-
-impl Picker<'_> {
-	/// Adds `m`'s picked faces to `k` (`tie`: its tie index, [b110 K] m5); how many it kept.
-	fn add(&mut self, k: &mut keep_clear::Keep, s: &Surface, m: &Mesh, shrub: bool, tie: Option<usize>) -> usize {
-		// [b112 K3b] m3: a piece whose box meets no listed snow has no face `keeps` takes (`SnowOcc::may` is a superset): nothing
-		// to read (and nothing for the RAC_SNOW_LOG counts, which only count pieces with such a face).
-		self.pieces += 1;
-		if !self.occ.may_points(&m.positions, k.reach) {
-			self.skipped += 1;
-			return 0;
-		}
-		self.faces.clear();
-		let mut clear = 0.0f32;
-		for &(key, f) in &m.faces {
-			let [Some(a), Some(b), Some(c)] = f.map(|i| m.positions.get(i as usize).copied()) else { continue };
-			let key = key & crate::mobies::KEY_MASK;
-			let textures = self.textures;
-			let share = *self.cover.entry(key).or_insert_with(|| textures.get(&key).filter(|t| !t.rgba.is_empty()).map_or(0.0, |t| keep_clear::clear_share(&t.rgba)));
-			clear = clear.max(share);
-			self.faces.push(([a, b, c], share < keep_clear::CLEAR_SHARE));
-		}
-		let pick = keep_clear::pick(&self.faces, shrub, &mut self.out);
-		if log() >= 1 && self.faces.iter().any(|f| keep_clear::Keep::keeps(s, k.reach, &f.0)) {
-			*self.near.entry((if shrub { "shrub" } else { "tie" }, pick)).or_default() += 1;
-			if shrub && self.shown < 40 {
-				self.shown += 1;
-				let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-				for v in self.faces.iter().flat_map(|f| f.0.iter()) {
-					for j in 0..3 {
-						(lo[j], hi[j]) = (lo[j].min(v[j]), hi[j].max(v[j]));
-					}
-				}
-				let flat: f32 = self.faces.iter().filter(|f| keep_clear::flat_nz(&f.0) > keep_clear::FLAT_NZ).map(|f| keep_clear::area_xy(&f.0)).sum();
-				eprintln!("snow: keep shrub at {:.1?}: {pick:?}, {} faces, high {:.2} wide {:.2}, flat {flat:.2} m2, clear <= {clear:.2}", [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]], self.faces.len(), hi[2] - lo[2], (hi[0] - lo[0]).max(hi[1] - lo[1]));
-			}
-		}
-		if self.out.is_empty() {
-			return 0;
-		}
-		// [b110 K] m4: over the snow, and not the bottom face of a closed piece (tested only for the few faces over the snow).
-		// [b111 K2] m1: the piece's welded parts only when a face is over the snow; n1: `keeps` runs once (`add_kept`).
-		if s.is_empty() {
-			return 0;
-		}
-		let (reach, faces) = (k.reach, &self.faces);
-		self.out.retain(|f| keep_clear::Keep::keeps(s, reach, f));
-		let over = self.out.len();
-		if over > 0 {
-			self.weld.build(faces);
-			let weld = &mut self.weld;
-			self.out.retain(|f| !keep_clear::closed_under(f, faces, weld));
-		}
-		self.bottoms += over - self.out.len();
-		k.add_kept(self.out.iter().copied(), tie)
-	}
+	let use_ties = crate::devtune::f32("snow_keep_ties", 1.0) != 0.0;
+	let use_shrubs = crate::devtune::f32("snow_keep_shrubs", 1.0) != 0.0;
+	let mut input = keep_job::gather(s, others, mobies, ties, shrubs, textures, live, reach, use_ties, use_shrubs);
+	input.ms_main = t0.elapsed().as_secs_f32() * 1000.0;
+	keep_job::spawn(input)
 }
 
 impl GroundFx {

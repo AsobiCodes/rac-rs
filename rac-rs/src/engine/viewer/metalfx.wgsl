@@ -12,7 +12,7 @@
 // `MK_RMAX`); rough metal stays at the retail picture; toward grazing angles the smooth part reflects the surroundings themselves
 // (Fresnel). On top: GGX highlights of the draw's key light pair and the retail dynamic lights (points and the posed moby's third light),
 // coloured like the metal (gold glints golden).
-// Kinds (bits 2..3 of `i.metal`): 0 polished, 1 mirror chrome, 2 brushed / worn, 3 painted metal; bit 1 = equipment (gentler).
+// Kinds (bits 2..3 of `i.metal`): 0 polished, 1 mirror chrome, 2 brushed / worn, 3 painted metal; bit 1 = equipment (gentler); bit 0 = a metal draw (a draw with bit 1 alone is frozen water, icefx/frozen.wgsl).
 // u.metal: [0] (reflection, dielectric F0, reflected-colour share, highlight), [1] roughness per kind, [2] (equipment, env ready,
 // SSR ready, SSR cells), [3] (SSR distance, SSR thickness, highlight roughness floor, dynamic-light highlight), [4..8] the previous
 // frame's view-projection (SSR), [8] metalness per kind, [9] (sky gain, SSR edge fade, SSR roughness cut, ground gain), [10] (strength
@@ -530,7 +530,7 @@ fn metal_lights(i: VOut, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec3<f32> {
 
 fn metal_look(i: VOut, rgb: vec3<f32>) -> vec3<f32> {
 	if (!MK_ON) { return rgb; }
-	if (u.keep_tail.y <= 0.0 || i.metal == 0u) { return rgb; }
+	if (u.keep_tail.y <= 0.0 || (i.metal & 1u) == 0u) { return rgb; }
 	let kind = (i.metal >> 2u) & 3u;
 	let rough = clamp(u.metal[1][kind], 0.02, 1.0);
 	let metalness = clamp(u.metal[8][kind], 0.0, 1.0);

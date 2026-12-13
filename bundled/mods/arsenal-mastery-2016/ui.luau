@@ -380,7 +380,9 @@ local function pad_step(rep)
 end
 
 -- omni.on_pad hands (port, report); main may pass the report alone. The report is changed in place and returned.
+local style = require("style")
 function M.on_pad(a, b)
+	if not style.grid() then return b or a end
 	local rep = a
 	if type(rep) ~= "buffer" then rep = b end
 	if type(rep) ~= "buffer" then return nil end
@@ -755,6 +757,10 @@ function M.on_event(name, a)
 end
 
 function M.on_frame(t)
+	if not style.grid() then
+		if st.open then close("progression changed") end
+		return
+	end
 	st.tick = type(t) == "number" and t or st.tick + 1
 	local okm, m = pcall(omni.mode)
 	if okm and m ~= st.mode then set_mode(m) end

@@ -76,7 +76,7 @@ fn buy_all_row(b: &mut Built, f: &Facts, m: &dyn TextMeasure) -> f32 {
 	let sub = match (hungry, fill_up.rounds) {
 		(false, _) => word(&t::AMMO_FULL, f.lang).to_string(),
 		(true, 0) => word(&t::NOT_ENOUGH, f.lang).to_string(),
-		_ => format!("{} +{} \u{b7} {} {}", word(&t::AMMO, f.lang), fill_up.rounds, commas(fill_up.cost), v1::bolts_word(f, fill_up.cost)),
+		_ => t::buyall_sub(f.lang, fill_up.rounds, fill_up.cost),
 	};
 	let lw = if ready { v1::lead_w(f, Symbol::Square, m) } else { 0.0 };
 	if ready {
@@ -184,7 +184,7 @@ fn buyall_detail(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 		text(&mut b.prims, x, DETAIL.y + 62.0 + 20.0 * k as f32, FontRole::Regular, 14.0, *colour, Align::Left, w, 0.0, s);
 	}
 	let rect = Rect::new(x, DETAIL.bottom() - 22.0 - 46.0, w, 46.0);
-	let (label, price) = if fill_up.rounds > 0 { (format!("{} +{}", word(&t::AMMO, f.lang), fill_up.rounds), commas(fill_up.cost)) } else { (word(&t::TOTAL, f.lang).to_string(), "\u{2014}".to_string()) };
+	let (label, price) = if fill_up.rounds > 0 { (t::rounds_label(f.lang, fill_up.rounds), commas(fill_up.cost)) } else { (word(&t::TOTAL, f.lang).to_string(), "\u{2014}".to_string()) };
 	price_line(&mut b.prims, rect, &label, &price, false);
 	let ready = v.can_refill();
 	let say = if ready { &t::BUY_ALL } else if hungry { &t::NOT_ENOUGH } else { &t::AMMO_FULL };
@@ -275,7 +275,7 @@ fn prompt(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 	let total = if r.ammo { qty * r.price } else { r.price };
 	let out = &mut b.prims;
 	text(out, x, y + 24.0, FontRole::Regular, 15.0, col::BODY, Align::Left, 120.0, 0.0, word(&t::TOTAL, f.lang));
-	text(out, x + w, y + 24.0, FontRole::Condensed, 28.0, col::GOLD_LIGHT, Align::Right, w - 130.0, 0.0, &format!("{} {}", commas(total), v1::bolts_word(f, total)));
+	text(out, x + w, y + 24.0, FontRole::Condensed, 28.0, col::GOLD_LIGHT, Align::Right, w - 130.0, 0.0, &t::cost_line(f.lang, total));
 	let by = d.bottom() - 30.0 - 46.0;
 	let half = (w - 12.0) * 0.5;
 	let (ok, no) = (Rect::new(x, by, half, 46.0), Rect::new(x + half + 12.0, by, half, 46.0));

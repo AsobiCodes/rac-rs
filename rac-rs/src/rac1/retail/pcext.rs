@@ -85,6 +85,7 @@ mod presets; pub mod ui_bridge; pub mod mstyle; pub mod quitrow; pub mod tabrows
 pub(crate) mod titlegfx;
 pub mod crater_coll; // [b88 D4f] sand-crater collision glue (rac_formats::coll_drive)
 mod texts;
+pub(crate) mod jp_text; // [JP] the PC rows' Japanese in JP retail bytes
 use texts::{lang_of, pool_slot, text_for, NEW_IDS, TEXTS};
 /// Reserved RAM: all zero in every savestate scanned, below the ELF image (0x100000) and outside the rec/hand range.
 pub const BASE: u32 = 0xB0000;
@@ -224,6 +225,10 @@ pub static TABLES: [u32; 19] = [
 /// `TABLES` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 pub static TABLES_USA: [u32; 19] = [
 	0x1b5b40, 0x1b5fc0, 0x1b6140, 0x1b5c40, 0x1b5cc0, 0x1b5fc0, 0x1b62c0, 0x1b5bc0, 0x1b6340, 0x1b5cc0, 0x1b5fc0, 0x1b6540, 0x1b5fc0, 0x1b5e40, 0x1b6240, 0x1b6140, 0x1b5fc0, 0x1b6440, 0x1b6540,
+];
+/// Japan twin of `TABLES` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+pub static TABLES_JP: [u32; 19] = [
+	0x1b5cc0, 0x1b60c0, 0x1b6240, 0x1b5d40, 0x1b5dc0, 0x1b6140, 0x1b63c0, 0x1b5cc0, 0x1b6440, 0x1b5dc0, 0x1b60c0, 0x1b6640, 0x1b60c0, 0x1b5f40, 0x1b63c0, 0x1b6240, 0x1b60c0, 0x1b6540, 0x1b6640,
 ];
 const PTR_OFF: u32 = 0x94;
 const SIG: [u32; 2] = [0x4fa2, 0x15ede0];
@@ -413,7 +418,7 @@ pub fn init(cold: bool) {
 	let rows = furopt::rows(&opts);
 	GFX.store(pack_gfx(swap_rows(rows)), Ordering::Relaxed);
 	(fogopt::set(rows[13]), cloudopt::set(rows[14]), furopt::set(rows[15], rows[16]), fireopt::set(rows[17]), smokeopt::set(rows[18]));
-	texfilter::set(opts.texfilter.unwrap_or(true)); rac_engine::snow_option::init(&opts); rac_engine::detail_option::init(&opts); rac_engine::ground_tune::init(&opts); rac_engine::ui::live::set_dim("cratercoll", rac_engine::ground_tune::coll_dim(&opts)); // [PC] Snow & sand (keys snow=, ground_tune.rs); [b104 BM-1] Surface detail (key surfdetail=)
+	texfilter::set(opts.texfilter.unwrap_or(true)); rac_engine::snow_option::init(&opts); rac_engine::achievements::popup::init(&opts); /* [b133 T] achpopup= */rac_engine::detail_option::init(&opts); rac_engine::lava_option::init(&opts); /* [b133 LV2] Lava (key lavalook=) */ rac_engine::wfx_option::init(&opts); /* [b133 WD] Weapon effects: no longer greyed out, R&C1 has rows (rac1/wfx_rows.rs) */ rac_engine::ground_tune::init(&opts); rac_engine::ui::live::set_dim("cratercoll", rac_engine::ground_tune::coll_dim(&opts)); // [PC] Snow & sand (keys snow=, ground_tune.rs); [b104 BM-1] Surface detail (key surfdetail=)
 	FULLSCREEN.store(opts.fullscreen_on(), Ordering::Relaxed);
 	modcam::set_active(opts.camera_modern());
 	modcam::set_smooth(opts.camfeel_smooth());
@@ -617,13 +622,19 @@ fn apply(s: &mut St, cam: u8, strafe: u8, buyall: u8, changed: bool) {
 /// Idempotent: a second look finds the copy's address, not the table's. Guards: the level has a row, the item points at the
 /// table and the table starts with the retail signature, so another overlay (loading, other level) is never touched.
 fn patch_rows(mem: &mut Mem, level: u32) -> bool {
-	let Some(&t) = (*crate::retail::disc::pick(&TABLES, &TABLES_USA)).get(level as usize) else { return false };
+	let Some(&t) = (*crate::retail::disc::pick3(&TABLES, &TABLES_USA, &TABLES_JP)).get(level as usize) else { return false };
 	patch_rows_at(mem, t)
 }
 
-/// `patch_rows` for the retail table at `t` (a `TABLES` / `TABLES_USA` entry).
+/// `patch_rows` for the retail table at `t` (a `TABLES` / `TABLES_USA` / `TABLES_JP` entry).
 fn patch_rows_at(mem: &mut Mem, t: u32) -> bool {
-	if mem.rd32(t + PTR_OFF) != t || mem.rd32(t) != SIG[0] || mem.rd32(t + 4) != SIG[1] {
+	patch_rows_on(mem, t, sig(), crate::retail::disc::tid_disc)
+}
+
+/// `patch_rows_at` with the disc's signature and its text-id numbering `tid` (PAL id -> the running disc's; Japan: PAL + 1 for
+/// the Camera Options texts, `text_ids_jp::to_jp`) given, so tests run it for every disc.
+fn patch_rows_on(mem: &mut Mem, t: u32, sig: [u32; 2], tid: impl Fn(u32) -> u32) -> bool {
+	if mem.rd32(t + PTR_OFF) != t || mem.rd32(t) != sig[0] || mem.rd32(t + 4) != sig[1] {
 		return false;
 	}
 	// The retail records Left / Right and Up / Down, then the Camera speed row (the retail Slow / Medium / Fast record is replaced
@@ -638,15 +649,26 @@ fn patch_rows_at(mem: &mut Mem, t: u32) -> bool {
 	w.extend([ID_LOCKSTR, LOCKSTRSEL, ID_LPCT, ID_LPCT, 0, 0]);
 	w.extend([0; 6]);
 	for (i, v) in w.iter().enumerate() {
-		mem.wr32(TAB + 4 * i as u32, *v);
+		// The retail records (words 0..=12) are copied as read; the PC rows' retail ids (On / Off) as the disc numbers them.
+		mem.wr32(TAB + 4 * i as u32, if i > 12 { tid(*v) } else { *v });
 	}
 	mem.wr32(t + PTR_OFF, TAB);
 	true
 }
 
+/// `SIG` as the running disc has it (Japan: the text id's twin, text_ids_jp.rs, and the moved core address).
+fn sig() -> [u32; 2] {
+	sig_with(crate::retail::disc::tid_disc, crate::retail::disc::va::<u32>)
+}
+
+/// `SIG` through a text-id map `tid` and a core-address map `core` (tests: Japan's `to_jp` and its core table).
+fn sig_with(tid: impl Fn(u32) -> u32, core: impl Fn(u32) -> u32) -> [u32; 2] {
+	[tid(SIG[0]), core(SIG[1])]
+}
+
 /// Whether `a` holds the retail Options list records: the seven rows (`OPTIONS_ROWS`), then the zero record.
 fn is_options_list(mem: &mut Mem, a: u32) -> bool {
-	(0x10_0000..0x200_0000).contains(&a) && OPTIONS_ROWS.iter().enumerate().all(|(i, &id)| mem.rd32(a + 12 * i as u32) & 0xffff == id) && mem.rd32(a + 12 * 7) == 0
+	(0x10_0000..0x200_0000).contains(&a) && OPTIONS_ROWS.iter().enumerate().all(|(i, &id)| crate::retail::disc::tid_pal(mem.rd32(a + 12 * i as u32) & 0xffff) == id) && mem.rd32(a + 12 * 7) == 0
 }
 
 /// The Graphics page of `level` (module doc): when the Options list of the running level still reads its retail records, the
@@ -656,9 +678,10 @@ fn is_options_list(mem: &mut Mem, a: u32) -> bool {
 /// Options page id 8; the list, description and picture items by their data), so another overlay is never touched. Idempotent:
 /// a patched list points at `OPT_RECS`. Overlay data is initialised by every level load, so the poll patches again after one.
 fn patch_graphics(mem: &mut Mem, level: u32) -> bool {
-	let Some(&t) = (*crate::retail::disc::pick(&TABLES, &TABLES_USA)).get(level as usize) else { return false };
+	let Some(&t) = (*crate::retail::disc::pick3(&TABLES, &TABLES_USA, &TABLES_JP)).get(level as usize) else { return false };
 	let (cp, val) = (t - 0xe0, t + 0x60);
-	if mem.rd32(t) != SIG[0] || mem.rd32(t + 4) != SIG[1] || mem.rd32(cp + 0x3c) != 0x1d {
+	let sig = sig();
+	if mem.rd32(t) != sig[0] || mem.rd32(t + 4) != sig[1] || mem.rd32(cp + 0x3c) != 0x1d {
 		return false;
 	}
 	let opt = mem.rd32(cp + 0x38);
@@ -674,11 +697,11 @@ fn patch_graphics(mem: &mut Mem, level: u32) -> bool {
 	};
 	let text = items.iter().copied().find(|&it| {
 		let d = mem.rd32(it + 0x34);
-		mem.rd32(it + 0x30) == 0x90 && mem.rd32(d + 4 * GRAPHICS_ROW as u32) == 0x4f39
+		mem.rd32(it + 0x30) == 0x90 && crate::retail::disc::tid_pal(mem.rd32(d + 4 * GRAPHICS_ROW as u32)) == 0x4f39
 	});
 	let pic = items.iter().copied().find(|&it| mem.rd32(it + 0x34) == 0x20 && mem.rd32(it + 0x38) == 0x93 && mem.rd32(it + 0x3c) == 0x85);
 	let cam_items: Vec<u32> = (0..14).map(|k| mem.rd32(cp + 0x44 + 4 * k)).take_while(|&a| (0x10_0000..0x200_0000).contains(&a)).collect();
-	let hdr = cam_items.into_iter().find(|&it| mem.rd32(it + 0x34) == ID_CAMERA_OPTIONS);
+	let hdr = cam_items.into_iter().find(|&it| crate::retail::disc::tid_pal(mem.rd32(it + 0x34)) == ID_CAMERA_OPTIONS);
 	let (Some(text), Some(pic), Some(hdr)) = (text, pic, hdr) else { return false };
 	// The pictures: the seven Options ones and, for Graphics, help_ss 5 (the ToC's help_ss records end where options_ss start).
 	let src = mem.rd32(pic + 0x30);
@@ -788,6 +811,10 @@ pub fn hook_front(m: &mut ee_oracle::Machine) {
 	if !enabled() {
 		return;
 	}
+	if super::disc::jp() {
+		let done = jp_route(&mut m.cpu.mem, JpRoute::of_disc());
+		eprintln!("retail: PC options: Japan title root -> Options page: {done}");
+	}
 	let ram = &m.cpu.mem.ram;
 	let rd = |a: usize| u32::from_le_bytes(ram[a..a + 4].try_into().unwrap());
 	let found: Vec<u32> = (0x10_0000..0x40_0000 - 4 * TITLE_CODE.len()).step_by(4).filter(|&a| TITLE_CODE.iter().enumerate().all(|(k, &(v, mask))| rd(a + 4 * k) & mask == v)).map(|a| a as u32).collect();
@@ -796,6 +823,63 @@ pub fn hook_front(m: &mut ee_oracle::Machine) {
 		m.cpu.add_host_stub(a, "title Options list (pcext)", sig, title_options);
 		eprintln!("retail: PC options: title Options hook at {a:#x}");
 	}
+}
+
+/// Japan (SCPS-15037): where the title's route to the Options page lives (`jp_route`). PAL page structs through `va` (JP = PAL +
+/// 0x200 in both front-end scopes [C], test `jp_route_addresses`): the root's third button record (PAL 0x1d4600 = [Options 0x4ee7,
+/// page 0x1d4708, 0]), the root page, the Options page and the Sound page.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct JpRoute {
+	rec: u32,
+	root: u32,
+	options: u32,
+	sound: u32,
+}
+
+impl JpRoute {
+	fn of_disc() -> Self {
+		use super::disc::va;
+		use super::menu_model::addrs::{P_OPTIONS, P_ROOT, P_SOUND};
+		JpRoute { rec: va(0x1d4600_u32), root: va(P_ROOT), options: va(P_OPTIONS[0]), sound: va(P_SOUND) }
+	}
+}
+
+/// The PAL Options text (the root's third row there); Japan numbers it the same (`text_ids_jp::to_jp` identity below 0x4f28) and
+/// holds its own Japanese word under it.
+const ID_TITLE_OPTIONS: u32 = 0x4ee7;
+/// The Language row of the title Options lists (PAL id; Japan's raw 0x4f2c).
+const FRONT_LANGUAGE: u32 = 0x4f2b;
+/// The Sound page's slot sequences 2..4 under Options (PAL [C]: 0xca, 0xd2, 0xd7; class 0x472). Japan's Sound page, moved to the
+/// root, plays 0xd8..0xda, the three sequences its class adds right after PAL's last (0xd7) [I: the table below them is PAL's:
+/// Options / Language / Video keep 0xbe..0xcb on JP].
+const SOUND_SEQS: [u32; 3] = [0xca, 0xd2, 0xd7];
+
+/// Japan's title root lists New Game, Load Game, Sound: the disc keeps the whole title Options page (0x1d4908: parent root, id
+/// 0x2f, its list set-up is the `TITLE_CODE` copy `hook_front` binds) with nothing pointing at it. This gives the root the PAL /
+/// USA route: the third record opens Options (label: the disc's own Options text), and the Sound page is Options' child again
+/// (parent word +0x38, PAL's fly-in sequences), so `build_title` finds Video and Sound under one parent and adds the PC pages.
+/// Checks every word first (retail JP data or this route already set); false = left as it is.
+pub(super) fn jp_route(mem: &mut Mem, a: JpRoute) -> bool {
+	let ok = |a: u32| (0x10_0000..0x200_0000).contains(&a);
+	if ![a.rec, a.root, a.options, a.sound].iter().all(|&x| ok(x)) {
+		return false;
+	}
+	let pages = mem.rd32(a.root + 0x38) == 0 && mem.rd32(a.root + 0x3c) == 0x2e && mem.rd32(a.options + 0x38) == a.root && mem.rd32(a.options + 0x3c) == 0x2f && mem.rd32(a.sound + 0x3c) == 0x20;
+	let label = 3 << 16 | super::text_ids_jp::to_jp(ID_TITLE_OPTIONS).unwrap_or(ID_TITLE_OPTIONS);
+	let (r0, r1) = (mem.rd32(a.rec), mem.rd32(a.rec + 4));
+	let retail = r0 == 3 << 16 | FRONT_SOUND && r1 == a.sound && mem.rd32(a.sound + 0x38) == a.root;
+	let set = r0 == label && r1 == a.options && mem.rd32(a.sound + 0x38) == a.options;
+	if !pages || !(retail || set) {
+		return false;
+	}
+	// The record's third word is the menu's own (runtime): kept.
+	mem.wr32(a.rec, label);
+	mem.wr32(a.rec + 4, a.options);
+	mem.wr32(a.sound + 0x38, a.options);
+	for (k, s) in SOUND_SEQS.iter().enumerate() {
+		mem.wr32(a.sound + 8 + 4 * k as u32, *s);
+	}
+	true
 }
 
 /// The title's Options page (host stub on its list set-up, `hook_front`): the retail rows of the disc's region and a Graphics row
@@ -818,6 +902,13 @@ fn title_options(c: &mut Cpu) -> bool {
 /// row table are rebuilt on every entry to Options, the list records only when the rows changed (their third word is the
 /// menu's own).
 fn build_title(mem: &mut Mem, pc: u32, item: u32, s: &mut St) -> Option<u64> {
+	build_title_on(mem, pc, item, s, super::disc::jp())
+}
+
+/// `build_title` on the disc `jp` says (tests pass it). Japan: text ids compared as PAL numbers them (`text_ids_jp::to_pal`: the
+/// Video header / row are PAL + 1 there) and no Language row (a one-language disc; its page lists nothing to pick).
+fn build_title_on(mem: &mut Mem, pc: u32, item: u32, s: &mut St, jp: bool) -> Option<u64> {
+	let pal_id = |id: u32| if jp { super::text_ids_jp::to_pal(id) } else { id };
 	let ok = |a: u32| (0x10_0000..0x200_0000).contains(&a);
 	let imm = |w: u32| w as u16 as i16 as i32 as u32;
 	// lui v0,hi; lw v0,lo(v0) (the region word); ...; lui v0,hi; ...; addiu v0,v0,pal; addiu v0,v0,ntsc.
@@ -828,19 +919,22 @@ fn build_title(mem: &mut Mem, pc: u32, item: u32, s: &mut St) -> Option<u64> {
 		return None;
 	}
 	let rows = |mem: &mut Mem, a: u32| -> Vec<[u32; 3]> { (0..5).map(|i| [mem.rd32(a + 12 * i), mem.rd32(a + 12 * i + 4), mem.rd32(a + 12 * i + 8)]).take_while(|r| r[0] != 0).collect() };
-	let page = |rs: &[[u32; 3]], id: u32| rs.iter().find(|r| r[0] == id | 3 << 16).map(|r| r[1]).filter(|&p| ok(p));
+	let page = |rs: &[[u32; 3]], id: u32| rs.iter().find(|r| r[0] >> 16 == 3 && pal_id(r[0] & 0xffff) == id).map(|r| r[1]).filter(|&p| ok(p));
 	let is_pal = mem.rd32(region) != 0;
 	let shown = if is_pal { pal } else { ntsc };
 	let mut recs = rows(mem, shown);
+	if jp {
+		recs.retain(|r| pal_id(r[0] & 0xffff) != FRONT_LANGUAGE);
+	}
 	let (Some(video), Some(sound)) = (page(&rows(mem, pal), FRONT_VIDEO), page(&recs, FRONT_SOUND)) else { return None };
 	if recs.len() > 3 || recs.iter().any(|r| r[0] >> 16 != 3) || mem.rd32(video + 0x38) != mem.rd32(sound + 0x38) {
 		return None;
 	}
 	let items: Vec<u32> = (0..14).map(|k| mem.rd32(video + 0x44 + 4 * k)).filter(|&a| ok(a)).collect();
-	let hdr = items.iter().copied().find(|&it| mem.rd32(it + 0x34) == FRONT_VIDEO_HDR);
+	let hdr = items.iter().copied().find(|&it| pal_id(mem.rd32(it + 0x34)) == FRONT_VIDEO_HDR);
 	let val = items.iter().copied().find(|&it| {
 		let t = mem.rd32(it + 0x34);
-		ok(t) && mem.rd32(t) == FRONT_VIDEO_ROW
+		ok(t) && pal_id(mem.rd32(t)) == FRONT_VIDEO_ROW
 	});
 	let (Some(hdr), Some(val)) = (hdr, val) else { return None };
 	setup(mem, s);
@@ -888,13 +982,13 @@ pub fn title_rows() -> Vec<(u32, u32)> {
 
 /// The new texts in `lang` (0 En .. 4 It) as the mirror's strings (font bytes as chars, like the disc's texts).
 pub fn texts(lang: usize) -> impl Iterator<Item = (u32, String)> {
-	NEW_IDS.iter().enumerate().map(move |(k, &id)| (id, TEXTS[k][lang.min(4)].iter().map(|&b| b as char).collect())).chain(std::iter::once(cullwarn::text_item(lang)))
+	NEW_IDS.iter().enumerate().map(move |(k, &id)| (id, jp_text::pick(lang, jp_text::SLOT, |l| TEXTS[k][l.min(4)].to_vec()).iter().map(|&b| b as char).collect())).chain(std::iter::once(cullwarn::text_item(lang)))
 }
 
 /// The text lookup hand: the three new ids get their string for the game's language; every other id goes to `prompts::lookup`
 /// (keyboard prompts; it declines with a gamepad, so retail runs).
 fn text_hook(c: &mut Cpu) -> bool {
-	let id = quitrow::swapped(c.g(4) as u32); // retail's Quit Game texts become the Quit to Desktop ones while that row opened the page (quitrow.rs)
+	let id = quitrow::swapped(super::disc::tid_pal(c.g(4) as u32)); // retail's Quit Game texts become the Quit to Desktop ones while that row opened the page (quitrow.rs)
 	// The Lock-on / Camera speed rows' texts (camopts section below): own pool, one slot per id.
 	if (ID_LOCKON..=ID_LPCT).contains(&id) {
 		return camopt_text(c, id);
@@ -902,7 +996,11 @@ fn text_hook(c: &mut Cpu) -> bool {
 	let lang = lang_of(&mut c.mem);
 	// The Controls page's texts (pcctl.rs): they follow the bindings at every look; the Debug section's ids have a pool of their own.
 	if (0x7f40..super::pcctl::ID_LAST).contains(&id) || (super::pcctl::ID_DBG0..super::pcctl::ID_DBG_END).contains(&id) || super::pcdisp::serves(id) {
-		return super::pcctl::text_hook(c, id, lang);
+		let r = super::pcctl::text_hook(c, id, lang);
+		if r {
+			jp_text::rewrite_v0(c); // [JP] in place, never longer
+		}
+		return r;
 	}
 	// The Culling warning in the Graphics title bar (cullwarn.rs).
 	if id == cullwarn::ID {
@@ -910,12 +1008,16 @@ fn text_hook(c: &mut Cpu) -> bool {
 	}
 	// The Mods page's texts (pcmods.rs).
 	if (super::pcmods::ID_FIRST..super::pcmods::ID_END).contains(&id) {
-		return super::pcmods::text_hook(c, id, lang);
+		let r = super::pcmods::text_hook(c, id, lang);
+		if r {
+			jp_text::rewrite_v0(c);
+		}
+		return r;
 	}
 	// Not one of ours: the keyboard's button prompts (prompts.rs) or retail's own lookup.
 	let Some(k) = NEW_IDS.iter().position(|&n| n == id) else { return super::prompts::lookup(c) };
 	let at = pool_slot(k);
-	let s = text_for(k, lang);
+	let s = jp_text::pick(lang, if deadrows::value_dead(id) { jp_text::SLOT - 4 } else { jp_text::SLOT }, |l| text_for(k, l)); // [JP] the Japanese on the Japan disc; room for `dim`'s marks
 	let s = if deadrows::value_dead(id) { deadrows::dim(&s) } else { s }; // J4: a dead row's value has no arrows
 	// Keyboard: key names for the glyphs (slot is 0x40 bytes with the terminator).
 	let s = super::prompts::for_device(&s).filter(|t| t.len() < 0x40).unwrap_or(s);
@@ -934,7 +1036,7 @@ pub fn watch_language(m: &ee_oracle::Machine, field: u32, in_front: bool) {
 	if !enabled() || field < 4 || !in_front {
 		return;
 	}
-	let w = m.rd32(LANG_WORD);
+	let w = m.rd32(crate::retail::disc::va(LANG_WORD));
 	let Ok(mut s) = ST.lock() else { return };
 	match s.lang_seen {
 		None => s.lang_seen = Some(w),
@@ -964,6 +1066,8 @@ mod gfx_word_tests;
 
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod jp_title_tests;
 
 #[cfg(test)]
 mod tests;

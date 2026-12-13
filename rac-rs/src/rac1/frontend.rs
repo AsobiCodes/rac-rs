@@ -27,7 +27,7 @@ impl Text {
 	}
 
 	pub fn parse(file: &[u8], lang: usize) -> R<Text> {
-		let start = u32_at(file, TEXT_SLOTS.get(lang).copied().ok_or("no such language")? * 4)? as usize;
+		let start = u32_at(file, if crate::retail::disc::jp() { 0 } else { TEXT_SLOTS.get(lang).copied().ok_or("no such language")? } * 4)? as usize; // Japan (SCPS-15037): ONE language, slot 0 (scratch_jp/rc1/NOTES_JP.md) [C]
 		let count = u32_at(file, start)? as usize;
 		let size = u32_at(file, start + 4)? as usize;
 		let block = span(file, start, size)?;
@@ -35,7 +35,7 @@ impl Text {
 		for e in span(block, 8, count * 16)?.chunks_exact(16) {
 			let raw = block.get(u32_at(e, 0)? as usize..).ok_or("text outside its block")?;
 			let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
-			out.insert(u32_at(e, 4)?, raw.iter().map(|&b| b as char).collect());
+			out.insert(crate::retail::disc::tid_pal(u32_at(e, 4)?), raw.iter().map(|&b| b as char).collect()); // Japan: re-keyed to PAL ids (retail/text_ids_jp.rs)
 		}
 		Ok(Text(out))
 	}
@@ -786,7 +786,7 @@ impl Menu {
 			.iter()
 			.map(|s| match s {
 				Some(s) => {
-					let name = crate::toc::LEVEL_NAMES.get(s.level).copied().unwrap_or("?");
+					let name = crate::retail::menu_model::view::slot_planet_name(s.level as u32, crate::retail::menu_model::view::english_names(self.lang), &|id| text.get(id).to_string()); // F6: the game's own name
 					(format!("{name}  {:02}:{:02}  {}  {}", (s.play_frames / 216000).min(99), s.play_frames / 3600 % 60, s.bolts, s.date_text()), true)
 				}
 				None => (text.get(EMPTY_SLOT).to_string(), empty_ok),
@@ -878,16 +878,16 @@ impl Menu {
 			Page::Title | Page::Quit | Page::Overwrite => Vec::new(),
 			Page::Map => vec![(self.ingame.planet.clone(), true)],
 			Page::Galactic | Page::GalacticInfo => self.ingame.travel.iter().flat_map(|t| t.planets.iter()).map(|&p| (text.get(PLANET + p as u32).to_string(), true)).collect(),
-			Page::Root => vec![t(NEW_GAME), t(LOAD_GAME), t(OPTIONS)],
+			Page::Root => vec![t(NEW_GAME), t(LOAD_GAME), t(OPTIONS)], // Japan too: PAL's route to the disc's hidden Options page (retail/pcext.rs `jp_route`)
 			Page::NewGame => {
 				let mut v = self.slot_rows(text, true);
-				v.push(t(NO_SAVE));
+				v.push((crate::retail::prompts::for_text_id(text.get(NO_SAVE), NO_SAVE), true));
 				v
 			}
 			Page::LoadGame | Page::LoadSaved => self.slot_rows(text, false),
 			Page::SaveGame => self.slot_rows(text, true),
 			// Retail mode: the rows the game lists (USA: no Video row; the PC Graphics row, retail/pcext.rs).
-			Page::Options if !self.front_rows.is_empty() => self.front_rows.iter().map(|&id| t(id)).collect(),
+			Page::Options if !self.front_rows.is_empty() => self.front_rows.iter().map(|&id| (t(id).0, !crate::retail::pcext::deadrows::row_dead(id))).collect(), // a dead row (Japan: Language) is dimmed
 			Page::Options if crate::retail::disc::usa() => vec![t(LANGUAGE), t(SOUND)],
 			Page::Options => vec![t(LANGUAGE), t(VIDEO), t(SOUND)],
 			Page::Language => crate::frontend_lang::rows(&self.lang_rows).into_iter().map(t).collect(),
@@ -1627,7 +1627,7 @@ impl Menu {
 		// Glyphs spelled out as key names while the keyboard is the device (prompts.rs; the hints name the box's keys,
 		// `dialog_keys`).
 		let body = [s.body[0], s.body[1]].iter().filter(|&&id| id != 0).map(|&id| crate::retail::prompts::for_text(text.get(id))).collect::<Vec<_>>().join("\u{1}\u{1}");
-		let lines = dialog_wrap(&art.font, &body, 320);
+		let lines = if crate::frontend_jp::active() { crate::frontend_jp::wrap(&body, 320.0) } else { dialog_wrap(&art.font, &body, 320) }; // [JP]
 		// Kind 6 has its own panel; kind 3 centres a box 40 px taller than the text on the screen height.
 		let (top, bottom, text_y) = if d.kind == 6 {
 			(100.0, 300.0, 104.0)
@@ -1939,7 +1939,7 @@ fn globe(out: &mut Vec<Quad>, layers: [usize; 3], inset: i32, planet: usize, g: 
 pub(crate) fn fit_text(out: &mut Vec<Quad>,font: &(usize, Vec<hud::Glyph>), s: &str, r: [f32; 4], k: f32, ox: f32, colour: [f32; 4]) {
 	let glyph = |c: char| font.1.get(c as usize).copied().filter(|g| g.adv != 0);
 	let width: f32 = s.chars().filter_map(glyph).map(|g| g.adv as f32).sum();
-	if width <= 0.0 {
+	if crate::frontend_jp::capture(s, r, k, ox, colour) || width <= 0.0 { // [JP] kana through the engine fonts (frontend_jp.rs)
 		return;
 	}
 	let scale = (r[2] / width).min(r[3] / 16.0).min(1.5);

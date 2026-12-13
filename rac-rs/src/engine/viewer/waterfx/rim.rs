@@ -3,6 +3,13 @@
 //! (Pokitaru "old textures near edges"); it now blends towards what stands next to the water (rock, hero, wall).
 
 pub(super) const RIM_WGSL: &str = r#"
+// [PC] b127 W (cover.rs): a pass-b moby texel (ra < 96 / 128) over the water leaves frame alpha 1 - 0.25 * ra in [0.8125, 1); an
+// opaque moby leaves 0 and its MSAA edges 0.75 or less. Cover = (1 - a) * 16 above 0.78 (cover.rs MARK_FLOOR, COVER_GAIN).
+fn moby_mark(a: f32) -> f32 {
+	if (a <= 0.78) { return 0.0; }
+	return clamp((1.0 - a) * 16.0, 0.0, 1.0);
+}
+
 // Back to the frame: a pixel with little water around blends towards what is next to the water (never retail's water picture),
 // and particles over the water (a blast, smoke, splashes) stay as drawn.
 fn finish(c: vec2<i32>, shaded: vec3<f32>, geo: bool) -> vec4<f32> {
@@ -25,7 +32,9 @@ fn finish(c: vec2<i32>, shaded: vec3<f32>, geo: bool) -> vec4<f32> {
 	let rim = select(shaded, land / max(nl, 1.0), nl > 0.5);
 	var col = mix(rim, shaded, smoothstep(2.0, 7.0, around));
 	// [PC] perf (nwater): retail's picture on this pixel is read only under particles (mix(col, orig, 0.0) is col, exactly).
-	let cover = clamp(textureLoad(glow, c, 0).a * w.mirror.z * 1.5, 0.0, 1.0);
+	// [b127 W] and moby texels over the water (R&C2, w.mirror2.w = 1: `moby_mark`) are left as drawn too.
+	var cover = clamp(textureLoad(glow, c, 0).a * w.mirror.z * 1.5, 0.0, 1.0);
+	if (w.mirror2.w > 0.5) { cover = max(cover, moby_mark(textureLoad(scene, c, 0).a)); }
 	if (cover > 0.0) { col = mix(col, to_linear(textureSampleLevel(scene, lsamp, uv0, 0.0).rgb), cover); }
 	return vec4<f32>(pow(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
@@ -61,3 +70,14 @@ fn mirror_push(c: vec2<i32>) -> vec2<f32> {
 	return push * (min(len, f32(MIRROR_RIM)) / max(len, 1e-4)) * w.size.zw;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+	/// [b127 W] the WGSL `moby_mark` uses cover.rs's numbers.
+	#[test]
+	fn moby_mark_matches_cover_rs() {
+		use super::super::cover::{COVER_GAIN, MARK_FLOOR};
+		assert!(super::RIM_WGSL.contains(&format!("if (a <= {MARK_FLOOR:?}) {{ return 0.0; }}")));
+		assert!(super::RIM_WGSL.contains(&format!("(1.0 - a) * {COVER_GAIN:?}")));
+	}
+}

@@ -56,6 +56,8 @@ pub(in crate::gsfull) struct Layers {
     fx: FxStats,
     /// `cache` index of a TEX0 key, as last found (checked against the entry before it is trusted: the cache is reordered).
     idx: std::collections::HashMap<u64, usize>,
+    /// [b127 V] VRAM block spans (lo, hi, field) the side-buffer moby runs (`side_buf.rs`) drew into this field or the one before.
+    side: Vec<(u32, u32, u64)>,
 }
 
 /// RAC2_FXLOG=1: the effect program's prims of a field: drawn natively, left in the overlay (no record / no blend we reproduce).
@@ -425,10 +427,41 @@ impl Gs {
         }
     }
 
+    /// [b127 V] A prim of a side-buffer moby run (`side_buf::SIDE_PROG`) is about to be drawn: its frame's blocks are a render target
+    /// a layer may sample later in the field (`samples_side`).
+    pub(super) fn note_side_draw(&mut self, at: u64) {
+        let (lo, hi) = self.fb_span(((at >> 9) & 1) as usize);
+        let l = &mut self.ovl.layers;
+        let now = l.field_no;
+        if let Some(s) = l.side.iter_mut().find(|s| s.0 == lo && s.1 == hi) {
+            s.2 = now;
+        } else {
+            l.side.retain(|s| now.saturating_sub(s.2) <= 1);
+            if l.side.len() < 16 {
+                l.side.push((lo, hi, now));
+            }
+        }
+    }
+
+    /// Does texture `tex0` lie in a side buffer drawn this field or the one before (`note_side_draw`)?
+    fn samples_side(&self, tex0: u64) -> bool {
+        let l = &self.ovl.layers;
+        if l.side.is_empty() {
+            return false;
+        }
+        let (lo, hi) = texreq::tex_spans(tex0)[0];
+        l.side.iter().any(|s| l.field_no.saturating_sub(s.2) <= 1 && lo < s.1 && s.0 < hi)
+    }
+
     /// A world-layer triangle of an overlay field: captured for the native draw (true = do not draw it here), or false when it is
     /// something the native draw does not reproduce (the overlay draws it as before): so nothing is ever removed without being drawn.
     pub(super) fn layer_capture(&mut self, ty: u32, vs: &[Vtx; 3], at: u64) -> bool {
         if !layer_tris::on() || !(3..=5).contains(&ty) || self.ovl.layers.tris.len() >= MAX_TRIS || self.ovl.layers.frozen {
+            return false;
+        }
+        // [b127 V] A layer that samples a side buffer drawn in this field (the cockpit monitor's face, TEX0 TBP = side FRAME FBP * 32)
+        // stays in the overlay: the texture cache counts uploads only, never draws, so the native draw kept a stale (black) read.
+        if at & 0x10 != 0 && self.samples_side(self.r[0x06 + ((at >> 9) & 1) as usize]) {
             return false;
         }
         // The pack places a triangle by its depth words: one it could not place stays in the overlay.
@@ -448,7 +481,14 @@ impl Gs {
         let c = ((at >> 9) & 1) as usize;
         let tex0 = self.r[0x06 + c];
         let m = if world.is_some() { fx_mode(at, self.r[0x47 + c], self.r[0x42 + c], tex0) } else { mode(at, self.r[0x47 + c], self.r[0x42 + c], tex0) };
-        let Some((blend, decal)) = m else { return false };
+        // Only opt-in Gouraud STQ strips with RGB writes on alpha failure. Leave every
+        // other fixed blend, and any strip we cannot place or texture, on the GS.
+        let reg = self.r[0x42 + c];
+        let fixed_add = (world.is_none() && at & 0x1ff == 0x7c && reg & 0xff == 0x68
+            && self.r[0x47 + c] & 0x3fff == 0x380b && (tex0 >> 20) & 0x3f == 0x13
+            && (tex0 >> 35) & 3 == 0 && layer_tris::take_strip(vs.each_ref().map(|v| v.rgba)))
+            .then_some((reg >> 32) as u8);
+        let Some((blend, decal)) = m.or_else(|| fixed_add.map(|_| (Blend::Add, false))) else { return false };
         let (additive, replace) = (blend == Blend::Add, blend == Blend::Replace);
         // ZBUF ZMSK off: the prim writes depth (a replace sheet keeps what is drawn after it behind it hidden).
         let zwrite = replace && (self.r[0x4e + c] >> 32) & 1 == 0;
@@ -489,7 +529,7 @@ impl Gs {
             l.fx.tested += depth as u32;
             l.fx.no_depth += !depth as u32;
         }
-        l.tris.push(LayerTri { v, tex, id, additive, decal, world, depth, untextured: at & 0x10 == 0, replace, zwrite, alpha });
+        l.tris.push(LayerTri { v, tex, id, additive, fixed_add, decal, world, depth, untextured: at & 0x10 == 0, replace, zwrite, alpha });
         true
     }
 

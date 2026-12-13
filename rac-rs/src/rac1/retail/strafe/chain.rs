@@ -56,11 +56,16 @@ static HANDS_USA: [Hand; 19] = [
 
 /// The SetState hands of the disc that runs (strafe.rs `register`).
 pub(super) fn hands() -> &'static [Hand] {
+	// Japan: the PAL hands at their JP entries with the JP hashes (disc_hands_jp.rs has all 19).
+	if crate::retail::disc::jp() {
+		static JP: std::sync::OnceLock<&'static [Hand]> = std::sync::OnceLock::new();
+		return JP.get_or_init(|| crate::retail::disc::hands(crate::retail::disc::pick(&HANDS, &HANDS_USA)));
+	}
 	crate::retail::disc::pick(&HANDS, &HANDS_USA)
 }
 
 fn set_state_any(c: &mut Cpu) -> bool {
-	match (*crate::retail::disc::pick(&ROWS, &ROWS_USA)).iter().find(|r| r.set_state == c.pc) {
+	match (*crate::retail::disc::pick3(&ROWS, &ROWS_USA, &ROWS_JP)).iter().find(|r| r.set_state == c.pc) {
 		Some(r) => land_jump(c, r),
 		None => false,
 	}
@@ -71,16 +76,16 @@ fn set_state_any(c: &mut Cpu) -> bool {
 /// the heading is the stick's own angle from the aim, as retail's wish is from the camera yaw (= the aim while aiming).
 fn land_jump(c: &mut Cpu, r: &'static Row) -> bool {
 	let to = c.g(4) as u32;
-	if !matches!(to, 7 | 9) || c.mem.rd32(HERO_STATE) != 0xb || c.mem.rd32(FLIP_LANDED) == 0 || !enabled() {
+	if !matches!(to, 7 | 9) || c.mem.rd32(crate::retail::disc::va(HERO_STATE)) != 0xb || c.mem.rd32(crate::retail::disc::va(FLIP_LANDED)) == 0 || !enabled() {
 		return false;
 	}
 	let Some(aim) = modcam::aim_yaw() else {
 		return false;
 	};
-	if c.mem.rd8(BODY_FORM) != 0 || c.mem.rd32(va(GAME_MODE)) != 0 || !ST.lock().is_ok_and(|s| s.feel.flipping()) {
+	if c.mem.rd8(crate::retail::disc::va(BODY_FORM)) != 0 || c.mem.rd32(va(GAME_MODE)) != 0 || !ST.lock().is_ok_and(|s| s.feel.flipping()) {
 		return false;
 	}
-	let (x, y) = (f32::from_bits(c.mem.rd32(STICK_X)), f32::from_bits(c.mem.rd32(STICK_Y)));
+	let (x, y) = (f32::from_bits(c.mem.rd32(crate::retail::disc::va(STICK_X))), f32::from_bits(c.mem.rd32(crate::retail::disc::va(STICK_Y))));
 	let d = stick_heading(x, y);
 	let class = stick_class(d);
 	if class == 0 || (x * x + y * y).sqrt() <= 0.5 || IN.swap(true, Ordering::SeqCst) {
@@ -88,7 +93,7 @@ fn land_jump(c: &mut Cpu, r: &'static Row) -> bool {
 	}
 	let _g = Guard;
 	let wish = wrap(aim + d);
-	c.mem.wr32(HERO_WISH, wish.to_bits());
+	c.mem.wr32(crate::retail::disc::va(HERO_WISH), wish.to_bits());
 	start_flip(c, r, wish, aim, d, class);
 	if let Ok(mut s) = ST.lock() {
 		let line = format!("flip_chain field {} jump {to} stick {x:.2} {y:.2} d {:.1} class {class}", s.field, d.to_degrees());

@@ -69,7 +69,7 @@ local xp_seen = {}           -- ["<slot>:<class>"] = the kill XP retail gave tha
 local xp_seen_n = 0
 local slot_stop = {}         -- [slot] = true while that weapon's XP no longer rises: a class that gave it XP (this weapon or any) now gives 0
 
-M.stats = { kills = 0, drops = 0, shards = 0, hp = 0, xp = 0, xp_kills = 0, no_reward = 0, copies = 0, copy_xp = 0 }
+M.stats = { kills = 0, drops = 0, shards = 0, hp = 0, xp = 0, xp_kills = 0, no_reward = 0, copies = 0, copy_xp = 0, not_enemy = 0 }
 
 local function log(s) if api ~= nil then pcall(api.log, "drops: " .. s) end end
 
@@ -146,6 +146,16 @@ local function copy_class(victim)
 	return nil
 end
 
+local O_HDR, R2_TYPE, O_XPID = 0x24, 0x46, 0xb6
+
+-- An enemy for the Shard drop: class type 5, or retail pays kill XP for it (+0xb6 != 0). Crates / plants / fixtures: neither.
+local function is_enemy(victim)
+	local hdr = rd("u32", victim + O_HDR)
+	if ptr(hdr) and rd("i16", hdr + R2_TYPE) == 5 then return true end
+	local xid = rd("i16", victim + O_XPID)
+	return type(xid) == "number" and xid ~= 0
+end
+
 local function pre_kill(victim)
 	local kid, b1 = rd("i16", victim + O_KILLID), rd("u8", victim + O_B1)
 	local copy = nil
@@ -160,6 +170,10 @@ local function pre_kill(victim)
 	end
 	local x, y, z = rd("f32", victim + O_POS), rd("f32", victim + O_POS + 4), rd("f32", victim + O_POS + 8)
 	local info = { x = x, y = y, z = z, hp = 0, slot = nil, copy = copy ~= nil, cls = copy or rd("u16", victim + O_CLASS) }
+	-- rac-rs2#28 (b126 Q4): retail's kill function also runs for crates, plants and other breakables (they give bolts through it).
+	-- Shards come from ENEMIES: class header (+0x24) type i16 +0x46 == 5 (the host's own enemy test, as enemies.luau), or a victim
+	-- retail pays kill XP for (+0xb6 != 0: an enemy with a type other than 5). Copies are enemies by construction.
+	info.enemy = copy ~= nil or is_enemy(victim)
 	local rec = record(victim)
 	if rec ~= nil then
 		local mx = rd("i16", rec + R_MAX)
@@ -215,6 +229,14 @@ end
 
 local function post_kill(info)
 	local st = M.stats
+	if info.enemy == false then
+		-- not an enemy (crate, plant, fixture): no Shards, no popup, and its 0 kill XP must not teach learn_xp / slot_stop
+		st.not_enemy += 1
+		if st.not_enemy <= LOG_NO_REWARD then
+			log(string.format("kill of a non-enemy (crate / plant / fixture), no Shards: class %s", tostring(info.cls)))
+		end
+		return
+	end
 	st.kills += 1
 	st.hp += info.hp
 	local dxp = nil
@@ -250,8 +272,8 @@ local function post_kill(info)
 		popup(info.x, info.y, info.z, got)
 	end
 	if st.kills <= LOG_KILLS or (info.copy and st.copies <= 4) then
-		log(string.format("kill %d (tick %d): %sfull health %d, killer %s, kill XP %s, drop %d", st.kills, tick, info.copy and "copy, " or "",
-			info.hp, info.slot ~= nil and string.format("0x%x", info.slot) or "none", dxp ~= nil and tostring(dxp) or "?", got))
+		log(string.format("kill %d (tick %d): %sclass %s, full health %d, killer %s, kill XP %s, drop %d", st.kills, tick, info.copy and "copy, " or "",
+			tostring(info.cls), info.hp, info.slot ~= nil and string.format("0x%x", info.slot) or "none", dxp ~= nil and tostring(dxp) or "?", got))
 	end
 	if st.kills % LOG_EVERY == 0 then
 		log(string.format("%d kills (%d without reward, %d copies: %d XP): full health %.1f avg, kill XP %.1f avg over %d, %d drops, %d Shards (%.3f per kill;"

@@ -8,7 +8,10 @@ const FUR_STYLES: &[T5] = &[["Soft", "Doux", "Weich", "Suave", "Morbido"], ["Flu
 /// Surface detail's values by level (`rac_engine::detail_option`: 0 Off, 1 Detail, 2 Detail + Bump).
 const SURF: &[T5] = &[OFF, ["Detail", "D\u{e9}tail", "Detail", "Detalle", "Dettaglio"], ["Detail + Bump", "D\u{e9}tail + relief", "Detail + Relief", "Detalle + relieve", "Grana + rilievo"]]; // it: "Dettaglio + rilievo" is wider than the value box
 
-pub static EFFECTS: [UiRow; 9] = [
+/// Weapon effects' values by `wfx_option` row value (0 Original, 1 Enhanced).
+const WFX: &[T5] = &[["Original", "Original", "Original", "Original", "Originale"], ["Enhanced", "Am\u{e9}lior\u{e9}", "Verbessert", "Mejorado", "Migliorato"]];
+
+pub static EFFECTS: [UiRow; 11] = [
 	row(
 		"particles",
 		CH,
@@ -160,6 +163,43 @@ pub static EFFECTS: [UiRow; 9] = [
 		2,
 		Cost::Low,
 		LIGHT,
+	),
+	// [PC] [b133 LV2] Lava (engine lava_option.rs, viewer/lavafx): glowing cracks, embers, smoke and light round Gaspar's lava ([b137 L]
+	// also the Enhanced Orxon sludge / Aridia mud of the water pass, waterfx/liquid_hq.rs). Original = the
+	// game's own lava. Default Enhanced; the presets set it (Low Original, Medium / High Enhanced).
+	row(
+		"lavalook",
+		CH,
+		["Lava", "Lave", "Lava", "Lava", "Lava"],
+		[
+			"Glowing cracks, embers, smoke and light around lava; also toxic sludge and mud. Original is the game's own look.",
+			"Fissures lumineuses, braises, fum\u{e9}e et lumi\u{e8}re autour de la lave ; aussi vase toxique et boue. Original est l'aspect du jeu.",
+			"Gl\u{fc}hende Risse, Funken, Rauch und Licht um die Lava; auch Giftschlamm und Schlamm. Original ist der Look des Spiels.",
+			"Grietas brillantes, brasas, humo y luz alrededor de la lava; tambi\u{e9}n lodo t\u{f3}xico y barro. Original es el aspecto del juego.",
+			"Crepe luminose, braci, fumo e luce attorno alla lava; anche melma tossica e fango. Originale \u{e8} l'aspetto del gioco.",
+		],
+		WFX, // the same two values: 0 Original, 1 Enhanced
+		1,
+		Cost::Low,
+		LIGHT, // [b134 F2] the kit and lavafx draw only with Enhanced lighting: greyed out under Classic
+	),
+	// [PC] [b126 O] Weapon effects (engine wfx_option.rs, viewer/wfx: new looks for weapon shots; R&C1 rows rac1/wfx_rows.rs since b133).
+	// [b133 WD] Default Enhanced (v0.4 test builds; the release default is decided with the user); in the presets (Low Original, Medium / High Enhanced).
+	row(
+		"weaponfx",
+		CH,
+		["Weapon effects", "Effets des armes", "Waffeneffekte", "Efectos de armas", "Effetti delle armi"],
+		[
+			"New looks for weapon shots, flames and impacts. Original is the game's own look.",
+			"Nouveaux aspects pour les tirs, les flammes et les impacts. Original est l'aspect du jeu.",
+			"Neue Optik f\u{fc}r Waffensch\u{fc}sse, Flammen und Einschl\u{e4}ge. Original ist der Look des Spiels.",
+			"Nuevos aspectos para disparos, llamas e impactos. Original es el aspecto del juego.",
+			"Nuovi aspetti per colpi, fiamme e impatti. Originale \u{e8} l'aspetto del gioco.",
+		],
+		WFX,
+		rac_engine::wfx_option::DEFAULT as i32,
+		Cost::Low,
+		LIGHT, // [b134 F2] as Lava: the kit draws only with Enhanced lighting
 	),
 ];
 

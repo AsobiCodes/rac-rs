@@ -142,3 +142,7 @@ pub fn rect(out: &mut Vec<Quad>, r: [f32; 4], colour: [f32; 4]) {
 	let (u, v) = (((g % COLUMNS) * GLYPH_W) as f32 + 1.0, ((g / COLUMNS) * GLYPH_H) as f32 + 1.0);
 	out.push(Quad { tex: FONT, rect: r, uv: [u / aw, v / ah, (u + 3.0) / aw, (v + 5.0) / ah], colour, angle: 0.0, corners: None });
 }
+
+/// [JA3a] Japanese disc: the PC text of this pass in the modern UI font (`overlay_ui.rs`).
+#[path = "overlay_ui.rs"]
+pub mod ui_text;

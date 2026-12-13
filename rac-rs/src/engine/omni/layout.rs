@@ -30,6 +30,17 @@ pub fn disc_string(names: &DiscNames, usa: bool, env: Option<&str>, any_native: 
 	}
 }
 
+/// The run-log line for the disc that runs: on the Japan disc the PAL line ("PAL v1.00 disc ...") is replaced by its own wording (the
+/// loader is told the same name; the data addresses are moved to the Japan disc by the pack's data map, `data_map.rs` `jp L`).
+pub fn note_for(disc: super::data_map::MapDisc, note: Option<&'static str>) -> Option<&'static str> {
+	match (disc, note) {
+		(super::data_map::MapDisc::Jp, Some(n)) if n.starts_with("PAL v1.00 disc") => {
+			Some("Japanese disc: native mods get the ntsc address layout; the pack's data map moves their addresses to this disc")
+		}
+		_ => note,
+	}
+}
+
 /// [b84 I] The binding text for a loader told "ntsc2" (R&C2's USA v2.00 disc): every object with an "ntsc" value and no "ntsc2" one gets
 /// "ntsc2" = that value (bases, field addresses, hook symbols, anywhere), and the top-level `discs` list gets "ntsc2" after "ntsc". The
 /// pack's USA binding already holds this disc's addresses in its "ntsc" column (R&C2 `omni_bind::usa_binding`).
@@ -69,6 +80,40 @@ fn pal_from_ntsc(obj: &mut Json) {
 			p.1 = ntsc;
 		}
 	}
+}
+
+/// [JP gaps] The binding text with every base and every field address (each disc column, a "0x.." string) run through the pack's mapper
+/// (`game_ext::set_abs_map`); window addresses, offsets and hook symbols stay as they are. A global the mapper does not know (None) gets
+/// address 0 (unsupported, `Binding::has_field` false).
+pub fn map_abs(text: &str, f: super::game_ext::AbsMap) -> Result<String, String> {
+	fn cols(obj: &mut Json, f: super::game_ext::AbsMap) {
+		let Json::Obj(v) = obj else { return };
+		for (_, x) in v.iter_mut() {
+			let Json::Str(s) = x else { continue };
+			let Some(h) = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")) else { continue };
+			let Ok(a) = u32::from_str_radix(h, 16) else { continue };
+			if !super::window::in_window(a) {
+				*s = format!("0x{:08X}", f(a).unwrap_or(0));
+			}
+		}
+	}
+	let mut j = super::json::parse(text)?;
+	if let Json::Obj(top) = &mut j {
+		for (k, v) in top.iter_mut() {
+			match (k.as_str(), v) {
+				("bases", Json::Obj(bases)) => bases.iter_mut().for_each(|(_, b)| cols(b, f)),
+				("fields", Json::Arr(fields)) => {
+					for fd in fields.iter_mut() {
+						if let Json::Obj(fv) = fd {
+							fv.iter_mut().filter(|(k, _)| k == "address").for_each(|(_, a)| cols(a, f));
+						}
+					}
+				}
+				_ => {}
+			}
+		}
+	}
+	Ok(j.to_text())
 }
 
 /// The binding text with every base and every field address of the "pal" column set to the "ntsc" one (hook symbols stay as they are).

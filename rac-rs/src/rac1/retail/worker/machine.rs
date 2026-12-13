@@ -50,7 +50,7 @@ pub(super) fn register_hooks(mut m: &mut ee_oracle::Machine, cold: Option<&Strin
 	memcard::restore(&mut m);
 	m.record_sound();
 	// The oracle driver's state before its first field: running voices of an adopted savestate, core mix registers.
-	let vb = m.rd32(VBCOUNT);
+	let vb = m.rd32(disc::va(VBCOUNT));
 	*crate::spumix::ATTACH.lock().unwrap() = Some(crate::spumix::attach_state(&mut m, vb));
 	// #62: the cold driver was just made on the all-zero R250 fallback; it starts from the disc module's state instead.
 	if let Some(iso) = cold {

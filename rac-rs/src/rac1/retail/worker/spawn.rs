@@ -67,6 +67,13 @@ fn worker_main(inp: ThreadIn) {
 		let t = w.field_begin(fin);
 		PHASE.set(1);
 		let (r, frame_ns) = w.field_ee();
+		// b116 F3 (RV115 m2): the game thread never handed `cpu` back: the rest of the field and `finish`'s card flush would read it
+		// while it runs. End here; the main thread sees the closed channel (the run failed).
+		if w.m.is_lost() {
+			eprintln!("retail: {} (the game thread did not stop; the worker ends without reading its state)", r.as_ref().err().map_or("", |e| e.as_str()));
+			PHASE.set(12);
+			return;
+		}
 		PHASE.set(2);
 		let in_front = w.field_front(frame_ns);
 		PHASE.set(3);

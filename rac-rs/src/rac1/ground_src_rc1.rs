@@ -6,5 +6,5 @@ pub use rac_engine::ground_src::*;
 /// ground of the engine's scene.
 pub fn game_field(g: &rac_engine::viewer::Gpu, level: u32, frames: u64, hero: Option<[f32; 3]>, movers: &[(u32, [f32; 3], f32)]) {
 	let inp = Inputs { hero, movers, no_ground: !g.has_ground(), ..Inputs::default() };
-	field(level, frames, &inp, &|p| g.ground_under(p));
+	field_open(level, frames, &inp, &|p| g.ground_under(p), &|p| g.ground_under_open(p));
 }

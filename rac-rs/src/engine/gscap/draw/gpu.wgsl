@@ -1183,6 +1183,13 @@ fn commit(w: Wr) {
     }
 }
 
+// An overlay pixel stores RGB and transmission, not the GS destination
+// alpha. Mask-only writes cannot replace its colour or its transmission.
+// Local memory and render-to-texture twins still keep their actual alpha.
+fn hud_masks_rgb(pb: u32) -> bool {
+    return (prims[pb + R_FRAME + 1u] & 0x00ffffffu) == 0x00ffffffu;
+}
+
 // draw.rs `View::put` (its writes; nothing is written here).
 fn put(pb: u32, x: i32, y: i32, c: vec4<u32>, wa: bool, z: u32) -> Wr {
     var w: Wr;
@@ -1192,7 +1199,7 @@ fn put(pb: u32, x: i32, y: i32, c: vec4<u32>, wa: bool, z: u32) -> Wr {
     let pabe = (prims[pb + R_PABE] & 1u) != 0u && sf_lt(c[3], F128);
     let blend = (at & 0x40u) != 0u && !pabe;
     if (prims[pb + R_OV] != 0u) {
-        if (x >= 512 || y >= 512) {
+        if (x >= 512 || y >= 512 || hud_masks_rgb(pb)) {
             return w;
         }
         let o = ((prims[pb + R_PLANE] * 262144u) + u32(y) * 512u + u32(x)) * 4u;
@@ -2810,10 +2817,11 @@ fn k_hd(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
                     default: {}
                 }
             }
-            if (s.ok && zok) {
-                if (zw != 0u && (zw & 8u) == 0u) {
-                    hdp[HZ + idx] = zi;
-                }
+            // The colour mask has no effect on a model's depth writes.
+            if (s.ok && zok && zw != 0u && (zw & 8u) == 0u) {
+                hdp[HZ + idx] = zi;
+            }
+            if (s.ok && zok && (np == 4u || !hud_masks_rgb(pb))) {
                 if (np != pl) {
                     if (pl != 99u) {
                         hd_st(pl, idx, acc);

@@ -113,8 +113,8 @@ fn dump(dir: &str, id: usize, lv: &Lv) {
 	let _ = std::fs::write(format!("{dir}/ground{id}.ids"), ids.join(" "));
 }
 
-/// The levels the asserts read (rac-rs#123): Novalis, Kerwan, Eudora, Rilgar, Umbris, Batalia, Orxon, Pokitaru.
-const CHECKED: [usize; 8] = [1, 3, 4, 5, 7, 8, 10, 11];
+/// The levels the asserts read (rac-rs#123): Veldin, Novalis, Kerwan, Eudora, Rilgar, Umbris, Batalia, Orxon, Pokitaru, level 17.
+const CHECKED: [usize; 10] = [0, 1, 3, 4, 5, 7, 8, 10, 11, 17];
 
 /// [b85 F2] The leaf and swamp-ground rules on the disc (numbers: b85/handoff_F2.md): the look-alikes named in rac-rs#123 lose their
 /// leaves, the real crowns keep theirs.
@@ -153,6 +153,26 @@ fn check(id: usize, lv: &Lv) {
 		assert_eq!(new, 0, "level {id}: {old} -> {new} clusters");
 	} else if keep > 0.0 {
 		assert!(new as f32 >= keep * old as f32, "level {id}: {old} -> {new} clusters");
+	}
+	if id == 5 {
+		// [b126 Q10b] rac-rs#105: no blades on Rilgar's planks (19) and yellow-green slime pipe / slime (36 / 77); its grass (0) keeps them.
+		let blades = |t: u32| lv.ground.iter().find(|r| r.tex == t).map_or(0, |r| r.blades);
+		for t in [19, 36, 77] {
+			assert_eq!(blades(t), 0, "Rilgar ground {t}");
+		}
+		assert!(blades(0) > 0, "Rilgar's grass");
+	}
+	if id == 0 {
+		// [b127 G] Veldin's metal pads 65 / 66 / 67 bare (each must be in the census, or a renumbered table would pass unchecked).
+		for t in [65, 66, 67] {
+			let row = lv.ground.iter().find(|r| r.tex == t).unwrap_or_else(|| panic!("Veldin ground {t} not in the census"));
+			assert_eq!(row.blades, 0, "Veldin pad {t}");
+		}
+	}
+	if id == 17 {
+		// [b127 G] Fleet's light panel 81 bare.
+		let row = lv.ground.iter().find(|r| r.tex == 81).unwrap_or_else(|| panic!("level 17 ground 81 not in the census"));
+		assert_eq!(row.blades, 0, "level 17 panel");
 	}
 	if id == 7 {
 		// Umbris' metal ledges and plates (rac-rs#123 p5 / p6) bare, its grass and mossy ground planted.

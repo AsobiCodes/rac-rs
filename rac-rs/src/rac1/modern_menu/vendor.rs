@@ -7,7 +7,6 @@
 //! hologram of the world stay free in the middle. Buy all ammo is a list entry like the stock rows (user 2026-11-03; the keys reach
 //! it through `vendor_nav.rs`): selected, it has its own detail card (what it fills, the rounds and bolts, Buy all ammo / why not). The buy prompt is a modal box over a dimmed world. Texts: `vendor_text.rs`.
 use super::icons;
-use super::title::BOLTS;
 use super::vendor_portrait;
 use super::vendor_text::{self as t, commas, fill, word};
 use crate::retail::shop_view::{ShopRow, ShopView};
@@ -178,18 +177,13 @@ pub(super) fn lead(out: &mut Vec<Prim>, f: &Facts, sym: Symbol, x: f32, cy: f32,
 		rrect(out, rect, 6.0, CAP_BG, Some((1.0, CAP_BORDER)));
 		text(out, rect.cx(), rect.cy(), FontRole::SemiBold, 13.0, TEXT, Align::Center, 0.0, 0.0, key_name(sym));
 	} else {
-		out.push(Prim::Glyph { rect, kind: f.glyphs.glyph(sym), colour: symbol_colour(sym) });
+		out.push(Prim::Glyph { rect, kind: f.glyphs.glyph(rac_engine::ui::input::confirm_shown(sym)), colour: symbol_colour(rac_engine::ui::input::confirm_shown(sym)) });
 	}
 	w
 }
 
 pub(super) fn name_of<'a>(f: &'a Facts, i: usize) -> &'a str {
 	f.names.get(i).map_or("", |s| s.as_str())
-}
-
-/// "Bolts", or "Bolt" for exactly one (per language).
-pub(super) fn bolts_word(f: &Facts, n: u32) -> &'static str {
-	if n == 1 { word(&t::BOLT, f.lang) } else { word(&BOLTS, f.lang) }
 }
 
 fn header(out: &mut Vec<Prim>, f: &Facts, m: &dyn TextMeasure) {
@@ -222,13 +216,9 @@ pub(super) fn chip_of(f: &Facts, r: &ShopRow) -> (&'static str, Rgba, Rgba) {
 	}
 }
 
+/// A stock row's second line (the words per language, Japanese on JP: `vendor_text`).
 pub(super) fn sub_of(f: &Facts, r: &ShopRow) -> String {
-	let (bolts, each) = (bolts_word(f, r.price), word(&t::EACH, f.lang));
-	if r.ammo {
-		format!("{} {} / {} \u{b7} {} {} {}", word(&t::AMMO, f.lang), r.owned, r.max, commas(r.price), bolts, each)
-	} else {
-		format!("{} {}", commas(r.price), bolts)
-	}
+	if r.ammo { t::ammo_sub(f.lang, r.owned, r.max, r.price) } else { t::cost_line(f.lang, r.price) }
 }
 
 /// The Buy all ammo row can be chosen like a stock row (user 2026-11-03): the list browses, the page lists it, the exit is not pending.
@@ -254,7 +244,7 @@ fn buy_all_row(b: &mut Built, f: &Facts, m: &dyn TextMeasure) -> f32 {
 	let sub = match (hungry, fill.rounds) {
 		(false, _) => word(&t::AMMO_FULL, f.lang).to_string(),
 		(true, 0) => word(&t::NOT_ENOUGH, f.lang).to_string(),
-		_ => format!("{} +{} \u{b7} {} {}", word(&t::AMMO, f.lang), fill.rounds, commas(fill.cost), bolts_word(f, fill.cost)),
+		_ => t::buyall_sub(f.lang, fill.rounds, fill.cost),
 	};
 	let lw = if ready { lead_w(f, Symbol::Square, m) } else { 0.0 };
 	if ready {
@@ -379,8 +369,12 @@ fn button(b: &mut Built, f: &Facts, m: &dyn TextMeasure, btn: Rect, label: &str,
 }
 
 /// `s` (Regular 14) over at most two lines of `w`, broken between words: the first line takes the words that fit, the second the rest
-/// (squeezed by the renderer if still too wide).
+/// (squeezed by the renderer if still too wide). Japanese text has no spaces: it breaks between characters (the engine's
+/// `two_lines_with`).
 fn two_lines(m: &dyn TextMeasure, s: &str, w: f32) -> Vec<String> {
+	if rac_engine::ui::kit::text::has_cjk(s) {
+		return rac_engine::ui::kit::text::two_lines_with(s, w, |t| run_width(m, FontRole::Regular, 14.0, t, 0.0));
+	}
 	let fits = |t: &str| run_width(m, FontRole::Regular, 14.0, t, 0.0) <= w;
 	let words: Vec<&str> = s.split(' ').collect();
 	let mut k = 1;
@@ -396,8 +390,8 @@ pub(super) fn refill_lines(m: &dyn TextMeasure, lang: usize, names: &[&str], w: 
 	let n = names.len();
 	let fits = |l: &[String]| l.iter().all(|s| run_width(m, FontRole::Regular, 14.0, s, 0.0) <= w);
 	for k in (1..=n).rev() {
-		let more = if k < n { format!(", {}", fill(&t::REFILLS_MORE, lang, &(n - k).to_string())) } else { String::new() };
-		let l = two_lines(m, &fill(&t::REFILLS, lang, &format!("{}{more}", names[..k].join(", "))), w);
+		let more = if k < n { format!("{}{}", t::list_sep(), fill(&t::REFILLS_MORE, lang, &(n - k).to_string())) } else { String::new() };
+		let l = two_lines(m, &fill(&t::REFILLS, lang, &format!("{}{more}", names[..k].join(t::list_sep()))), w);
 		if fits(&l) {
 			return l;
 		}
@@ -431,7 +425,7 @@ fn buyall_detail(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 	}
 	let btn = Rect::new(x, DETAIL.bottom() - 22.0 - 46.0, w, 46.0);
 	let (label, price) = if fill_up.rounds > 0 {
-		(format!("{} +{}", word(&t::AMMO, f.lang), fill_up.rounds), commas(fill_up.cost))
+		(t::rounds_label(f.lang, fill_up.rounds), commas(fill_up.cost))
 	} else {
 		(word(&t::TOTAL, f.lang).to_string(), "\u{2014}".to_string())
 	};
@@ -514,7 +508,7 @@ fn prompt(b: &mut Built, f: &Facts, m: &dyn TextMeasure) {
 	rrect(out, Rect::new(x, y, w, 1.0), 0.0, HAIRLINE, None);
 	let total = if r.ammo { qty * r.price } else { r.price };
 	text(out, x, y + 24.0, FontRole::Regular, 15.0, TEXT_MUTED, Align::Left, 120.0, 0.0, word(&t::TOTAL, f.lang));
-	text(out, x + w, y + 24.0, FontRole::Condensed, 28.0, WHITE, Align::Right, w - 130.0, 0.0, &format!("{} {}", commas(total), bolts_word(f, total)));
+	text(out, x + w, y + 24.0, FontRole::Condensed, 28.0, WHITE, Align::Right, w - 130.0, 0.0, &t::cost_line(f.lang, total));
 	let by = d.bottom() - 26.0 - 46.0;
 	let half = (w - 12.0) * 0.5;
 	let (ok, no) = (Rect::new(x, by, half, 46.0), Rect::new(x + half + 12.0, by, half, 46.0));
@@ -548,3 +542,40 @@ pub fn build(f: &Facts, m: &dyn TextMeasure) -> Option<Built> {
 	}
 	Some(b)
 }
+
+#[cfg(test)]
+mod wrap_jp_tests {
+	use super::two_lines;
+	use rac_engine::ui::kit::text::FixedAdvance;
+	use rac_engine::ui::kit::text::run_width;
+	use rac_engine::ui::kit::TextMeasure;
+	use rac_engine::ui::prim::FontRole;
+
+	/// `two_lines` before the Japanese path: Latin text must give the same lines.
+	fn old(m: &dyn TextMeasure, s: &str, w: f32) -> Vec<String> {
+		let fits = |t: &str| run_width(m, FontRole::Regular, 14.0, t, 0.0) <= w;
+		let words: Vec<&str> = s.split(' ').collect();
+		let mut k = 1;
+		while k < words.len() && fits(&words[..k + 1].join(" ")) {
+			k += 1;
+		}
+		[words[..k].join(" "), words[k..].join(" ")].into_iter().filter(|l| !l.is_empty()).collect()
+	}
+
+	#[test]
+	fn two_lines_japanese_breaks_between_characters_latin_unchanged() {
+		let m = FixedAdvance(0.5); // 7 px per character at 14
+		for s in ["Refills: Blaster, Bomb Glove, Pyrocitor, Devastator", "Refills:  Blaster,  Bomb Glove ", "Refills: +3 more", "", "Supercalifragilistic"] {
+			for w in [30.0, 70.0, 140.0, 400.0] {
+				assert_eq!(two_lines(&m, s, w), old(&m, s, w), "{s:?} at {w}");
+			}
+		}
+		assert_eq!(two_lines(&m, "補充：ブラスター、ボムグローブ、パイロシター", 70.0), vec!["補充：ブラスター、", "ボムグローブ、パイロシター"], "a katakana word stays whole");
+		assert_eq!(two_lines(&m, "補充：ブラスター、ボムグローブ", 63.0), vec!["補充：ブラスター、", "ボムグローブ"], "the comma hangs");
+		assert_eq!(two_lines(&m, "補充：ブラスター", 140.0), vec!["補充：ブラスター"]);
+	}
+}
+
+#[cfg(test)]
+#[path = "vendor_ja_tests.rs"]
+mod ja_tests;

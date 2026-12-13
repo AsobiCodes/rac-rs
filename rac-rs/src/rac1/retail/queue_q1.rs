@@ -19,7 +19,7 @@ const fn phys(a: u32) -> u32 {
 /// (callback, moby) of every live queue-A entry.
 fn entries(m: &Machine, level: u32) -> Vec<(u32, u32)> {
 	let Some((fns, args)) = draw_queue(level) else { return Vec::new() };
-	(0..m.rd32(0x15f424).min(0x40)).map(|i| (m.rd32(fns + 4 * i), phys(m.rd32(args + 4 * i)))).collect()
+	(0..m.rd32(va(0x15f424u32)).min(0x40)).map(|i| (m.rd32(fns + 4 * i), phys(m.rd32(args + 4 * i)))).collect()
 }
 
 /// Whether the function at `f` holds a `lui` with immediate `hi` in its first 0x100 bytes (the float constants the
@@ -56,6 +56,8 @@ fn same_class(m: &Machine, level: u32, arg: u32) -> Vec<u32> {
 const ORB_FN: [(u32, u32); 4] = [(0, 0x2ded80), (2, 0x2ea408), (5, 0x319388), (18, 0x2ec310)];
 /// `ORB_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const ORB_FN_USA: [(u32, u32); 4] = [(0, 0x2df3d8), (2, 0x2eaad8), (5, 0x3199c8), (18, 0x2ec9e0)];
+/// Japan twin of `ORB_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const ORB_FN_JP: [(u32, u32); 4] = [(0, 0x2e1440), (2, 0x2ecac0), (5, 0x31ba88), (18, 0x2ee988)];
 
 /// Transport glow callbacks (Aridia FUN_002ebc38 class 1212 / FUN_002ec598 class 1213, binary twins Gaspar 0x305538 /
 /// 0x305e98 and Orxon 0x2eb280 for 1213) [C: overlay.elf.c 157091-157143, 157507-157559]: for each visible same-class
@@ -76,12 +78,22 @@ const TRANSPORT_FN_USA: [(u32, u32, u32, u32, u32, u32); 5] = [
 	(9, 0x306570, 6, 0xe0, 0x3f99, 0x3f11),
 	(10, 0x2eb958, 6, 0xe0, 0x3f99, 0x3f11),
 ];
+/// Japan twin of `TRANSPORT_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const TRANSPORT_FN_JP: [(u32, u32, u32, u32, u32, u32); 5] = [
+	(2, 0x2ee2f0, 3, 0xb0, 0x3f66, 0x3ee6),
+	(2, 0x2eec50, 6, 0xe0, 0x3f99, 0x3f11),
+	(9, 0x307bf8, 3, 0xb0, 0x3f66, 0x3ee6),
+	(9, 0x308558, 6, 0xe0, 0x3f99, 0x3f11),
+	(10, 0x2ed8d0, 6, 0xe0, 0x3f99, 0x3f11),
+];
 
 /// Novalis strip-surface callbacks: `FUN_002b8ff0(); FUN_002b9010(count, table)` (676 x8 at 0x1e2ec0, 678 x2 at 0x1e3280,
 /// 761 x4 at 0x1fbb80, 1225 x3 at 0x202c80) [C: overlay.elf.c 152240, 152250, 157743, 165192]. (callback, count, table).
 const STRIP_FN: [(u32, usize, u32); 4] = [(0x2f5a28, 8, 0x1e2ec0), (0x2f5a80, 2, 0x1e3280), (0x2fe458, 4, 0x1fbb80), (0x309528, 3, 0x202c80)];
 /// `STRIP_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const STRIP_FN_USA: [(u32, usize, u32); 4] = [(0x2f60f8, 8, 0x1e2fc0), (0x2f6150, 2, 0x1e3380), (0x2feb28, 4, 0x1fbc80), (0x309bf8, 3, 0x202d80)];
+/// Japan twin of `STRIP_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const STRIP_FN_JP: [(u32, usize, u32); 4] = [(0x2f8080, 8, 0x1e36a0), (0x2f80d8, 2, 0x1e3a60), (0x300ab0, 4, 0x1fc340), (0x30bb80, 3, 0x203440)];
 /// Novalis strip drawer FUN_002b9010.
 const STRIP_DRAW: u32 = 0x2b9010;
 const NOVALIS: u32 = 1;
@@ -98,7 +110,7 @@ pub fn fill(m: &Machine, level: u32, glows: &mut Vec<([f32; 3], f32, f32, u32)>,
 	let mut done: Vec<u32> = Vec::new();
 	for (f, arg) in entries(m, level) {
 		// The glass patches take no argument and draw their fixed tables once per callback.
-		if let Some(&(_, _, hash, patches)) = (*crate::retail::disc::pick(&GLASS_FN, &GLASS_FN_USA)).iter().find(|g| g.0 == level && g.1 == f) {
+		if let Some(&(_, _, hash, patches)) = (*crate::retail::disc::pick3(&GLASS_FN, &GLASS_FN_USA, &GLASS_FN_JP)).iter().find(|g| g.0 == level && g.1 == f) {
 			if !done.contains(&f) {
 				done.push(f);
 				if code_is(m, f, hash) {
@@ -111,16 +123,16 @@ pub fn fill(m: &Machine, level: u32, glows: &mut Vec<([f32; 3], f32, f32, u32)>,
 		if arg == 0 || done.contains(&f) {
 			continue;
 		}
-		if (*crate::retail::disc::pick(&ORB_FN, &ORB_FN_USA)).contains(&(level, f)) && has_lui(m, f, 0x3f00) {
+		if (*crate::retail::disc::pick3(&ORB_FN, &ORB_FN_USA, &ORB_FN_JP)).contains(&(level, f)) && has_lui(m, f, 0x3f00) {
 			done.push(f);
 			orbs(m, level, arg, glows);
-		} else if let Some(&(_, _, joints, off, size, bias)) = (*crate::retail::disc::pick(&TRANSPORT_FN, &TRANSPORT_FN_USA)).iter().find(|t| t.0 == level && t.1 == f) {
+		} else if let Some(&(_, _, joints, off, size, bias)) = (*crate::retail::disc::pick3(&TRANSPORT_FN, &TRANSPORT_FN_USA, &TRANSPORT_FN_JP)).iter().find(|t| t.0 == level && t.1 == f) {
 			done.push(f);
 			if has_lui(m, f, size) && has_lui(m, f, bias) {
 				transports(m, level, arg, joints, off, glows);
 			}
 		} else if level == NOVALIS {
-			if let Some(&(_, count, table)) = (*crate::retail::disc::pick(&STRIP_FN, &STRIP_FN_USA)).iter().find(|t| t.0 == f) {
+			if let Some(&(_, count, table)) = (*crate::retail::disc::pick3(&STRIP_FN, &STRIP_FN_USA, &STRIP_FN_JP)).iter().find(|t| t.0 == f) {
 				done.push(f);
 				if (0..16).any(|k| jal_to(m, f + 4 * k) == Some(va(STRIP_DRAW))) {
 					surfaces(m, f, count, table, strips);
@@ -144,17 +156,21 @@ const HOVEN: u32 = 12;
 const POOL_FN: [(u32, u32); 4] = [(0x2e6ae0, 0x012d_e745), (0x2bbb40, 0x85ef_dfcc), (0x266394, 0x5f5b_76c1), (0x222d20, 0xe462_ea3a)];
 /// `POOL_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const POOL_FN_USA: [(u32, u32); 4] = [(0x2e71b0, 0x012d_e745), (0x2bc210, 0x85ef_dfcc), (0x2667fc, 0x5f5b_76c1), (0x2231f0, 0xe462_ea3a)];
+/// Japan twin of `POOL_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const POOL_FN_JP: [(u32, u32); 4] = [(0x2e9160, 0x012d_e745), (0x2be000, 0x85ef_dfcc), (0x2687cc, 0x5f5b_76c1), (0x2240f0, 0xe462_ea3a)];
 /// (record table, records, fx texture of pass 1 / 2, FIX of pass 1 / 2, camera vec4 of FUN_00266394, cull far).
 const POOLS: (u32, u32, [usize; 2], [u8; 2], u32, f32) = (0x1f5380, 0x2f, [0x2c, 0x2d], [0x80, 0x40], 0x1671c0, 256.0);
 /// `POOLS` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 const POOLS_USA: (u32, u32, [usize; 2], [u8; 2], u32, f32) = (0x1f5480, 0x2f, [0x2c, 0x2d], [0x80, 0x40], 0x167240, 256.0);
+/// Japan twin of `POOLS` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const POOLS_JP: (u32, u32, [usize; 2], [u8; 2], u32, f32) = (0x1f5b40, 0x2f, [0x2c, 0x2d], [0x80, 0x40], 0x1672c0, 256.0);
 
 fn hoven_pools(m: &Machine, out: &mut Vec<WorldStrip>) {
-	let queued = (0..m.rd32(0x15f42c).min(0x40)).any(|i| m.rd32(va(0x16e080) + 4 * i) == (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA))[0].0);
-	if !queued || (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA)).iter().any(|&(f, h)| !code_is(m, f, h)) {
+	let queued = (0..m.rd32(va(0x15f42cu32)).min(0x40)).any(|i| m.rd32(va(0x16e080) + 4 * i) == (*crate::retail::disc::pick3(&POOL_FN, &POOL_FN_USA, &POOL_FN_JP))[0].0);
+	if !queued || (*crate::retail::disc::pick3(&POOL_FN, &POOL_FN_USA, &POOL_FN_JP)).iter().any(|&(f, h)| !code_is(m, f, h)) {
 		return;
 	}
-	let (table, count, tex, fix, cam, far) = *crate::retail::disc::pick(&POOLS, &POOLS_USA);
+	let (table, count, tex, fix, cam, far) = *crate::retail::disc::pick3(&POOLS, &POOLS_USA, &POOLS_JP);
 	let cam = m.rdv3(cam);
 	for k in 0..count {
 		let r = table + 0x20 * k;
@@ -266,6 +282,19 @@ const GLASS_FN_USA: [(u32, u32, u32, u32); 10] = [
 	(17, 0x2f62f0, 0xe5313eba, 2),
 	(17, 0x2f6608, 0x4aaf107f, 1),
 ];
+/// Japan twin of `GLASS_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const GLASS_FN_JP: [(u32, u32, u32, u32); 10] = [
+	(16, 0x2eade8, 0x9c28a011, 3),
+	(16, 0x2eb318, 0x7e953950, 1),
+	(16, 0x2eb848, 0xea65985b, 2),
+	(16, 0x2ec090, 0x72a3ca4d, 3),
+	(17, 0x2f7d88, 0xeb2f8f15, 2),
+	(17, 0x2f80a0, 0xd9485226, 1),
+	(17, 0x2f83b8, 0xd857cb0f, 2),
+	(17, 0x2f86d0, 0xbff301aa, 1),
+	(17, 0x2f89e8, 0xe5313eba, 2),
+	(17, 0x2f8d00, 0x4aaf107f, 1),
+];
 
 /// FNV-1a over the first 0x100 bytes (0x40 words) of the function at `f`.
 pub(super) fn code_hash(m: &Machine, f: u32) -> u32 {
@@ -325,7 +354,8 @@ const MASKED: [(u32, u32); 18] = [
 /// relocation-masked hash (#105 Veldin orbit water, Hoven pools, Kalebo III / Veldin orbit glass: the raw PAL hash never matched
 /// the USA code, so those surfaces were never drawn on the USA disc).
 pub(super) fn code_is(m: &Machine, f: u32, pal_hash: u32) -> bool {
-	words_are(crate::retail::disc::usa(), &code_words(m, f), pal_hash)
+	// Japan: the masked rule too (the JP twins keep the PAL hash; the masked hash ignores the moved jal targets / address halves).
+	words_are(crate::retail::disc::moved(), &code_words(m, f), pal_hash)
 }
 
 /// `code_is` on the first 0x40 code words (`usa`: the USA rule).
@@ -370,7 +400,7 @@ fn glass_uv(v: [f32; 3], n: [f32; 3], cam: [f32; 3], scale: f32) -> [f32; 2] {
 /// One glass callback (see `GLASS_FN`).
 fn glass(m: &Machine, level: u32, f: u32, patches: u32, out: &mut Vec<WorldStrip>) {
 	let Some((tex, fix, scale, cam)) = glass_level(level) else { return };
-	let gp = 0x166c00u32; // regs.bin of every level holds gp = 0x166c00 (see queue_q2::gp)
+	let gp = 0x166c00u32 + if crate::retail::disc::jp() { 0x100 } else { 0 }; // regs.bin of every level holds gp = 0x166c00 (see queue_q2::gp); JP 0x166d00
 	let slots: Vec<u32> = (0..0x30u32)
 		.filter_map(|k| {
 			let w = m.rd32(f + 4 * k);
@@ -395,7 +425,7 @@ fn glass(m: &Machine, level: u32, f: u32, patches: u32, out: &mut Vec<WorldStrip
 
 /// Class 1060 (see `ORB_FN`).
 fn orbs(m: &Machine, level: u32, arg: u32, out: &mut Vec<([f32; 3], f32, f32, u32)>) {
-	let level_id = m.rd32(0x15ed84);
+	let level_id = m.rd32(va(0x15ed84u32));
 	let size = if level_id == 0 || level_id == 0x12 { 1.0 } else { f32::from_bits(0x3f99_999a) };
 	for a in same_class(m, level, arg) {
 		let pv = phys(m.rd32(a + 0x78));
@@ -486,6 +516,8 @@ fn surfaces(m: &Machine, f: u32, count: usize, table: u32, out: &mut Vec<WorldSt
 pub(super) const OCEAN_FN: [(u32, u32, u32, u32, u32); 2] = [(8, 0x2d9a00, 0x1cb610, 0x1cb500, 0x16d908), (14, 0x302d00, 0x1cb590, 0x1cb480, 0x16d888)];
 /// `OCEAN_FN` on the USA disc (tools/racrs_va.py: every address mapped in its level; generated, do not edit).
 pub(super) const OCEAN_FN_USA: [(u32, u32, u32, u32, u32); 2] = [(8, 0x2da0d0, 0x1cb710, 0x1cb600, 0x16d988), (14, 0x303350, 0x1cb610, 0x1cb500, 0x16d888)];
+/// Japan twin of `OCEAN_FN` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+pub(super) const OCEAN_FN_JP: [(u32, u32, u32, u32, u32); 2] = [(8, 0x2dbff8, 0x1cbd90, 0x1cbc80, 0x16da08), (14, 0x305388, 0x1cbd10, 0x1cbc00, 0x16d988)];
 
 /// Cache of the last ocean built: (key, ocean). The key holds the descriptor words and the first fx record, which pin the
 /// level data in RAM (the tables are overlay data; the fx pool base 0x15f420 moves per level).
@@ -494,9 +526,9 @@ static OCEAN_CACHE: std::sync::Mutex<Option<(Vec<u32>, std::sync::Arc<crate::oce
 /// Hook (retail.rs `queue_fx`): the level's ocean while the wrapper is in queue A, built from the descriptor in RAM.
 /// None on levels without an entry in `OCEAN_FN` and when the wrapper or descriptor does not look as decoded.
 pub fn ocean(m: &Machine, level: u32) -> Option<std::sync::Arc<crate::ocean::Ocean>> {
-	let &(_, wrapper, st_table, strip_index, fx_table) = (*crate::retail::disc::pick(&OCEAN_FN, &OCEAN_FN_USA)).iter().find(|o| o.0 == level)?;
+	let &(_, wrapper, st_table, strip_index, fx_table) = (*crate::retail::disc::pick3(&OCEAN_FN, &OCEAN_FN_USA, &OCEAN_FN_JP)).iter().find(|o| o.0 == level)?;
 	let (fns, _) = draw_queue(level)?;
-	if !(0..m.rd32(0x15f424).min(0x40)).any(|i| m.rd32(fns + 4 * i) == wrapper) {
+	if !(0..m.rd32(va(0x15f424u32)).min(0x40)).any(|i| m.rd32(fns + 4 * i) == wrapper) {
 		return None;
 	}
 	let (lui, call, addiu) = (m.rd32(wrapper + 4), m.rd32(wrapper + 12), m.rd32(wrapper + 16));
@@ -510,7 +542,7 @@ pub fn ocean(m: &Machine, level: u32) -> Option<std::sync::Arc<crate::ocean::Oce
 		return None;
 	}
 	let (first, count, fix) = (m.rd16(d + 0x3c) as u32, m.rd8(d + 0x3e) as u32, m.rd8(d + 0x3f) as u8);
-	let pool = phys(m.rd32(0x15f420));
+	let pool = phys(m.rd32(va(0x15f420u32)));
 	let mut key: Vec<u32> = vec![level, pool];
 	key.extend((0..16).map(|k| m.rd32(d + 4 * k)));
 	key.extend((0..4).map(|k| m.rd32(fx_table + first * 16 + 4 * k)));
@@ -547,7 +579,7 @@ pub fn ocean(m: &Machine, level: u32) -> Option<std::sync::Arc<crate::ocean::Oce
 
 /// Effects layer claimed set (retail/efx_draw.rs): the callbacks `fill` draws.
 pub fn claims(level: u32, f: u32) -> bool {
-	(*crate::retail::disc::pick(&ORB_FN, &ORB_FN_USA)).contains(&(level, f)) || (*crate::retail::disc::pick(&TRANSPORT_FN, &TRANSPORT_FN_USA)).iter().any(|t| t.0 == level && t.1 == f) || (*crate::retail::disc::pick(&STRIP_FN, &STRIP_FN_USA)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick(&POOL_FN, &POOL_FN_USA)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick(&GLASS_FN, &GLASS_FN_USA)).iter().any(|g| g.0 == level && g.1 == f)
+	(*crate::retail::disc::pick3(&ORB_FN, &ORB_FN_USA, &ORB_FN_JP)).contains(&(level, f)) || (*crate::retail::disc::pick3(&TRANSPORT_FN, &TRANSPORT_FN_USA, &TRANSPORT_FN_JP)).iter().any(|t| t.0 == level && t.1 == f) || (*crate::retail::disc::pick3(&STRIP_FN, &STRIP_FN_USA, &STRIP_FN_JP)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick3(&POOL_FN, &POOL_FN_USA, &POOL_FN_JP)).iter().any(|t| t.0 == f) || (*crate::retail::disc::pick3(&GLASS_FN, &GLASS_FN_USA, &GLASS_FN_JP)).iter().any(|g| g.0 == level && g.1 == f)
 }
 
 #[cfg(test)]

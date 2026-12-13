@@ -247,7 +247,14 @@ impl Prep {
 				let opaque = self.opaque.as_ref().filter(|_| self.opaque_fresh.get()).map(|o| &o.1);
 				// Like with like (review R16 F2): the scene before post when the post passes ran (`alpha_copy`), else the resolved input.
 				let after = self.alpha.as_ref().filter(|_| self.alpha_fresh.get()).map_or(g.input(), |a| &a.1);
-				let reactive = opaque.map(|o| ffx.reactive.encode(device, enc, (o, after, self.heat.take().as_ref()), render).clone());
+				// [b134 MV] The post chain's effect marks (fx_marks.rs). Without the opaque picture (Particles Original) the mask is the
+				// haze and the marks alone (the scene against itself), when either drew; else none (as before).
+				let (heat, marks) = (self.heat.take(), self.marks.take());
+				// [b135 U] RV134 A m1: the soft ramp, and a mask without the opaque picture, only while an Enhanced effect (the weapon kit
+				// or the lava) drew; else build 133's mask (hard cut; none without the opaque picture).
+				let soft = marks.is_some() || crate::viewer::wfx::feed::wanted();
+				let pair = opaque.map(|o| (o, after)).or_else(|| marks.is_some().then_some((after, after)));
+				let reactive = pair.map(|(o, a)| ffx.reactive.encode(device, enc, (o, a, heat.as_ref(), marks), render, soft).clone());
 				let io = super::ffx_frame::Io { color, depth: mg.depth_view().texture(), motion: mg.motion_view().texture(), reactive: reactive.as_ref(), output };
 				ffx.dispatch(device, enc, cuts, &io, &f)
 			}

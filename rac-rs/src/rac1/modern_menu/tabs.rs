@@ -52,9 +52,9 @@ static TABS: [UiTab; 4] = [
 	UiTab { id: "game", name: ["Game", "Jeu", "Spiel", "Juego", "Gioco"], sections: &GAME_SECS },
 ];
 
-const LOW: [(&str, i32); 19] = [("lighting", 0), ("draw", 0), ("smoothing", 0), ("hud", 1), ("ao", 1), ("shadows", 1), ("water", 1), ("particles", 1), ("sunrays", 1), ("vegetation", 0), ("gi", 0), ("fog", 0), ("clouds", 0), ("fur", 0), ("fire", 0), ("smoke", 0), ("culling", 1), ("snow", 1), ("surfdetail", 0)];
-const MEDIUM: [(&str, i32); 19] = [("lighting", 0), ("draw", 0), ("smoothing", 1), ("hud", 0), ("ao", 2), ("shadows", 2), ("water", 2), ("particles", 2), ("sunrays", 2), ("vegetation", 1), ("gi", 0), ("fog", 1), ("clouds", 1), ("fur", 1), ("fire", 1), ("smoke", 1), ("culling", 1), ("snow", 2), ("surfdetail", 1)];
-const HIGH: [(&str, i32); 19] = [("lighting", 0), ("draw", 1), ("smoothing", 1), ("hud", 0), ("ao", 3), ("shadows", 3), ("water", 3), ("particles", 3), ("sunrays", 3), ("vegetation", 1), ("gi", 0), ("fog", 3), ("clouds", 3), ("fur", 3), ("fire", 3), ("smoke", 3), ("culling", 1), ("snow", 3), ("surfdetail", 2)];
+const LOW: [(&str, i32); 21] = [("lighting", 0), ("draw", 0), ("smoothing", 0), ("hud", 1), ("ao", 1), ("shadows", 1), ("water", 1), ("particles", 1), ("sunrays", 1), ("vegetation", 0), ("gi", 0), ("fog", 0), ("clouds", 0), ("fur", 0), ("fire", 0), ("smoke", 0), ("culling", 1), ("snow", 1), ("surfdetail", 0), ("lavalook", 0), ("weaponfx", 0)];
+const MEDIUM: [(&str, i32); 21] = [("lighting", 0), ("draw", 0), ("smoothing", 1), ("hud", 0), ("ao", 2), ("shadows", 2), ("water", 2), ("particles", 2), ("sunrays", 2), ("vegetation", 1), ("gi", 0), ("fog", 1), ("clouds", 1), ("fur", 1), ("fire", 1), ("smoke", 1), ("culling", 1), ("snow", 2), ("surfdetail", 1), ("lavalook", 1), ("weaponfx", 1)];
+const HIGH: [(&str, i32); 21] = [("lighting", 0), ("draw", 1), ("smoothing", 1), ("hud", 0), ("ao", 3), ("shadows", 3), ("water", 3), ("particles", 3), ("sunrays", 3), ("vegetation", 1), ("gi", 0), ("fog", 3), ("clouds", 3), ("fur", 3), ("fire", 3), ("smoke", 3), ("culling", 1), ("snow", 3), ("surfdetail", 2), ("lavalook", 1), ("weaponfx", 1)];
 /// The mockup's PRESETS = `assets/gfx_presets.txt` (a test compares the bytes both produce).
 pub static PRESETS: [UiPresetDef; 3] = [
 	UiPresetDef { name: super::text::LOW, sets: &LOW },
@@ -103,6 +103,10 @@ pub fn menu() -> &'static UiMenu {
 }
 
 fn lang() -> usize {
+	// Japan: the PC words stay English (one game language).
+	if crate::retail::disc::jp() {
+		return 0;
+	}
 	crate::retail::pcext::ui_bridge::get("lang").unwrap_or(0).clamp(0, 4) as usize
 }
 

@@ -18,12 +18,14 @@ mod host_mouse;
 pub mod images;
 pub mod inline;
 pub mod input;
+pub mod ja;
 pub mod instances;
 pub mod keycaps;
 pub mod kit;
 pub mod live;
 pub mod menu_host;
 pub mod model;
+pub mod page_hold;
 mod model_edit;
 pub mod prim;
 pub mod rows;
@@ -42,6 +44,8 @@ mod tests_gpu;
 mod tests_layout;
 #[cfg(test)]
 mod tests_nav;
+#[cfg(test)]
+mod tests_pad_jp;
 #[cfg(test)]
 mod tests_render;
 #[cfg(test)]

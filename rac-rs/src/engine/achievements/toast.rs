@@ -3,6 +3,7 @@
 //! interpolated frames.
 use super::badge::badge;
 use super::{AchPack, Grade};
+use crate::overlay::ui_text::{self, Slot, Texts};
 use crate::overlay::{self, Quad};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -55,13 +56,26 @@ pub fn phase(t: f32) -> Option<(f32, f32)> {
 
 /// Draws the current pop-up (taking the next from the queue when none shows) into the HUD quads.
 pub fn draw(out: &mut Vec<Quad>, w: f32, h: f32) {
+	let mut t = Texts::new(w, h);
+	draw_with(out, w, h, &mut t);
+	t.commit(Slot::Ach);
+}
+
+/// `draw` with the frame's text sink (`overlay_ui.rs`: the overlay font, or the UI font on a Japanese disc).
+pub fn draw_with(out: &mut Vec<Quad>, w: f32, h: f32, texts: &mut Texts) {
 	let mut hub = super::hub();
 	let Some(hb) = hub.as_mut() else { return };
 	let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+	if !super::popup::enabled() {
+		// [PC] achpopup=off: nothing drawn, queue and current pop-up dropped (unlocks stay recorded and listed)
+		hb.queue.clear();
+		*cur = None;
+		return;
+	}
 	let Some((i, t)) = tick(&mut cur, HELD.load(Ordering::Relaxed), Instant::now(), || hb.queue.pop_front()) else { return };
 	let Some((a, slide)) = phase(t) else { return };
 	if i < hb.pack.defs.len() {
-		panel(out, w, h, (hb.pack, i), a, slide);
+		panel(out, w, h, (hb.pack, i), a, slide, texts);
 	}
 }
 
@@ -77,7 +91,7 @@ pub fn fit(s: &str, width: f32, max: f32) -> f32 {
 }
 
 /// `entry` = the game's pack and the index of the unlocked entry. The badge (icon in its grade ring) is 64 px at 1080 lines, 128 at 4K.
-fn panel(out: &mut Vec<Quad>, w: f32, h: f32, entry: (&AchPack, usize), a: f32, slide: f32) {
+fn panel(out: &mut Vec<Quad>, w: f32, h: f32, entry: (&AchPack, usize), a: f32, slide: f32, t: &mut Texts) {
 	let (p, i) = entry;
 	let d = &p.defs[i];
 	let k = scale(h);
@@ -90,15 +104,33 @@ fn panel(out: &mut Vec<Quad>, w: f32, h: f32, entry: (&AchPack, usize), a: f32, 
 	badge(out, p, i, true, [x + 8.0 * k, y + 8.0 * k, 64.0 * k], a);
 	let tx = x + 84.0 * k;
 	let avail = pw - 94.0 * k;
-	overlay::text(out, "ACHIEVEMENT UNLOCKED", tx, y + 12.0 * k, 12.0 * k, [c[0], c[1], c[2], a]);
+	let lang = super::words::lang();
+	t.text_fit(out, super::words::toast_head(lang), tx, y + 12.0 * k, [12.0 * k; 2], avail, [c[0], c[1], c[2], a]);
 	// A long name wraps to two lines at a space instead of shrinking to unreadable (fix round B16).
-	let (lines, size) = name_lines(d.name, avail, 20.0 * k, 14.0 * k, 15.0 * k);
+	let (lines, size) = if t.on() { ja_name_lines(d.name, avail, 20.0 * k, 15.0 * k) } else { name_lines(d.name, avail, 20.0 * k, 14.0 * k, 15.0 * k).map_lines() };
 	let (top, label_y) = if lines.len() > 1 { (26.0, 62.0) } else { (30.0, 56.0) };
 	for (n, l) in lines.iter().enumerate() {
-		overlay::text(out, l, tx, y + top * k + n as f32 * size * 1.05, size, [1.0, 1.0, 1.0, a]);
+		t.text_fit(out, l, tx, y + top * k + n as f32 * size * 1.05, [size; 2], avail, [1.0, 1.0, 1.0, a]);
 	}
-	let line = d.grade.label();
-	overlay::text(out, line, tx, y + label_y * k, 11.0 * k, [0.75, 0.78, 0.85, a]);
+	let line = d.grade.label_in(lang);
+	t.text(out, line, tx, y + label_y * k, 11.0 * k, [0.75, 0.78, 0.85, a]);
+}
+
+/// [JA3a] The name lines on a Japanese disc: translated first (`ui::ja`), then split by the UI font's widths (`overlay_ui::two_lines`).
+fn ja_name_lines(name: &str, avail: f32, one_max: f32, two_max: f32) -> (Vec<String>, f32) {
+	let s = crate::ui::ja::tr(name);
+	ui_text::two_lines(&s, avail, one_max, two_max, |p| ui_text::width_px(p, 1.0))
+}
+
+/// `name_lines`' borrowed lines as owned ones (one type for both branches of `panel`).
+trait MapLines {
+	fn map_lines(self) -> (Vec<String>, f32);
+}
+
+impl MapLines for (Vec<&str>, f32) {
+	fn map_lines(self) -> (Vec<String>, f32) {
+		(self.0.into_iter().map(str::to_string).collect(), self.1)
+	}
 }
 
 /// The pop-up's name as one line at up to `one_max`, or, when that would be smaller than `floor`, as two lines split at the space
@@ -113,6 +145,10 @@ pub fn name_lines(name: &str, avail: f32, one_max: f32, floor: f32, two_max: f32
 	let (a, b) = (&name[..i], &name[i + 1..]);
 	(vec![a, b], fit(if len(a) >= len(b) { a } else { b }, avail, two_max))
 }
+
+#[cfg(test)]
+#[path = "toast_ja_tests.rs"]
+mod ja_tests;
 
 /// A trophy cup in a `s` x `s` box at (x, y), tinted by the grade: bowl, handles, stem, base, a light stripe.
 pub fn cup(out: &mut Vec<Quad>, x: f32, y: f32, s: f32, g: Grade, a: f32) {

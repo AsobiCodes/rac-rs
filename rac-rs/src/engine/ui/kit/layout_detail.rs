@@ -169,16 +169,7 @@ fn cut_lines(ls: &mut Vec<String>, max: usize, m: &dyn TextMeasure, px: f32) {
 	}
 	ls.truncate(max);
 	let Some(last) = ls.last_mut() else { return };
-	let mut t = last.trim_end().to_string();
-	loop {
-		let cut = format!("{t}\u{2026}");
-		if m.width(FontRole::Regular, px, &cut) <= W || !t.contains(' ') {
-			*last = cut;
-			return;
-		}
-		t.truncate(t.rfind(' ').unwrap_or(0));
-		t.truncate(t.trim_end().len());
-	}
+	*last = super::text::ellipsize(last, |cut| m.width(FontRole::Regular, px, cut) <= W);
 }
 
 /// The Now and Default pairs on one line, 20 units apart; `cy` = the line's centre.

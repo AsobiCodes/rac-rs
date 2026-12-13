@@ -1,6 +1,6 @@
 //! The modern Controls tab (v0.5.1 stage 2b): a real table, action | slot 1 | slot 2, the Controls sections as sub-headers, in one
 //! scrolling list (not the classic 7-row pages). Pure data and cell logic here (`build`, `cell_effect`, `clear_effect`, the geometry
-//! and the draw list); the input (cursor, scroll, capture start) is `pause_host/keys.rs`. A cell click or Enter captures that slot
+//! per skin `geo` and the draw list; Modern 2.0's own in `pause_keys2.rs`); the input (cursor, scroll, capture start) is `pause_host/keys.rs`. A cell click or Enter captures that slot
 //! (`kbm::Cap::Kbm`, the same machine as the classic page), Tab captures slot 2, Delete / Backspace / the pad's Square clear the cell
 //! (Pause's last binding is refused, with a notice), Esc cancels a capture. The first row is a device switch "Keyboard & mouse |
 //! Controller" (`view_pad`; opens on the device in use): the controller view lists the controller-bindable actions with their two
@@ -322,27 +322,63 @@ mod keys2;
 #[cfg(test)]
 #[path = "pause_keys2_tests.rs"]
 mod keys2_tests;
+#[cfg(test)]
+#[path = "pause_keys2_place_tests.rs"]
+mod keys2_place_tests;
+
+/// [JP b18 A2] Where the table sits in the design space: the panel, the list's first row and row height, the label column and the two
+/// cell columns. One value per skin: Modern 1.0 `GEO_V1` (the consts above, which its `draw` also reads), Modern 2.0 `keys2::GEO`
+/// (under the 2.0 pause shell's header). `hit` and `cell_rect` read `geo()`, so a click lands on the row and cell that skin draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geo {
+	pub px: f32,
+	pub py: f32,
+	pub pw: f32,
+	pub ph: f32,
+	pub list_y: f32,
+	pub rh: f32,
+	pub label_x: f32,
+	pub cell1_x: f32,
+	pub cell2_x: f32,
+	pub cell_w: f32,
+}
+
+/// Modern 1.0's geometry (unchanged since v0.5.1).
+pub const GEO_V1: Geo = Geo { px: PX, py: PY, pw: PW, ph: PH, list_y: LIST_Y, rh: RH, label_x: LABEL_X, cell1_x: CELL1_X, cell2_x: CELL2_X, cell_w: CELL_W };
+
+/// The geometry of the skin in force.
+pub fn geo() -> Geo {
+	if rac_engine::ui::skin::v2() { keys2::geo_now() } else { GEO_V1 }
+}
 
 /// The cell rectangle of `slot` in the window's row `k`.
 pub fn cell_rect(k: usize, slot: usize) -> Rect {
-	Rect::new(if slot == 0 { CELL1_X } else { CELL2_X }, LIST_Y + k as f32 * RH + 3.0, CELL_W, RH - 6.0)
+	cell_rect_in(geo(), k, slot)
+}
+
+/// `cell_rect` in the geometry `g` a draw already chose (one skin read per frame, review B18 B n1: a skin flip between the draw's
+/// read and a per-cell `geo()` read could draw a frame of 2.0 rows with 1.0 cells).
+pub fn cell_rect_in(g: Geo, k: usize, slot: usize) -> Rect {
+	Rect::new(if slot == 0 { g.cell1_x } else { g.cell2_x }, g.list_y + k as f32 * g.rh + 3.0, g.cell_w, g.rh - 6.0)
 }
 
 /// The (row, slot) under design point (x, y), when it is a selectable row (a click on a pad or reset row's value area is slot 0).
 pub fn hit(rows: &[Row], top: usize, x: f32, y: f32) -> Option<(usize, usize)> {
-	if !(PX..PX + PW).contains(&x) || y < LIST_Y || y >= LIST_Y + VISIBLE as f32 * RH {
+	let g = geo();
+	if !(g.px..g.px + g.pw).contains(&x) || y < g.list_y || y >= g.list_y + VISIBLE as f32 * g.rh {
 		return None;
 	}
-	let k = ((y - LIST_Y) / RH) as usize;
+	let k = ((y - g.list_y) / g.rh) as usize;
 	let i = top + k;
 	if !rows.get(i)?.selectable() {
 		return None;
 	}
-	Some((i, usize::from(x >= CELL2_X - 4.0 && matches!(rows[i], Row::Action { .. }))))
+	Some((i, usize::from(x >= g.cell2_x - 4.0 && matches!(rows[i], Row::Action { .. }))))
 }
 
+/// Modern 1.0 text run. Only the 1.0 draw calls it (the 2.0 draw is `keys2::draw`), so it never reads the skin (b20 P1, review B19 B n1: one skin read per frame, in `draw`).
 fn text(out: &mut Vec<Prim>, x: f32, y: f32, role: FontRole, px: f32, colour: Rgba, align: Align, max_w: f32, track: f32, s: &str) {
-	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: if rac_engine::ui::skin::v2() { rac_engine::ui::inline::modern2(s) } else { s.to_string() } }));
+	out.push(Prim::Text(TextRun { x, y, role, px, colour, align, max_w, track, text: s.to_string() }));
 }
 
 fn rrect(out: &mut Vec<Prim>, rect: Rect, radius: f32, fill: Rgba, border: Option<(f32, Rgba)>) {
@@ -426,7 +462,7 @@ pub fn draw(k: &KeysBuilt, ui: &Ui, cap: kbm::Cap, now: u64, mut out: Vec<Prim>)
 				text(&mut out, LABEL_X, cy, FontRole::Medium, 17.0, if sel { WHITE } else { TEXT }, Align::Left, CELL1_X - LABEL_X - 12.0, 0.0, label);
 				let slots = if matches!(row, Row::Action { .. }) { 2 } else if matches!(row, Row::Device { .. } | Row::Mouse { .. }) { 1 } else { 0 };
 				for s in 0..slots {
-					let r = cell_rect(kk, s);
+					let r = cell_rect_in(GEO_V1, kk, s);
 					let wait = waiting(row, cap) == Some(s);
 					let focus = sel && (ui.slot == s || slots == 1);
 					let border = if wait { (1.5, ACCENT) } else if focus { (1.5, ACCENT.tint(0.8)) } else { (1.0, HAIRLINE) };
@@ -440,6 +476,8 @@ pub fn draw(k: &KeysBuilt, ui: &Ui, cap: kbm::Cap, now: u64, mut out: Vec<Prim>)
 						Row::Device { value, .. } | Row::Mouse { value, .. } => (value.clone(), TEXT),
 						_ => (String::new(), TEXT),
 					};
+					// A binding cell is a key / button NAME: never translated on the Japan disc (review JP2 #3; off JP the same text).
+					let s_text = if !wait && matches!(row, Row::Action { .. }) { rac_engine::ui::ja::keep(s_text) } else { s_text };
 					text(&mut out, r.x + 12.0, r.cy(), FontRole::SemiBold, 15.0, colour, Align::Left, CELL_W - 20.0, 0.0, &s_text);
 				}
 			}

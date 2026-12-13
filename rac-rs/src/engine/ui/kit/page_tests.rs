@@ -156,7 +156,7 @@ fn shell_page(tabs: &[&str], sel: usize, rows: usize) -> PageScreen {
 	PageScreen {
 		menu: tabs.iter().enumerate().map(|(i, t)| MenuButton { text: t.to_string(), selected: i == sel, live: true }).collect(),
 		panel: Panel::Rows { caption: String::new(), rows: (0..rows).map(|i| PageRow { label: format!("Row {i}"), value: "50%".into(), bar: Some(0.5), selected: i == 1, ..Default::default() }).collect() },
-		shell: Some(Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into() }),
+		shell: Some(Shell { label: "Paused".into(), site_label: "Logging site".into(), site: "Eudora".into(), bolts: "1,185".into(), ..Default::default() }),
 		..Default::default()
 	}
 }

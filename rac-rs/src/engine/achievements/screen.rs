@@ -3,7 +3,9 @@
 //! (`ui_pad`): d-pad or stick Up / Down scroll, L1 / R1 a page, Circle or Triangle close. Drawn in the HUD pass over the paused picture.
 use super::badge::badge;
 use super::toast::{self, fit, scale};
-use super::{store::unix_to_iso, CheatCause, Def};
+use super::{store::unix_to_iso, words, CheatCause, Def};
+use crate::ui::rows::pick;
+use crate::overlay::ui_text::{Slot, Texts};
 use crate::overlay::{self, Quad};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, AtomicUsize, Ordering};
 use winit::keyboard::KeyCode;
@@ -82,6 +84,8 @@ pub(super) fn pad_step(last: u16, buttons: u16, sticks: [u8; 4], hold: u8) -> Pa
 	let hold = if dir != 0 { hold.saturating_add(1) } else { 0 };
 	let rows = if dir != 0 && (hold == 1 || (hold > 20 && hold % 4 == 0)) { dir } else { 0 };
 	let pages = (fresh & P_R1 != 0) as isize - (fresh & P_L1 != 0) as isize;
+	// [b127 RE] Circle closes on every disc, also on a Circle-confirms one (JP): the list has no confirm action, and its footer
+	// (`words::FOOTER`, translated by the JP table) names Circle as a close button, so the list stays consistent with its own hint.
 	PadStep { now, hold, close: fresh & (P_CIRCLE | P_TRIANGLE) != 0, rows, pages }
 }
 
@@ -170,6 +174,9 @@ pub(super) fn key_in(code: KeyCode, pressed: bool, repeat: bool, paused: bool) -
 pub fn draw(out: &mut Vec<Quad>, w: f32, h: f32, paused: bool) {
 	if super::available() {
 		draw_in(out, w, h, paused);
+	} else {
+		crate::overlay::ui_text::clear(Slot::Ach); // free while the UI pass never linked
+		crate::overlay::ui_text::clear(Slot::Hint);
 	}
 }
 
@@ -178,36 +185,79 @@ pub(super) fn draw_in(out: &mut Vec<Quad>, w: f32, h: f32, paused: bool) {
 	if !paused {
 		close();
 	}
+	let mut t = Texts::new(w, h);
 	if paused && !super::view::hosted() {
 		if OPEN.load(Ordering::Relaxed) {
-			list(out, w, h);
+			crate::overlay::ui_text::clear(Slot::Hint); // the list replaces the badge (never both, never a stale one)
+			list(out, w, h, &mut t);
 		} else {
 			hint(out, w, h);
 		}
+	} else {
+		crate::overlay::ui_text::clear(Slot::Hint);
 	}
-	toast::draw(out, w, h);
+	toast::draw_with(out, w, h, &mut t);
+	t.commit(Slot::Ach);
 }
 
-/// The hint line under the paused picture. F6 is named only while it opens the list; once cheated it says so.
+/// The hint line under the paused picture in English. F6 is named only while it opens the list; once cheated it says so. (Tests only:
+/// the drawing code calls `hint_text_in` / `hint_text_ja`.)
+#[cfg(test)]
 pub(super) fn hint_text(got: usize, all: usize, owns_f6: bool, cause: CheatCause) -> String {
+	hint_text_in(0, got, all, owns_f6, cause)
+}
+
+/// `hint_text` in PAL language `lang` ([JP19 X2]: the badge speaks the language of the game, `words.rs`).
+pub(super) fn hint_text_in(lang: usize, got: usize, all: usize, owns_f6: bool, cause: CheatCause) -> String {
+	let key = if owns_f6 { "" } else { "F6  " };
+	let tail = words::off_tail(cause, lang).map_or(String::new(), |t| format!("  {t}"));
+	format!("{key}{}  {got}/{all}{tail}", pick(&words::ACHIEVEMENTS, lang))
+}
+
+/// The badge has its own sink (`Texts::on_top`): with a page up, its plate and text are drawn by the UI pass, over the page's chrome.
+fn hint(out: &mut Vec<Quad>, w: f32, h: f32) {
+	let Some((n, all)) = super::hub().as_ref().map(|h| h.store.counts()) else {
+		crate::overlay::ui_text::clear(Slot::Hint);
+		return;
+	};
+	hint_with(out, w, h, (n, all, super::owns_f6(), super::cheat_cause()), crate::overlay::ui_text::badge_over_page(), crate::overlay::ui_text::scene_up());
+}
+
+/// `hint` with its facts and the page flags given (`up` = over a Modern 2.0 pause page, `page` = any UI page is up; the test seam). Page up: plate + text in the UI pass (slot Hint). Else the HUD
+/// quads, and the Hint slot is cleared: a page that ended while the game stays paused must not leave a second badge behind.
+pub(super) fn hint_with(out: &mut Vec<Quad>, w: f32, h: f32, facts: (usize, usize, bool, CheatCause), up: bool, page: bool) {
+	let mut t = Texts::on_top_with(up, w, h);
+	t.set_left(page && !up); // Modern 1.0 / Original page: left of its footer hint, not over it
+	hint_of(out, w, h, facts, &mut t);
+	t.commit_or_clear(Slot::Hint);
+}
+
+/// Opacity of the black plate behind the hint line: dark enough that white text reads on the light metal chrome of the Modern 2.0 bottom ornament (was 0.55: grey on grey).
+pub(super) const HINT_BACK: f32 = 0.88;
+
+/// `hint` with its facts given (got, all, owns F6, cheat cause): the test seam.
+pub(super) fn hint_of(out: &mut Vec<Quad>, w: f32, h: f32, facts: (usize, usize, bool, CheatCause), t: &mut Texts) {
+	let (n, all, owns_f6, cause) = facts;
+	let k = scale(h);
+	let s = if t.on() && crate::ui::ja::on() { hint_text_ja(n, all, owns_f6, cause) } else { hint_text_in(words::lang(), n, all, owns_f6, cause) };
+	let size = 14.0 * k;
+	let tw = t.width(&s, size);
+	let x = if t.left() { w * 0.0375 + 8.0 * k } else { w * 0.5 - tw * 0.5 };
+	t.plate(out, [x - 8.0 * k, h - size - 26.0 * k, tw + 16.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, HINT_BACK]);
+	t.text(out, &s, x, h - size - 21.0 * k, size, [1.0, 1.0, 1.0, 0.9]);
+}
+
+/// [JA3a] `hint_text` on a Japanese disc, put together from words the table knows (`ui::ja`; no template with empty holes).
+pub(super) fn hint_text_ja(got: usize, all: usize, owns_f6: bool, cause: CheatCause) -> String {
+	use crate::ui::ja::tr;
 	let key = if owns_f6 { "" } else { "F6  " };
 	let tail = match cause {
-		CheatCause::None => "",
-		CheatCause::Debug => "  OFF: DEBUG MODE",
-		CheatCause::OldSave => "  OFF: OLD QUICK SAVE",
-		CheatCause::Other => "  OFF: STATE START",
+		CheatCause::None => String::new(),
+		CheatCause::Debug => format!("  {}", tr("OFF: DEBUG MODE")),
+		CheatCause::OldSave => format!("  {}", tr("OFF: OLD QUICK SAVE")),
+		CheatCause::Other => format!("  {}", tr("OFF: STATE START")),
 	};
-	format!("{key}ACHIEVEMENTS  {got}/{all}{tail}")
-}
-
-fn hint(out: &mut Vec<Quad>, w: f32, h: f32) {
-	let Some((n, all)) = super::hub().as_ref().map(|h| h.store.counts()) else { return };
-	let k = scale(h);
-	let s = hint_text(n, all, super::owns_f6(), super::cheat_cause());
-	let size = 14.0 * k;
-	let tw = overlay::text_width(&s, size);
-	overlay::rect(out, [w * 0.5 - tw * 0.5 - 8.0 * k, h - size - 26.0 * k, tw + 16.0 * k, size + 10.0 * k], [0.0, 0.0, 0.0, 0.55]);
-	overlay::text(out, &s, w * 0.5 - tw * 0.5, h - size - 21.0 * k, size, [1.0, 1.0, 1.0, 0.9]);
+	format!("{key}{}  {got}/{all}{tail}", tr("ACHIEVEMENTS"))
 }
 
 /// The one line of the list once the session cheated (the overlay font is ASCII; the game's own five-language text is the Options
@@ -222,19 +272,24 @@ pub(super) fn cheat_line(cause: CheatCause) -> &'static str {
 	}
 }
 
-fn status(d: &Def, e: &super::Entry) -> String {
+fn status(d: &Def, e: &super::Entry, lang: usize) -> String {
 	if e.unlocked {
-		if e.at > 0 { unix_to_iso(e.at)[..10].to_string() } else { "UNLOCKED".to_string() }
+		if e.at > 0 { unix_to_iso(e.at)[..10].to_string() } else { words::status_word(true, lang).to_string() }
 	} else if d.max > 0 {
 		format!("{} / {}", e.progress, d.max)
 	} else {
-		"LOCKED".to_string()
+		words::status_word(false, lang).to_string()
 	}
 }
 
-fn list(out: &mut Vec<Quad>, w: f32, h: f32) {
+fn list(out: &mut Vec<Quad>, w: f32, h: f32, t: &mut Texts) {
 	let hub = super::hub();
 	let Some(hb) = hub.as_ref() else { return };
+	list_of(out, w, h, hb, super::cheated().then(super::cheat_cause), t);
+}
+
+/// `list` with the hub and the cheat state (Some(cause) once cheated) given: the test seam.
+pub(super) fn list_of(out: &mut Vec<Quad>, w: f32, h: f32, hb: &super::Hub, cheat: Option<CheatCause>, t: &mut Texts) {
 	let k = scale(h);
 	let pw = (1100.0 * k).min(w * 0.96);
 	let (px, py, ph) = ((w - pw) * 0.5, 40.0 * k, h - 80.0 * k);
@@ -242,7 +297,9 @@ fn list(out: &mut Vec<Quad>, w: f32, h: f32) {
 	overlay::rect(out, [px, py, pw, ph], [0.04, 0.05, 0.08, 0.95]);
 	let (got, all) = hb.store.counts();
 	let pct = if all > 0 { got * 100 / all } else { 0 };
-	overlay::text(out, &format!("ACHIEVEMENTS   {got} / {all}   {pct}%"), px + 24.0 * k, py + 18.0 * k, 28.0 * k, [1.0, 1.0, 1.0, 1.0]);
+	let lang = words::lang(); // [JP19 X2] 0 on a Japanese disc: the engine table's template row translates the English there
+	let head = words::header(got, all, pct, lang);
+	t.text_fit(out, &head, px + 24.0 * k, py + 18.0 * k, [28.0 * k; 2], pw - 48.0 * k, [1.0, 1.0, 1.0, 1.0]);
 	let (top, row) = (py + 76.0 * k, 66.0 * k);
 	let page = (((ph - 76.0 * k - 44.0 * k) / row) as usize).max(1);
 	PAGE.store(page, Ordering::Relaxed);
@@ -256,18 +313,19 @@ fn list(out: &mut Vec<Quad>, w: f32, h: f32) {
 		badge(out, hb.pack, i, e.unlocked, [px + 18.0 * k, y + 3.0 * k, 54.0 * k], 1.0);
 		let tx = px + 84.0 * k;
 		let avail = pw - 84.0 * k - 230.0 * k;
-		let (name, desc) = if masked { ("HIDDEN TROPHY", "KEEP PLAYING TO FIND OUT") } else { (d.name, d.desc) };
-		overlay::text(out, name, tx, y + 8.0 * k, fit(name, avail, 22.0 * k), [1.0, 1.0, 1.0, dim]);
-		overlay::text(out, desc, tx, y + 34.0 * k, fit(desc, avail, 15.0 * k), [0.8, 0.84, 0.92, dim]);
-		let st = status(d, e);
+		let (name, desc) = if masked { words::hidden(lang) } else { (d.name, d.desc) };
+		t.text_fit(out, name, tx, y + 8.0 * k, [fit(name, avail, 22.0 * k), 22.0 * k], avail, [1.0, 1.0, 1.0, dim]);
+		t.text_fit(out, desc, tx, y + 34.0 * k, [fit(desc, avail, 15.0 * k), 15.0 * k], avail, [0.8, 0.84, 0.92, dim]);
+		let st = status(d, e, lang);
 		let sz = 17.0 * k;
 		let c = d.grade.colour();
-		overlay::text(out, &st, px + pw - 24.0 * k - overlay::text_width(&st, sz), y + 10.0 * k, sz, [c[0], c[1], c[2], dim.max(0.7)]);
-		overlay::text(out, d.grade.label(), px + pw - 24.0 * k - overlay::text_width(d.grade.label(), 12.0 * k), y + 36.0 * k, 12.0 * k, [0.7, 0.72, 0.8, dim]);
+		t.text(out, &st, px + pw - 24.0 * k - t.width(&st, sz), y + 10.0 * k, sz, [c[0], c[1], c[2], dim.max(0.7)]);
+		let gl = d.grade.label_in(lang);
+		t.text(out, gl, px + pw - 24.0 * k - t.width(gl, 12.0 * k), y + 36.0 * k, 12.0 * k, [0.7, 0.72, 0.8, dim]);
 	}
-	overlay::text(out, "UP/DOWN SCROLL   L1/R1 PAGE   F6/ESC/CIRCLE/TRIANGLE CLOSE", px + 24.0 * k, py + ph - 30.0 * k, 15.0 * k, [0.75, 0.78, 0.85, 1.0]);
-	if super::cheated() {
-		let line = cheat_line(super::cheat_cause());
-		overlay::text(out, line, px + 24.0 * k, py + 52.0 * k, fit(line, pw - 48.0 * k, 16.0 * k), [1.0, 0.7, 0.3, 1.0]);
+	t.text_fit(out, words::footer(lang), px + 24.0 * k, py + ph - 30.0 * k, [15.0 * k; 2], pw - 48.0 * k, [0.75, 0.78, 0.85, 1.0]);
+	if let Some(cause) = cheat {
+		let line = if lang == 0 { cheat_line(cause) } else { words::cheat_line(cause, lang) };
+		t.text_fit(out, line, px + 24.0 * k, py + 52.0 * k, [fit(line, pw - 48.0 * k, 16.0 * k), 16.0 * k], pw - 48.0 * k, [1.0, 0.7, 0.3, 1.0]);
 	}
 }

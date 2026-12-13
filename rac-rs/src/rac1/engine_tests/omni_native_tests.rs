@@ -93,6 +93,11 @@ fn the_pal_disc_tells_native_mods_ntsc_and_script_mods_pal() {
 	let (d, note) = disc_string(n, false, None, true);
 	assert_eq!(d, "ntsc");
 	assert_eq!(note, Some("PAL v1.00 disc: native mods get the ntsc address layout (same data layout)"));
+	// the Japan disc says its own line (PARITY_JP / tour b15 row 3); PAL and USA keep theirs
+	use rac_engine::omni::data_map::MapDisc;
+	assert_eq!(rac_engine::omni::layout::note_for(MapDisc::Pal, note), note);
+	assert!(rac_engine::omni::layout::note_for(MapDisc::Jp, note).unwrap().starts_with("Japanese disc"));
+	assert_eq!(rac_engine::omni::layout::note_for(MapDisc::Jp, None), None);
 	assert_eq!(disc_string(n, true, None, false), ("ntsc", None));
 	assert_eq!(disc_string(n, true, None, true).0, "ntsc");
 	// The override wins, any case; anything else is ignored.

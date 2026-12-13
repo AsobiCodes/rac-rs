@@ -14,6 +14,11 @@ elif PROG == 'prog1':
     # prog1: four straight-line blocks (no branches, no lower ops but LOI), each ended by its E bit.
     ENTRIES = [0x000, 0x160, 0x2c0, 0x420]
     PARKS = []
+elif PROG == 'prog1b':
+    # prog1b: the R&C2 variant of prog1 (same layout, 28 bytes differ in blocks 3 / 4) + a fifth block at 0x580 (0xc8 bytes,
+    # E bit at 0x638) that R&C2 keeps right behind it in the boot ELF (vaddr 0x100af0, 0x648 bytes in all).
+    ENTRIES = [0x000, 0x160, 0x2c0, 0x420, 0x580]
+    PARKS = []
 elif PROG == 'prog9hi':
     # prog9's piece at 0xc80 (sin at 0xc80 / 0xc90, rotation matrix at 0xd18 with BAL / JR subroutines and an FMOR),
     # loaded next to prog0 or prog1 (which sit below it).
@@ -342,7 +347,8 @@ impl Cpu {{
         let vf = self.vf.as_mut_ptr() as *mut u32;
         let dm = self.mem.vu0d.as_mut_ptr();
         let cov = self.vu0_aot.cov.as_mut_ptr();
-        let mut vi: [u32; 32] = self.vi;
+        // The VI registers in place: no copy of all 32 in and out per run (build 123 V).
+        let vi: &mut [u32; 32] = &mut self.vi;
         let mut acc: V = unsafe {{ ldv(self.vacc.as_ptr()) }};
         let mut qp: u32 = 0;
 {flag_decl}        let mut tk = false;
@@ -363,7 +369,6 @@ impl Cpu {{
             let st = (zl != 0) as u32 | ((sl != 0) as u32) << 1;
             vi[16] = (vi[16] & !0xf) | st | (((zo != 0) as u32) << 6) | (((so != 0) as u32) << 7);
         }}
-        self.vi = vi;
         unsafe {{ stv(self.vacc.as_mut_ptr(), acc) }};
         Ok((cyc, pairs, last_pc, parked))
     }}

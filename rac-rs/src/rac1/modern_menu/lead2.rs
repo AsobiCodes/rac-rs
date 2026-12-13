@@ -28,7 +28,7 @@ pub fn button(out: &mut Vec<Prim>, rect: Rect, primary: bool, device: Device, gl
 	let px = (rect.h * 0.4).min(17.0);
 	let h = (rect.h * 0.55).min(KEYCAP_H + 4.0);
 	let g = Rect::new(rect.x + 12.0, rect.cy() - h * 0.5, h, h);
-	out.push(Prim::Glyph { rect: g, kind: glyphs.glyph(sym), colour: symbol_colour(sym) });
+	out.push(Prim::Glyph { rect: g, kind: glyphs.glyph(rac_engine::ui::input::confirm_shown(sym)), colour: symbol_colour(rac_engine::ui::input::confirm_shown(sym)) });
 	let left = g.right() + 8.0;
 	skin2::text(out, (left + rect.right() - 12.0) * 0.5, rect.cy(), FontRole::Condensed, px, ink, Align::Center, rect.right() - 12.0 - left, 0.03, &upper(word));
 }

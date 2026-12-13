@@ -29,7 +29,7 @@
 //! the modern Quick Select page replays retail's turn one slot on, so such a session is not replay-exact from that Equip on.
 
 use super::menu_model::extra::RING_CURSOR;
-use super::mouse_menu::{slot_page, Kind, MenuSnap, CROSS, DOWN, LEFT, MENU_BTNS, RIGHT, SLOT_CURSOR, UP};
+use super::mouse_menu::{slot_page, Kind, MenuSnap, CIRCLE, CROSS, DOWN, LEFT, MENU_BTNS, RIGHT, SLOT_CURSOR, UP};
 use super::mouse_slider::{self, Slide};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -167,9 +167,10 @@ pub fn plan(m: &MenuSnap, r: &Request, pending: u32, last: u16) -> Plan {
 		if r.slide.is_some() {
 			return Plan { slide: true, ..Plan::default() };
 		}
-		// Selected. A click presses Cross in this field (the move happened in an earlier one).
+		// Selected. A click presses the page's confirm in this field (the move happened in an earlier one): Cross, Circle on Japan's
+		// slot lists (`menu_keys::screen`: there Cross means "continue without saving").
 		let keep = ring_of(m).filter(|_| r.confirm && matches!(it.kind, Kind::Grid { .. })).map(|(addr, cursor)| (addr + RING_CURSOR, cursor));
-		return Plan { pad: if r.confirm { CROSS } else { 0 }, done: true, keep, ..Plan::default() };
+		return Plan { pad: if r.confirm { super::menu_keys::screen(m).confirm } else { 0 }, done: true, keep, ..Plan::default() };
 	}
 	if m.cur != r.item {
 		if pending != 0 {
@@ -259,9 +260,11 @@ fn moves(p: &Plan) -> bool {
 	!p.writes.is_empty() || p.pad & (UP | DOWN | LEFT | RIGHT) != 0
 }
 
-/// A quiet request's plan: its Cross waits a field while the move's fields are still hushed (`hushing`), every other plan is kept.
+/// A quiet request's plan: its confirm press (Cross, or Circle on Japan's slot lists) waits a field while the move's fields are still
+/// hushed (`hushing`), every other plan is kept. A plan that is `done` with a pad press and no move is a confirm; a Sound slider step
+/// (`slide_plan`) is `done` too but moves (a preset and a direction), so it is kept (review B26 A m2).
 fn quiet_plan(p: Plan, hushing: bool) -> Plan {
-	if p.pad & CROSS != 0 && hushing { Plan::default() } else { p }
+	if p.done && p.pad != 0 && !moves(&p) && hushing { Plan::default() } else { p }
 }
 
 /// Worker, after EVERY field (before the snapshot, so no picture shows the turned cursor): the ring cursor of an Equip made on the
@@ -480,6 +483,22 @@ mod tests {
 		assert_eq!(plan(&v(0x20), &on(0x20), 0, 0).writes, vec![(0x440, 1)]);
 	}
 
+	/// [b26 T, review B24 B m3] The slot list's confirm button follows the disc: Circle on Japan, Cross on PAL; the hush keeps either waiting.
+	#[test]
+	fn the_selected_slot_row_presses_the_discs_confirm_button() {
+		let legend = Item { addr: 0x900, slot: 0, rect: [0, 0, 0, 0], kind: Kind::Label { rows: Vec::new(), rowh: 12.0, cursor: 0 }, texts: vec![0x4f27, 0x5232, 0x4ee0], planet_texts: Vec::new() };
+		let mut m = menu(0x200);
+		(m.id, m.state) = (0x1e, 8);
+		m.items.push(legend);
+		let r = Request { page_id: 0x1e, ..req(0x200, 3, true) };
+		assert_eq!(plan(&m, &r, 0, 0).pad, CROSS, "PAL: Cross selects the file");
+		crate::retail::disc::tests::as_jp(|| {
+			let p = plan(&m, &r, 0, 0);
+			assert_eq!((p.pad, p.done), (CIRCLE, true), "JP: Circle selects the file");
+			assert_eq!(quiet_plan(p, true), Plan::default(), "the Circle waits for the hush like the Cross");
+		});
+	}
+
 	#[test]
 	fn a_quiet_move_is_hushed_and_its_cross_waits_for_the_hush() {
 		let mv = Plan { writes: vec![(0x1b0080, 0x400)], ..Plan::default() };
@@ -488,6 +507,9 @@ mod tests {
 		assert_eq!(quiet_plan(cross.clone(), true), Plan::default(), "the move's sound fields first: wait");
 		assert_eq!(quiet_plan(cross.clone(), false), cross, "then the Cross: its open sound is heard");
 		assert_eq!(quiet_plan(mv.clone(), true), mv);
+		// A Sound slider step is done AND moves: kept during the hush (B26 A m2; the b26 first rule held it back).
+		let slide = Plan { writes: vec![(0x1b0080, 3)], pad: LEFT, done: true, ..Plan::default() };
+		assert_eq!(quiet_plan(slide.clone(), true), slide, "the slider moves now");
 	}
 
 	#[test]

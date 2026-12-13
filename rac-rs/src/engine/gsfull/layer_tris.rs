@@ -19,6 +19,19 @@ pub fn on() -> bool {
 	ON.load(Ordering::Relaxed)
 }
 
+/// A pack can opt specific fixed-factor additive strips into native layer placement.
+/// Others stay on the GS, which can reproduce all blend and alpha-test modes.
+type StripFilter = fn([[u8; 4]; 3]) -> bool;
+static STRIP_FILTER: std::sync::OnceLock<StripFilter> = std::sync::OnceLock::new();
+
+pub fn register_strip_filter(filter: StripFilter) {
+	let _ = STRIP_FILTER.set(filter);
+}
+
+pub(super) fn take_strip(rgb: [[u8; 4]; 3]) -> bool {
+	fx_on() && STRIP_FILTER.get().is_some_and(|f| f(rgb))
+}
+
 static FX_ON: AtomicBool = AtomicBool::new(false);
 
 /// Also draw the effect program (VU1 program 2) natively from its input records (`fx_native.rs`); needs `enable(true)` too. Default off.
@@ -30,22 +43,40 @@ pub fn fx_on() -> bool {
 	FX_ON.load(Ordering::Relaxed) && on()
 }
 
-static CAMS: std::sync::Mutex<std::collections::VecDeque<(u64, bool)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+#[derive(Clone, Copy)]
+struct CameraNote {
+	field: u64,
+	has: bool,
+	offset: f32,
+}
 
-/// The pack tells whether the pictures of fields from `field` on will have a 3D camera to place their effects with (the game thread
-/// publishes it ahead of the GS). Without one the effects are no use to the native draw, so the GS keeps them in the overlay.
+type Cameras = std::collections::VecDeque<CameraNote>;
+static CAMS: std::sync::Mutex<Cameras> = std::sync::Mutex::new(Cameras::new());
+
+fn camera_at(notes: &Cameras, field: u64) -> Option<CameraNote> {
+	notes.iter().rev().find(|e| e.field <= field).copied()
+}
+
+/// Publish the offset alongside camera availability, after setting this
+/// level's far word. The window can still be drawing an earlier level.
 pub fn note_camera(field: u64, has: bool) {
 	if let Ok(mut c) = CAMS.lock() {
 		if c.len() >= 32 {
 			c.pop_front();
 		}
-		c.push_back((field, has));
+		c.push_back(CameraNote { field, has, offset: z_offset() });
 	}
 }
 
-/// Does the picture of `field` have a camera (the newest note at or before it)? True when nothing is known.
+/// Without a camera the effects stay in the overlay. True when nothing is known.
 pub fn has_camera(field: u64) -> bool {
-	CAMS.lock().ok().and_then(|c| c.iter().rev().find(|e| e.0 <= field).map(|e| e.1)).unwrap_or(true)
+	CAMS.lock().ok().and_then(|c| camera_at(&c, field)).is_none_or(|e| e.has)
+}
+
+/// One snapshot per picture, shared by every vertex. Before the first
+/// publication use the existing level default just as the overlay does.
+pub fn z_offset_for(field: u64) -> f32 {
+	CAMS.lock().ok().and_then(|c| camera_at(&c, field)).map_or_else(z_offset, |e| e.offset)
 }
 
 /// Most triangles and distinct textures one field may hand out; the rest is drawn into the overlay as before.
@@ -75,6 +106,8 @@ pub struct LayerTri {
 	pub id: u64,
 	/// ALPHA is the additive blend (Cs * As + Cd), else source-alpha over (Cs * As + Cd * (1 - As)).
 	pub additive: bool,
+	/// ALPHA 0x68 uses FIX / 128 instead of the vertex alpha. Retain the source colours.
+	pub fixed_add: Option<u8>,
 	/// TEX0 TFX decal: the texel is the colour, the vertex colour is not applied.
 	pub decal: bool,
 	/// The corners in the world (effect program records, `fx_native.rs`): when set the pack places the triangle by these and not by
@@ -203,6 +236,20 @@ pub fn texture_id(t: &Texture) -> u64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn queued_picture_keeps_the_depth_of_its_camera() {
+		let first = CameraNote { field: 11, has: true, offset: z_offset_of(1_048_576.0) };
+		let next = CameraNote { field: 13, has: false, offset: z_offset_of(3_072_000.0) };
+		let mut notes = Cameras::from([first, next]);
+		assert!(camera_at(&notes, 10).is_none());
+		let shown = camera_at(&notes, 12).unwrap();
+		assert!(shown.has && !camera_at(&notes, 13).unwrap().has);
+		assert_eq!(depth_with(32, shown.offset), 1024.0);
+		assert!((depth_with(32, camera_at(&notes, 13).unwrap().offset) - 3000.0).abs() < 0.01);
+		notes.push_back(CameraNote { field: 13, has: true, ..next });
+		assert!(camera_at(&notes, 13).unwrap().has);
+	}
 
 	#[test]
 	fn texels_decide_the_id_not_the_vram_base() {

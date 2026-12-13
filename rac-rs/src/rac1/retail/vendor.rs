@@ -15,6 +15,8 @@
 //! label that fits the plate on one line (tests below). Every other stage, and the option off: retail's panel runs. All data is
 //! block-relative and identical on the 19 levels; the addresses per level come from decomp/scripts/twins (scratch_vendor/mkvendor.py).
 //! RAC_VENDOR_OFF=1 (tests): the hooks are not registered at all, retail's own shop runs.
+#[allow(unused_imports)]
+use crate::retail::disc::va;
 use super::pcext;
 use ee_oracle::cpu::Cpu;
 use ee_oracle::rec::{register_hand, Hand};
@@ -99,6 +101,28 @@ VLevel { stage: 0x1ca51c, sel: 0x1ca518, rows: 0x1ca590, alt: 0x1ca500, count: 0
 	VLevel { stage: 0x1cae1c, sel: 0x1cae18, rows: 0x1cae90, alt: 0x1cae00, count: 0x1cafd0, vendor: 0x1caddc, phase: 0x1cadc0, tick: 0x1cadc4, exitp: 0x162718, p0: 0x1c49b0, add: 0x22f128, port: 0x293738, reb: 0x292660, text: 0x200b80, ticker: 0x2932d0, snd: 0x285e48, entry: 0x293cd8, panel: 0x296920, boxt: 0x1f9510, clear: 0x1fe608 }, // 17 veldin_orbit
 	VLevel { stage: 0x1caf1c, sel: 0x1caf18, rows: 0x1caf90, alt: 0x1caf00, count: 0x1cb0d0, vendor: 0x1caedc, phase: 0x1caec0, tick: 0x1caec4, exitp: 0x162818, p0: 0x1c4ab0, add: 0x237420, port: 0x29b080, reb: 0x299fa8, text: 0x20c8c0, ticker: 0x29ac18, snd: 0x28d690, entry: 0x29b620, panel: 0x29e268, boxt: 0x205290, clear: 0x20a348 }, // 18 veldin_finale
 ];
+/// Japan twin of `LV` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+static LV_JP: [VLevel; 19] = [
+VLevel { stage: 0x1cac1c, sel: 0x1cac18, rows: 0x1cac90, alt: 0x1cac00, count: 0x1cadd0, vendor: 0x1cabdc, phase: 0x1cabc0, tick: 0x1cabc4, exitp: 0x161f18, p0: 0x1c47b0, add: 0x235658, port: 0x29d5b8, reb: 0x29c458, text: 0x205098, ticker: 0x29d0c0, snd: 0x28fc98, entry: 0x29db58, panel: 0x2a0568, boxt: 0x1fd3a8, clear: 0x202460 }, // 0 veldin
+	VLevel { stage: 0x1cb01c, sel: 0x1cb018, rows: 0x1cb090, alt: 0x1cb000, count: 0x1cb1d0, vendor: 0x1cafdc, phase: 0x1cafc0, tick: 0x1cafc4, exitp: 0x162318, p0: 0x1c4bb0, add: 0x24ac60, port: 0x2b1248, reb: 0x2afe68, text: 0x226f28, ticker: 0x2b0d50, snd: 0x2a35e8, entry: 0x2b17e8, panel: 0x2b41f8, boxt: 0x21ef28, clear: 0x2242f0 }, // 1 novalis
+	VLevel { stage: 0x1cb19c, sel: 0x1cb198, rows: 0x1cb210, alt: 0x1cb180, count: 0x1cb350, vendor: 0x1cb15c, phase: 0x1cb140, tick: 0x1cb144, exitp: 0x162498, p0: 0x1c4d30, add: 0x238ae8, port: 0x29cd08, reb: 0x29bba8, text: 0x216080, ticker: 0x29c810, snd: 0x28f2c0, entry: 0x29d2a8, panel: 0x29fcb8, boxt: 0x20e360, clear: 0x213448 }, // 2 aridia
+	VLevel { stage: 0x1cac9c, sel: 0x1cac98, rows: 0x1cad10, alt: 0x1cac80, count: 0x1cae50, vendor: 0x1cac5c, phase: 0x1cac40, tick: 0x1cac44, exitp: 0x161f98, p0: 0x1c4830, add: 0x224d90, port: 0x289e18, reb: 0x288cb8, text: 0x1fe9b0, ticker: 0x289920, snd: 0x27c3f8, entry: 0x28a3b8, panel: 0x28cdc8, boxt: 0x1f6c90, clear: 0x1fbd78 }, // 3 kerwan
+	VLevel { stage: 0x1cad1c, sel: 0x1cad18, rows: 0x1cad90, alt: 0x1cad00, count: 0x1caed0, vendor: 0x1cacdc, phase: 0x1cacc0, tick: 0x1cacc4, exitp: 0x162018, p0: 0x1c48b0, add: 0x228c38, port: 0x28e460, reb: 0x28d300, text: 0x1f8678, ticker: 0x28df68, snd: 0x280ba8, entry: 0x28ea00, panel: 0x291410, boxt: 0x1efe10, clear: 0x1f5a40 }, // 4 eudora
+	VLevel { stage: 0x1cb09c, sel: 0x1cb098, rows: 0x1cb110, alt: 0x1cb080, count: 0x1cb250, vendor: 0x1cb05c, phase: 0x1cb040, tick: 0x1cb044, exitp: 0x162318, p0: 0x1c4c30, add: 0x25e9e0, port: 0x2c5ca8, reb: 0x2c4b48, text: 0x233d80, ticker: 0x2c57b0, snd: 0x2b82f8, entry: 0x2c6248, panel: 0x2c8c58, boxt: 0x22c060, clear: 0x231148 }, // 5 rilgar
+	VLevel { stage: 0x1cb31c, sel: 0x1cb318, rows: 0x1cb390, alt: 0x1cb300, count: 0x1cb4d0, vendor: 0x1cb2dc, phase: 0x1cb2c0, tick: 0x1cb2c4, exitp: 0x162618, p0: 0x1c4eb0, add: 0x245368, port: 0x2aa5b0, reb: 0x2a9450, text: 0x21d0b8, ticker: 0x2aa0b8, snd: 0x29cc88, entry: 0x2aab50, panel: 0x2ad560, boxt: 0x215010, clear: 0x21a480 }, // 6 nebula
+	VLevel { stage: 0x1cac1c, sel: 0x1cac18, rows: 0x1cac90, alt: 0x1cac00, count: 0x1cadd0, vendor: 0x1cabdc, phase: 0x1cabc0, tick: 0x1cabc4, exitp: 0x161f18, p0: 0x1c47b0, add: 0x25d440, port: 0x2c4190, reb: 0x2c3030, text: 0x22ce80, ticker: 0x2c3c98, snd: 0x2b6888, entry: 0x2c4730, panel: 0x2c7140, boxt: 0x225160, clear: 0x22a248 }, // 7 umbris
+	VLevel { stage: 0x1cb39c, sel: 0x1cb398, rows: 0x1cb410, alt: 0x1cb380, count: 0x1cb550, vendor: 0x1cb35c, phase: 0x1cb340, tick: 0x1cb344, exitp: 0x162698, p0: 0x1c4f30, add: 0x240838, port: 0x2a58f8, reb: 0x2a4798, text: 0x217b98, ticker: 0x2a5400, snd: 0x297eb0, entry: 0x2a5e98, panel: 0x2a88a8, boxt: 0x20fe38, clear: 0x214f60 }, // 8 batalia
+	VLevel { stage: 0x1cad1c, sel: 0x1cad18, rows: 0x1cad90, alt: 0x1cad00, count: 0x1caed0, vendor: 0x1cacdc, phase: 0x1cacc0, tick: 0x1cacc4, exitp: 0x162018, p0: 0x1c48b0, add: 0x2552b8, port: 0x2b9e88, reb: 0x2b8d28, text: 0x224cf8, ticker: 0x2b9990, snd: 0x2ac4d8, entry: 0x2ba428, panel: 0x2bce38, boxt: 0x21c6e0, clear: 0x2220c0 }, // 9 gaspar
+	VLevel { stage: 0x1cb01c, sel: 0x1cb018, rows: 0x1cb090, alt: 0x1cb000, count: 0x1cb1d0, vendor: 0x1cafdc, phase: 0x1cafc0, tick: 0x1cafc4, exitp: 0x162318, p0: 0x1c4bb0, add: 0x228c40, port: 0x28dfc8, reb: 0x28ce68, text: 0x1f8680, ticker: 0x28dad0, snd: 0x280638, entry: 0x28e568, panel: 0x290f78, boxt: 0x1f0990, clear: 0x1f5a48 }, // 10 orxon
+	VLevel { stage: 0x1cb59c, sel: 0x1cb598, rows: 0x1cb610, alt: 0x1cb580, count: 0x1cb750, vendor: 0x1cb55c, phase: 0x1cb540, tick: 0x1cb544, exitp: 0x162898, p0: 0x1c5130, add: 0x25bff0, port: 0x2c03c8, reb: 0x2bf268, text: 0x236980, ticker: 0x2bfed0, snd: 0x2b2a88, entry: 0x2c0968, panel: 0x2c3378, boxt: 0x22ec90, clear: 0x233d48 }, // 11 pokitaru
+	VLevel { stage: 0x1cb01c, sel: 0x1cb018, rows: 0x1cb090, alt: 0x1cb000, count: 0x1cb1d0, vendor: 0x1cafdc, phase: 0x1cafc0, tick: 0x1cafc4, exitp: 0x162318, p0: 0x1c4bb0, add: 0x24eec0, port: 0x2b3de8, reb: 0x2b2c88, text: 0x227fa8, ticker: 0x2b38f0, snd: 0x2a6438, entry: 0x2b4388, panel: 0x2b6d98, boxt: 0x21ff68, clear: 0x225370 }, // 12 hoven
+	VLevel { stage: 0x1cae9c, sel: 0x1cae98, rows: 0x1caf10, alt: 0x1cae80, count: 0x1cb050, vendor: 0x1cae5c, phase: 0x1cae40, tick: 0x1cae44, exitp: 0x162198, p0: 0x1c4a30, add: 0x2410c0, port: 0x2a7b58, reb: 0x2a6778, text: 0x210b00, ticker: 0x2a7660, snd: 0x299f60, entry: 0x2a80f8, panel: 0x2aab08, boxt: 0x208e10, clear: 0x20dec8 }, // 13 oltanis_orbit
+	VLevel { stage: 0x1cb31c, sel: 0x1cb318, rows: 0x1cb390, alt: 0x1cb300, count: 0x1cb4d0, vendor: 0x1cb2dc, phase: 0x1cb2c0, tick: 0x1cb2c4, exitp: 0x162618, p0: 0x1c4eb0, add: 0x23e950, port: 0x2a3908, reb: 0x2a27a8, text: 0x2186a8, ticker: 0x2a3410, snd: 0x295e98, entry: 0x2a3ea8, panel: 0x2a68b8, boxt: 0x210638, clear: 0x215a70 }, // 14 oltanis
+	VLevel { stage: 0x1cb19c, sel: 0x1cb198, rows: 0x1cb210, alt: 0x1cb180, count: 0x1cb350, vendor: 0x1cb15c, phase: 0x1cb140, tick: 0x1cb144, exitp: 0x162498, p0: 0x1c4d30, add: 0x2261e0, port: 0x28b440, reb: 0x28a2e0, text: 0x1fe790, ticker: 0x28af48, snd: 0x27dab0, entry: 0x28b9e0, panel: 0x28e3f0, boxt: 0x1f6a60, clear: 0x1fbb58 }, // 15 quartu
+	VLevel { stage: 0x1cb01c, sel: 0x1cb018, rows: 0x1cb090, alt: 0x1cb000, count: 0x1cb1d0, vendor: 0x1cafdc, phase: 0x1cafc0, tick: 0x1cafc4, exitp: 0x162298, p0: 0x1c4bb0, add: 0x2310e0, port: 0x2964b8, reb: 0x295358, text: 0x203900, ticker: 0x295fc0, snd: 0x288a70, entry: 0x296a58, panel: 0x299468, boxt: 0x1fbc10, clear: 0x200cc8 }, // 16 kalebo
+	VLevel { stage: 0x1cb49c, sel: 0x1cb498, rows: 0x1cb510, alt: 0x1cb480, count: 0x1cb650, vendor: 0x1cb45c, phase: 0x1cb440, tick: 0x1cb444, exitp: 0x162798, p0: 0x1c5030, add: 0x2309b8, port: 0x295840, reb: 0x2946e0, text: 0x2021c0, ticker: 0x295348, snd: 0x287f20, entry: 0x295de0, panel: 0x2987f0, boxt: 0x1fa490, clear: 0x1ff588 }, // 17 veldin_orbit
+	VLevel { stage: 0x1cb59c, sel: 0x1cb598, rows: 0x1cb610, alt: 0x1cb580, count: 0x1cb750, vendor: 0x1cb55c, phase: 0x1cb540, tick: 0x1cb544, exitp: 0x162898, p0: 0x1c5130, add: 0x238bc8, port: 0x29d0a0, reb: 0x29bf40, text: 0x20de00, ticker: 0x29cba8, snd: 0x28f680, entry: 0x29d640, panel: 0x2a0050, boxt: 0x206110, clear: 0x20b1c8 }, // 18 veldin_finale
+];
 
 #[rustfmt::skip]
 static HANDS: [Hand; 38] = [
@@ -159,7 +183,7 @@ pub(super) struct Words {
 
 /// `Words` of `level` on the disc that runs (PAL or USA).
 pub(super) fn words(level: u32) -> Option<Words> {
-	let v = (*crate::retail::disc::pick(&LV, &LV_USA)).get(level as usize)?;
+	let v = (*crate::retail::disc::pick3(&LV, &LV_USA, &LV_JP)).get(level as usize)?;
 	Some(Words { sel: v.sel, stage: v.stage, count: v.count, rows: v.rows, phase: v.phase, exitp: v.exitp, alt: v.alt, p0: v.p0 })
 }
 
@@ -228,8 +252,8 @@ pub fn buyall_live() -> bool {
 /// `browse_cue` of the modern shop plays its browse sound first (browse only, else it is dropped); always declines so retail's own
 /// code runs after it.
 fn vendor_any(c: &mut Cpu) -> bool {
-	let Some(v) = (*crate::retail::disc::pick(&LV, &LV_USA)).iter().find(|v| v.entry == c.pc) else { return false };
-	let now = c.mem.rd32(PAD_NOW);
+	let Some(v) = (*crate::retail::disc::pick3(&LV, &LV_USA, &LV_JP)).iter().find(|v| v.entry == c.pc) else { return false };
+	let now = c.mem.rd32(va(PAD_NOW));
 	let prev = PREV.swap(now, Ordering::Relaxed);
 	if CUE.swap(false, Ordering::Relaxed) && c.mem.rd32(v.phase) == 1 && c.mem.rd32(v.stage) == 0 && c.mem.rd32(v.exitp) == 0 && c.mem.rd32(v.tick) > 2 {
 		if let Some(_g) = Guard::take(&G_BUY) {
@@ -260,7 +284,7 @@ pub fn take_cue() -> bool {
 
 /// Where the newlib rand() state word is (boot FUN_001160d8: `*(*(0x12f76c) + 0x58)`, a core address, PAL = USA) [C].
 fn rand_at(c: &mut Cpu) -> u32 {
-	(c.mem.rd32(0x12f76c) & 0x01ff_ffff) + 0x58
+	(c.mem.rd32(va(0x12f76cu32)) & 0x01ff_ffff) + 0x58
 }
 
 /// The browse sound `id` of one retail cursor move, game-state neutral. The sound start (Novalis FUN_002a0f48 -> FUN_002a0cd0, def =
@@ -301,11 +325,11 @@ fn buy_all(c: &mut Cpu, v: &VLevel) {
 		let t = v.p0 + item * 0x18;
 		let unit = c.mem.rd16(t + if alt { 0xa } else { 8 }) as i32;
 		let max = c.mem.rd16(t + 0xe) as i32;
-		let owned = c.mem.rd32(AMMO + 4 * item) as i32;
+		let owned = c.mem.rd32(va(AMMO) + 4 * item) as i32;
 		if unit == 0 || owned >= max {
 			continue;
 		}
-		let qty = (max - owned).min(c.mem.rd32(BOLTS) as i32 / unit);
+		let qty = (max - owned).min(c.mem.rd32(va(BOLTS)) as i32 / unit);
 		if qty <= 0 {
 			broke = true;
 			continue;
@@ -314,13 +338,13 @@ fn buy_all(c: &mut Cpu, v: &VLevel) {
 		c.s(5, qty as u64);
 		c.call(v.add);
 		let got = qty - c.g(2) as i32;
-		let b = BOUGHT + 4 * item;
+		let b = va(BOUGHT) + 4 * item;
 		let nb = (c.mem.rd32(b) as i32 + got) as u32;
 		c.mem.wr32(b, nb);
 		c.s(4, 3);
 		c.call(v.port);
-		let nbolts = (c.mem.rd32(BOLTS) as i32 - unit * got) as u32;
-		c.mem.wr32(BOLTS, nbolts);
+		let nbolts = (c.mem.rd32(va(BOLTS)) as i32 - unit * got) as u32;
+		c.mem.wr32(va(BOLTS), nbolts);
 		c.s(4, alt as u64);
 		c.call(v.reb);
 		bought = true;
@@ -333,7 +357,8 @@ fn buy_all(c: &mut Cpu, v: &VLevel) {
 		None
 	};
 	if let Some(id) = msg {
-		c.s(4, id as u64);
+		// [b126 RV126_C2 M1] the disc's own text id (Japan shifts 0x4f28..0x5135 by one)
+		c.s(4, crate::retail::disc::tid_disc(id) as u64);
 		c.call(v.text);
 		let t = c.g(2);
 		c.s(4, t);
@@ -352,7 +377,7 @@ fn buy_all(c: &mut Cpu, v: &VLevel) {
 /// then draw centred by the measured height) but with the two-line text pcext `ID_BUYALL_PROMPT` ("[Cross] Buy", newline,
 /// "[Square] Buy all ammo"), so the lines sit together in retail's own line pitch. Every other stage and the option off: retail's runs.
 fn panel_any(c: &mut Cpu) -> bool {
-	let Some(v) = (*crate::retail::disc::pick(&LV, &LV_USA)).iter().find(|v| v.panel == c.pc) else { return false };
+	let Some(v) = (*crate::retail::disc::pick3(&LV, &LV_USA, &LV_JP)).iter().find(|v| v.panel == c.pc) else { return false };
 	if !pcext::buyall_on() || c.mem.rd32(v.stage) != 0 {
 		return false;
 	}

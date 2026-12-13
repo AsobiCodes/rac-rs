@@ -67,6 +67,11 @@ const PAGE_PTR_USA: [u32; 19] = [
 	0x1b9cf4, 0x1ba174, 0x1ba2f4, 0x1b9df4, 0x1b9e74, 0x1ba174, 0x1ba474, 0x1b9d74, 0x1ba4f4, 0x1b9e74, 0x1ba174, 0x1ba6f4, 0x1ba174, 0x1b9ff4,
 	0x1ba3f4, 0x1ba2f4, 0x1ba174, 0x1ba5f4, 0x1ba6f4,
 ];
+/// Japan twin of `PAGE_PTR` (rc1/tools/gen_jp_twins.py: each address mapped by disc_map_jp.rs in its row's level).
+const PAGE_PTR_JP: [u32; 19] = [
+	0x1b9e74, 0x1ba274, 0x1ba3f4, 0x1b9ef4, 0x1b9f74, 0x1ba2f4, 0x1ba574, 0x1b9e74, 0x1ba5f4, 0x1b9f74, 0x1ba274, 0x1ba7f4, 0x1ba274, 0x1ba0f4,
+	0x1ba574, 0x1ba3f4, 0x1ba274, 0x1ba6f4, 0x1ba7f4,
+];
 
 /// What one item is, as far as the mouse cares.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,7 +122,7 @@ pub struct MenuSnap {
 
 fn ram(a: u32) -> bool {
 	// Also the PC options region (pcext.rs: the Graphics page, its items and the Options list copy live there).
-	((0x10_0000..0x200_0000).contains(&(a & MASK)) || (super::pcext::BASE..super::pcext::BASE + 0x1_0000).contains(&a)) && a & !MASK == 0
+	((0x10_0000u32..0x200_0000).contains(&(a & MASK)) || (super::pcext::BASE..super::pcext::BASE + 0x1_0000).contains(&a)) && a & !MASK == 0
 }
 
 /// Text ids of the hint lines and the pad button each one names (decomp/notes/ingame_pause_menu.md, hud.md).
@@ -126,6 +131,8 @@ pub(super) fn hint_button(text: u16) -> Option<u16> {
 		0x4ee0 | 0x524b => Some(TRIANGLE),
 		0x4edf | 0x4eec | 0x5248 | 0x524a | 0x4eee => Some(CROSS),
 		0x524f | 0x5249 | 0x4eef => Some(CIRCLE),
+		// Japan's own "[CIRCLE]/[CROSS] Select" hint (JP 0x4f28, no PAL twin: retail/text_ids_jp.rs).
+		t if t as u32 == super::text_ids_jp::JP_ONLY + 0x28 => Some(CROSS),
 		_ => None,
 	}
 }
@@ -167,7 +174,7 @@ fn slot_list(rd: &dyn Fn(u32) -> u32, mut m: MenuSnap) -> MenuSnap {
 
 /// The word that points at the current page on `level` (the table of the disc that runs).
 pub fn page_ptr(level: u32) -> Option<u32> {
-	crate::retail::disc::pick(&PAGE_PTR, &PAGE_PTR_USA).get(level as usize).copied()
+	crate::retail::disc::pick3(&PAGE_PTR, &PAGE_PTR_USA, &PAGE_PTR_JP).get(level as usize).copied()
 }
 
 /// The front end's (frontbin) page pointer: FUN_00218758 keeps the current page in 0x1d5b74 and its kind word in 0x1d5b70.
@@ -246,7 +253,7 @@ fn item_names(rd: &dyn Fn(u32) -> u32, rd16: &dyn Fn(u32) -> u32, it: u32, kind:
 		return Vec::new();
 	}
 	let n = if list_draw(rd, it) { 256 } else { 14 };
-	let v: Vec<u16> = (0..n).map(|k| (rd16(data + 12 * k), rd16(data + 12 * k + 8) as u16)).take_while(|r| r.0 != 0).map(|r| r.1).collect();
+	let v: Vec<u16> = (0..n).map(|k| (rd16(data + 12 * k), rd16(data + 12 * k + 8) as u16)).take_while(|r| r.0 != 0).map(|r| tid16(r.1)).collect();
 	if v.iter().any(|&t| t != 0) { v } else { Vec::new() }
 }
 
@@ -258,7 +265,12 @@ fn item_texts(rd: &dyn Fn(u32) -> u32, rd16: &dyn Fn(u32) -> u32, it: u32) -> Ve
 	}
 	// A list drawn by the generic list draw has up to 256 records (the Galactic Map's 18 planets), as in `classify`.
 	let v: Vec<u16> = (0..if list_draw(rd, it) { 256 } else { 14 }).map(|k| rd16(data + 12 * k) as u16).take_while(|&t| t != 0).collect();
-	if v.first().is_some_and(|t| (0x4e00..=0x5700).contains(t)) { v } else { Vec::new() }
+	if v.first().is_some_and(|t| (0x4e00..=0x5700).contains(t)) { v.into_iter().map(tid16).collect() } else { Vec::new() }
+}
+
+/// A text id read from a retail record, in the pack's PAL id space (Japan: retail/text_ids_jp.rs; JP-only ids land at 0x6xxx).
+fn tid16(t: u16) -> u16 {
+	super::disc::tid_pal(t as u32) as u16
 }
 
 fn classify(rd: &dyn Fn(u32) -> u32, rd16: &dyn Fn(u32) -> u32, id: u32, slot: usize, it: u32, h: i32) -> Kind {
@@ -329,6 +341,9 @@ fn classify(rd: &dyn Fn(u32) -> u32, rd16: &dyn Fn(u32) -> u32, id: u32, slot: u
 	if !(0x4e00..=0x5700).contains(&first) {
 		return Kind::Other;
 	}
+	// Japan: the disc's ids into PAL's id space after the range test above (a JP-only id still passes it).
+	let recs: Vec<_> = recs.into_iter().map(|(t, ty, t2)| (super::disc::tid_pal(t), ty, super::disc::tid_pal(t2))).collect();
+	let first = recs[0].0;
 	if rd(it) == 0 && recs.len() == 1 {
 		return hint_button(first as u16).map_or(Kind::Other, Kind::Hint);
 	}
@@ -969,7 +984,10 @@ impl State {
 		}
 		if m.selected(g.target) {
 			self.goal = None;
-			return if g.confirm { self.fire(CROSS) } else { 0 };
+			// The page's confirm: Cross, Circle on Japan's slot lists (`menu_keys::screen`: there Cross = "continue without saving").
+			// [b126 RV126_C m2] PAL / USA keep build 125's Cross: there `screen()` says Circle on the overwrite box (= Yes).
+			let k = if super::disc::jp() { super::menu_keys::screen(m).confirm } else { CROSS };
+			return if g.confirm { self.fire(k) } else { 0 };
 		}
 		if let Some(r) = self.instant_request(m, &g) {
 			// The worker takes the selection from here (rows of text lists and value pages): no pulses.

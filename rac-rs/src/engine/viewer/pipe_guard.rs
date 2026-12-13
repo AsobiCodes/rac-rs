@@ -70,6 +70,14 @@ pub enum Effect {
 	TieZ,
 	/// Snow & sand (`groundfx/`): refused = no footprints, the ground as before.
 	Snow,
+	/// The world depth pre-pass (`worldz.rs`, speed only): refused = the world is drawn without it (the same picture); tiez stays on.
+	WorldZ,
+	/// [PC] b126 B0 weapon effects (`wfx/`): refused = the retail sprites stay, nothing of the kit is drawn.
+	Wfx,
+	/// [PC] b133 LV1 Enhanced lava (`lavafx/`): refused = no lavafx pass, the lava as retail draws it.
+	LavaFx,
+	/// [PC] b137 R2 Enhanced rain (`rainfx/`): refused = the retail rain only. The 32nd bit: `OFF` is full.
+	Rain,
 }
 
 impl Effect {
@@ -108,6 +116,10 @@ impl Effect {
 			Effect::ResScale => "resolution scaling (the frame is drawn at the screen size)",
 			Effect::TieZ => "tie depth pre-pass (the ties are drawn without it, same picture)",
 			Effect::Snow => "snow & sand footprints",
+			Effect::WorldZ => "world depth pre-pass (the world is drawn without it, same picture)",
+			Effect::Wfx => "weapon effects (the retail sprites stay)",
+			Effect::LavaFx => "enhanced lava (the retail lava stays)",
+			Effect::Rain => "enhanced rain (the retail rain stays)",
 		}
 	}
 }
@@ -283,7 +295,7 @@ Caused by:
 
 	#[test]
 	fn bits_are_distinct_and_marking_is_once() {
-		let all = [Effect::VolFog, Effect::VolClouds, Effect::VolSmoke, Effect::Water, Effect::Underwater, Effect::Veg, Effect::SunShadow, Effect::ShadowVol, Effect::Post, Effect::Star, Effect::Starfield, Effect::HudSharp, Effect::RenderScale, Effect::Reshade, Effect::TieGpu, Effect::WaterBedMin, Effect::Fur, Effect::Fire, Effect::GroundFire, Effect::Ui, Effect::Upscale, Effect::AspectBox, Effect::MenuArt, Effect::HeatHaze, Effect::Grade, Effect::ResScale, Effect::TieZ, Effect::Snow];
+		let all = [Effect::VolFog, Effect::VolClouds, Effect::VolSmoke, Effect::Water, Effect::Underwater, Effect::Veg, Effect::SunShadow, Effect::ShadowVol, Effect::Post, Effect::Star, Effect::Starfield, Effect::HudSharp, Effect::RenderScale, Effect::Reshade, Effect::TieGpu, Effect::WaterBedMin, Effect::Fur, Effect::Fire, Effect::GroundFire, Effect::Ui, Effect::Upscale, Effect::AspectBox, Effect::MenuArt, Effect::HeatHaze, Effect::Grade, Effect::ResScale, Effect::TieZ, Effect::Snow, Effect::WorldZ, Effect::Wfx, Effect::LavaFx, Effect::Rain];
 		let mut seen = 0u32;
 		for e in all {
 			assert_eq!(seen & e.bit(), 0, "{e:?} shares a bit");

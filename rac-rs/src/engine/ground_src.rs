@@ -182,11 +182,17 @@ pub fn melt_due(acc: &mut Vec<Fire>, field: u64, last: &mut u64) -> Vec<Fire> {
 	std::mem::take(acc)
 }
 
+/// [b126 Q9] Does Snow & sand take blasts now (craters or blast particles on, Snow & sand not Off)? The fire's blast watch judges
+/// explosions for it also while Fire is not drawn (viewer/firefx.rs).
+pub fn wants_blasts() -> bool {
+	let t = crate::ground_tune::get();
+	(t.craters || t.bursts) && crate::snow_option::level() != 0
+}
+
 /// A blast of `kind` at `at` (world metres): resolved at the next `field` (a crater on listed sand, a carve + melt stamp on snow,
 /// nothing elsewhere). The size follows `cratersize`.
 pub fn on_blast(at: [f32; 3], kind: CraterKind) {
-	let t = crate::ground_tune::get();
-	if !(t.craters || t.bursts) || crate::snow_option::level() == 0 {
+	if !wants_blasts() {
 		return;
 	}
 	if let Ok(mut s) = lock_s() {
@@ -579,6 +585,12 @@ fn advance_base(base: &mut u64, was: u64, now: u64) {
 /// One game field. `level` = the pack's level key (a change = `reset`), `field` = the game's field counter (a repeated value does
 /// nothing: R&C2 calls this with every drawn frame). `under` = the listed ground (`Gpu::ground_under`).
 pub fn field(level: u32, raw_field: u64, inp: &Inputs, under: &dyn Fn([f32; 3]) -> Option<(GroundKind, f32)>) {
+	field_open(level, raw_field, inp, under, under);
+}
+
+/// [b132 K] `field` with a second probe `open` for the crater accept (`Gpu::ground_under_open`: ground under a decal answers None, so a
+/// crater shrinks or is refused there); everything else asks `under`.
+pub fn field_open(level: u32, raw_field: u64, inp: &Inputs, under: &dyn Fn([f32; 3]) -> Option<(GroundKind, f32)>, open: &dyn Fn([f32; 3]) -> Option<(GroundKind, f32)>) {
 	if crate::snow_option::level() == 0 {
 		return;
 	}
@@ -614,7 +626,7 @@ pub fn field(level: u32, raw_field: u64, inp: &Inputs, under: &dyn Fn([f32; 3]) 
 			if s.test_wait > 1 {
 				eprintln!("snow: test crater decided after {} fields of this level", s.test_wait);
 			}
-			if let Some(c) = accept_logged(under, c) {
+			if let Some(c) = accept_logged(open, c) {
 				let snow = matches!(under(c.at), Some((GroundKind::Snow, _)));
 				s.own.push(Own { c, birth: field, snow });
 				s.fresh.push(c);
@@ -668,10 +680,10 @@ pub fn field(level: u32, raw_field: u64, inp: &Inputs, under: &dyn Fn([f32; 3]) 
 				// [b90] K1 (review 89 A-M1): only a crater the crater mesh shows over its whole radius (ground_crater.rs `accept`, the
 				// mesh's own `fit`): no dent where the picture shows flat sand. [b103] R52 / R55: one crater per spot (`dig`).
 				if let Some(c) = Crater::new(kind, at, t.crater_size_pct as f32) {
-					dig_at(&mut s, under, c, field, t.crater_settle_s as f32, false);
+					dig_at(&mut s, open, c, field, t.crater_settle_s as f32, false);
 				}
 			}
-			Some((GroundKind::Snow, at)) => snow_blast(&mut s, under, kind, at, field, &t),
+			Some((GroundKind::Snow, at)) => snow_blast(&mut s, open, kind, at, field, &t),
 			_ => {}
 		}
 	}
