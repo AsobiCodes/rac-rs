@@ -8,7 +8,7 @@
 // rac1); this root imports the ones the command line uses under their old names.
 use rac_engine::{dialog_linux, gscap_guard, gsfull, loadlog, omni, pack, pcopts, render, rtss_layer, runlog, runlog_policy, install_root};
 use rac_formats::{iso, level, mesh, mobies, terrain, ties, wad};
-use rac1::{inventory, omni_bind, pack_bind, retail, toc, update_notice_linux};
+use rac1::{inventory, omni_bind, pack_bind, quick, retail, toc, update_notice_linux};
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -193,11 +193,14 @@ fn launch_args() -> Result<Vec<String>, String> {
 	}
 	// Safety copies of the save card before each start (the newest two starts).
 	let (card, c1, c2) = (player.join("card.bin"), player.join("card.start1.bin"), player.join("card.start2.bin"));
-	if c1.is_file() {
-		let _ = std::fs::copy(&c1, &c2);
-	}
-	if card.is_file() {
-		let _ = std::fs::copy(&card, &c1);
+	// [b157 Q] not in an F9 child: its second start would replace the backup of the card from before the session with the session's own card.
+	if !quick::is_child() {
+		if c1.is_file() {
+			let _ = std::fs::copy(&c1, &c2);
+		}
+		if card.is_file() {
+			let _ = std::fs::copy(&card, &c1);
+		}
 	}
 	Ok(["view", iso.as_str(), "0", "--retail-cold", "--modern-cam"].map(String::from).to_vec())
 }
@@ -235,10 +238,13 @@ pub fn main() -> ExitCode {
 	if omni::hostabi::asked(&args) {
 		return ExitCode::SUCCESS;
 	}
+	// [b157 B] F9 quick load: the new process waits until the old one has ended (RAC_PARENT_PID) and starts from the save (RAC_STATE); no update question then.
+	#[allow(unused_variables)]
+	let quick_child = quick::wait_for_parent();
 	// Started by the player: double-clicked (no arguments: the desktop shortcut, Setup's Play) or by Play.cmd (the same cold boot with
 	// its arguments spelled out). Both ask about updates first; Play.cmd skipped the question up to v0.1.2.
 	#[cfg(all(windows, feature = "windows_gui"))]
-	if (args.is_empty() || args.iter().any(|a| a == "--retail-cold")) && update_check() {
+	if (args.is_empty() || args.iter().any(|a| a == "--retail-cold")) && !quick_child && update_check() {
 		return ExitCode::SUCCESS;
 	}
 	// [PC] Linux: a game started from the applications menu, Steam or the launcher has no terminal: a panic in the main thread shows
@@ -268,9 +274,14 @@ pub fn main() -> ExitCode {
 			}
 		}
 	}
+	// [b157 B] RAC_STATE=<dir>|last: the cold start becomes a start from that quick save (rac1/quick.rs).
+	let quick_from = quick::start_args(&mut args);
 	// [PC] The player's run log (runlog.rs): stderr into <player dir>/log.txt when it goes nowhere (the double-clicked game).
 	// After `launch_args` (it sets RAC_PLAYER_DIR while the process is still single-threaded).
 	runlog::start(&pcopts::player_dir());
+	if let Some(d) = &quick_from {
+		eprintln!("rac-rs: quick load: starting from {d}"); // [b157 Q] after the run log opened: a double-clicked game keeps the line
+	}
 	// [PC] Linux: the update notice of the Windows check (`update_notice_linux.rs`): same start (the cold boot), same skip rules, a window
 	// that points to the launcher; on a thread of its own, so it never delays the start.
 	#[cfg(all(target_os = "linux", feature = "windows_gui"))]

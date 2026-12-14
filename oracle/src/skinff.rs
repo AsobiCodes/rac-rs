@@ -104,10 +104,12 @@ pub struct SkinFf {
     dump_dir: Option<std::path::PathBuf>,
     dump_at: u64,
     dumped: u32,
-    /// Build 117: run mode through the AVX2 copy of `skin_ff_mode` (the CPU has every feature of that copy, `avx2_copy_ok`, and
-    /// SKINFF_AVX2 is not 0).
+    /// Build 117: run mode through the AVX2 copy of `skin_ff_mode`; B156: opt-in only (`use_avx2`), default = the generic loop (v0.6).
     pub avx2: bool,
 }
+
+/// B156 (#140, unplayable for players until SKINFF_AVX2=0; [I] VEX / legacy SSE mixing): SKINFF_AVX2=1 exactly + `avx2_copy_ok`.
+fn use_avx2(value: Option<&str>) -> bool { value == Some("1") && avx2_copy_ok() }
 
 /// b118 F (review RV117 m1): the CPU has EVERY feature `skin_ff_avx2` is compiled with (keep the two lists the same). A CPU or
 /// hypervisor may report AVX2 but mask BMI2 / LZCNT: running the copy there would be undefined (an invalid opcode at best).
@@ -151,7 +153,7 @@ impl Default for SkinFf {
             dump_dir: std::env::var_os("SKINFF_DUMP").map(std::path::PathBuf::from),
             dump_at: std::env::var("SKINFF_DUMP_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(20000),
             dumped: 0,
-            avx2: std::env::var("SKINFF_AVX2").as_deref() != Ok("0") && avx2_copy_ok(),
+            avx2: use_avx2(std::env::var("SKINFF_AVX2").ok().as_deref()),
         }
     }
 }
@@ -1489,6 +1491,8 @@ mod tests {
         let got: Vec<&str> = det.split("is_x86_feature_detected!(\"").skip(1).map(|x| &x[..x.find('"').unwrap()]).collect();
         assert_eq!(want, got);
         assert!(!want.contains(&"fma"), "never FMA in PS2-exact maths");
+        assert!([None, Some("0"), Some(""), Some("true"), Some("1 ")].into_iter().all(|v| !use_avx2(v)));
+        assert_eq!(use_avx2(Some("1")), avx2_copy_ok());
         if avx2_copy_ok() {
             assert!(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2"));
         }

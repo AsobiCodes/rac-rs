@@ -51,7 +51,7 @@ pub static RAC1: Pack = Pack {
 	ui: Some(&crate::modern_menu::PACK),
 	ui_sound: rac_engine::ui::sound::request,
 	diag_facts: crate::diag_facts::get,
-	diag_mark_key: winit::keyboard::KeyCode::F9, // [b51 G5] today's mark key
+	diag_mark_key: winit::keyboard::KeyCode::Insert, // [b157 B] F9 = quick load now (R&C2 uses Insert too)
 	diag_detail: false, // [b51 G5] R&C1's record stays as it is
 	scene_msaa_default: SCENE_MSAA_DEFAULT,
 	hud_z: false,

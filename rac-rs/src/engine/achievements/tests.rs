@@ -402,6 +402,11 @@ fn the_cheat_latch_stays_on_and_f6_follows_the_switch() {
 	c.note_why(true, false, C::OldSave);
 	assert_eq!(c.cause(), C::Debug);
 	assert_eq!(t.cause(), C::Debug, "note() = Debug");
+	// [b157 Q] a state start latches without touching the F6 switch
+	let s = Latch::new();
+	s.note(false, true);
+	s.latch(C::Other);
+	assert!(s.cheated() && s.owns_f6() && s.cause() == C::Other);
 }
 
 #[test]

@@ -36,6 +36,8 @@ pub(super) fn open_machine() -> Option<(&'static String, Option<&'static String>
 				}
 			}
 		}
+		// [b157 B] A quick save of a cold-booted session (dyn.bin) resumes with its kernel; a PCSX2 conversion keeps the plain load.
+		None if crate::quick::resumes(dir) => ee_oracle::Machine::load_resume(dir),
 		None => ee_oracle::Machine::load(dir),
 	};
 	crate::loadlog::say(|| "retail: machine ready".into());

@@ -217,6 +217,12 @@ pub(super) fn capture_gs_vram(m: &mut ee_oracle::Machine, vram: Vec<u8>, vu_dir:
 					}
 					Err(_) => break,
 				};
+				// [b157 B] The quick save's GS share: the local memory after the field's jobs (sent by `field_capture_end` before its end marker).
+				if matches!(&j, ee_oracle::gs::Job::Gif(q, crate::quick::SAVE_TAG) if q.is_empty()) {
+					crate::quick::SNAP.put_vram(g.vram.clone());
+					ran.fetch_add(1, Ordering::SeqCst);
+					continue;
+				}
 				let end = matches!(&j, ee_oracle::gs::Job::Gif(q, u64::MAX) if q.is_empty());
 				let tag0 = ends_seen + 1;
 				g.run_oracle(j);

@@ -24,6 +24,9 @@ const VEIL_MAX: f32 = 0.5;
 // The veil's density per metre of path at the lava over the hottest crust (x `air.y`).
 const VEIL_DENS: f32 = 0.17;
 const VEIL_CRUST: f32 = 0.3;
+// [b157 A] How far to either side (m) `molten`'s second set of taps lies.
+const MOLTEN_SIDE: f32 = 3.0;
+const VEIL_SIDE: f32 = 6.0;
 
 // [b136 L3] The texel is the check's state with hysteresis (`fs_boxes`): >= 0.5 = the box draws. Every reader gets 0 or 1, never a
 // fraction (no dimmed half-Enhanced frames).
@@ -32,8 +35,15 @@ fn box_ok(k: i32) -> f32 {
 }
 
 // The veil's height (`air.z`). [b135 L2] Not scaled with the view: a deeper layer from a cliff washed the whole sea yellow.
-fn veil_h() -> f32 {
-	return u.air.z;
+// [b157 A] Over a trusted ocean the layer is VEIL_TALL x higher (and VEIL_DENS / VEIL_TALL thinner: the same haze column, spread up) so its
+// top thins out over a long distance instead of standing as a sheet (the owner, build 156: "a visible wall ... make it slightly higher
+// to dilute it"). Other boxes keep build 135's height.
+const VEIL_TALL: f32 = 1.5;
+fn veil_tall(k: i32) -> f32 {
+	return select(1.0, VEIL_TALL, u.boxes[2 * k + 1].w > 0.5);
+}
+fn veil_h(k: i32) -> f32 {
+	return u.air.z * veil_tall(k);
 }
 
 // [b137 L3] The frame's boxes are toxic sludge (lavafx/fumes.rs; `lit.w`): a thin patchy green veil low over it and slow drifting
@@ -157,7 +167,7 @@ struct VVO {
 	var rel: array<vec3<f32>, 8>;
 	var zc: array<f32, 8>;
 	for (var c = 0u; c < 8u; c++) {
-		let p = vec3<f32>(select(a.x, a.z, (c & 1u) != 0u), select(a.y, a.w, (c & 2u) != 0u), select(top, top + veil_h(), (c & 4u) != 0u));
+		let p = vec3<f32>(select(a.x, a.z, (c & 1u) != 0u), select(a.y, a.w, (c & 2u) != 0u), select(top, top + veil_h(i32(ii)), (c & 4u) != 0u));
 		rel[c] = p - u.eye.xyz;
 		zc[c] = dot(rel[c], u.fwd.xyz);
 	}
@@ -205,22 +215,44 @@ fn slab_clip(t: vec2<f32>, e: f32, d: f32, lo: f32, hi: f32) -> vec2<f32> {
 fn molten(t: vec2<f32>, d: vec3<f32>, top: f32, hs: f32) -> f32 {
 	var w = 0.0;
 	var s = 0.0;
-	for (var i = 0; i < 4; i++) {
-		let p = u.eye.xyz + d * mix(t.x, t.y, 0.12 + 0.26 * f32(i));
-		let wz = exp(-max(p.z - top, 0.0) / hs);
+	var ws = 0.0;
+	var ss = 0.0;
+	// [b157 A] 8 taps: the 4 along the ray, and the same 4 pushed MOLTEN_SIDE m to either side (alternating), at half weight, kept apart: the
+	// result is the larger of the ray's own lava share and the share over the whole set, so the veil never gets thinner than before over
+	// lava and fades out over a few metres past the lava's edge instead of standing as a sheet along the shore (u2_steam).
+	let perp = normalize(vec2<f32>(-d.y, d.x) + vec2<f32>(1e-6, 0.0));
+	for (var i = 0; i < 8; i++) {
+		let j = i & 3;
+		let side = select(0.0, select(-1.0, 1.0, (j & 1) == 0) * MOLTEN_SIDE, i >= 4);
+		let sw = select(1.0, 0.5, i >= 4);
+		var p = u.eye.xyz + d * mix(t.x, t.y, 0.12 + 0.26 * f32(j));
+		p = vec3<f32>(p.xy + perp * side, p.z);
+		let wz = sw * exp(-max(p.z - top, 0.0) / hs);
 		let rel = vec3<f32>(p.xy, top) - u.eye.xyz;
 		let z = dot(rel, u.fwd.xyz);
 		var lv = 0.0;
 		if (z > 0.3) {
 			let px = vec2<f32>((dot(rel, u.rgt.xyz) / (z * u.fwd.w) * 0.5 + 0.5) * u.size.x, (0.5 - dot(rel, u.up.xyz) / (z * u.rgt.w) * 0.5) * u.size.y);
-			if (px.x >= 0.0 && px.y >= 0.0 && px.x < u.size.x && px.y < u.size.y && lin_at(vec2<i32>(px * 0.5)) >= z - (0.35 + 0.015 * z)) {
+			// [b156 L] and not a pit more than PIT_DEEP below the plane (`shows_plane_hd`); [b157 A] review m1: the pit bound as a HEIGHT converted to
+			// view depth (the pixel ray's depth per metre of height is z / (eye.z - top)), was a flat 0.4 m + 1.5 % of the depth
+			let ls = lin_at(vec2<i32>(px * 0.5));
+			if (px.x >= 0.0 && px.y >= 0.0 && px.x < u.size.x && px.y < u.size.y && ls >= z - (0.35 + 0.015 * z) && (toxic() || ls <= z + 0.1 + 0.015 * z + (PIT_DEEP + 0.1) * z / max(u.eye.z - top, 0.3))) {
 				lv = select(smoothstep(0.2, 0.5, lavaish(px)), 1.0, toxic());
 			}
 		}
-		w += wz;
-		s += wz * lv;
+		if (i < 4) {
+			w += wz;
+			s += wz * lv;
+			// [b157] review m6: the ray's own share is already full lava: the side taps cannot raise the max, skip their 8 texture loads
+			if (i == 3 && s >= w * 0.9999) {
+				return s / max(w, 1e-4);
+			}
+		} else {
+			ws += wz;
+			ss += wz * lv;
+		}
 	}
-	return s / max(w, 1e-4);
+	return max(s / max(w, 1e-4), (s + ss) / max(w + ws, 1e-4));
 }
 
 // [b136 L3] The most density-weighted path (m) a ray takes in over a trusted ocean: a level ray from inside the layer over a wide lake reads as a slight
@@ -239,7 +271,7 @@ const VEIL_PATH: f32 = 5.0;
 	let len = length(d);
 	let a = u.boxes[2 * k];
 	let top = box_top(k);
-	let hh = veil_h();
+	let hh = veil_h(k);
 	let hs = 0.45 * hh;
 	// [b135 L] The full-size depth (was the half-size one: a stair-stepped veil edge along platforms in front of the lava).
 	let ts = scene_z(v.pos.xy);
@@ -248,7 +280,11 @@ const VEIL_PATH: f32 = 5.0;
 	t = slab_clip(t, u.eye.x, d.x, a.x, a.z);
 	t = slab_clip(t, u.eye.y, d.y, a.y, a.w);
 	// Texture reads before any early out (uniform control flow is not needed for Level reads, but keep the shape simple).
-	let tl = select(t.y, t.x, d.z > 0.0);
+	// [b156 L] Near the horizontal the entry / exit pick blends (was a switch at d.z = 0: a hard line across the view where a ray
+	// turned from looking down (far end) to looking up (near end, faded out) over a lava field), from the horizon to 9 degrees
+	// above it (`edge_on`); also for the heat sample point (review m2).
+	let edge_on = smoothstep(0.0, 0.16, d.z / len);
+	let tl = mix(t.y, t.x, edge_on);
 	let pl = u.eye.xy + d.xy * max(tl, 0.0);
 	let pm = u.eye.xy + d.xy * max(0.5 * (t.x + t.y), 0.0);
 	let heat = 0.6 * heat_at(pl, 5.0) + 0.4 * heat_at(pm * 0.37, 3.0);
@@ -273,17 +309,21 @@ const VEIL_PATH: f32 = 5.0;
 	} else {
 		path = (t.y - t.x) * (exp(-0.5 * (za + zb) / hs) - et);
 	}
-	path = min(max(path, 0.0) * len, select(1e9, VEIL_PATH, tr));
+	path = min(max(path, 0.0) * len, select(1e9, VEIL_PATH * veil_tall(k), tr));
 	var hot = smoothstep(0.2, 0.75, heat);
 	if (toxic()) { hot = fume_patch(pm); } // [b137 L3] banks, not the crust's heat
 	let billow = 0.35 + 1.3 * smoothstep(0.2, 0.8, n1) * (0.5 + n2);
-	let tau = VEIL_DENS * u.air.y * (VEIL_CRUST + (1.0 - VEIL_CRUST) * hot) * billow * path * mo;
+	let tau = VEIL_DENS / veil_tall(k) * u.air.y * (VEIL_CRUST + (1.0 - VEIL_CRUST) * hot) * billow * path * mo;
 	let dist = tl * len;
+	// [b157 A] No sheet edge at the box's sides either: the cover fades out over `VEIL_SIDE` m inside them (trusted oceans only).
+	let inside = min(min(pm.x - a.x, a.z - pm.x), min(pm.y - a.y, a.w - pm.y));
+	let side_f = select(1.0, smoothstep(0.0, VEIL_SIDE, inside), tr);
+	let near = mix(smoothstep(0.5, 2.0, t.y * len), smoothstep(0.5, 2.0, t.x * len), edge_on);
 	// [b135 L2] From a high view (`vscale` > 1) a grazing ray crosses tens of metres of the layer: its most cover falls with the scale
 	// (0.5 -> 0.23 from Snivelak's cliffs), or the whole sea reads as a yellow wash (`b135\L2\runs\t1`). [b136 L3] The box's own scale.
 	let vs = vscale_of(k);
 	let tox = select(1.0, 0.55, toxic()); // [b137 L3] a thin veil over the sludge
-	let al = min(1.0 - exp(-tau * tox), VEIL_MAX * tox / vs) * ok * (1.0 - smoothstep(FADE_NEAR * vs, FAR * vs, dist)) * smoothstep(0.5, 2.0, dist);
+	let al = min(1.0 - exp(-tau * tox), VEIL_MAX * tox / vs) * ok * (1.0 - smoothstep(FADE_NEAR * vs, FAR * vs, dist)) * near * side_f;
 	// Lit from below: yellow-orange over the hot parts, deeper orange over the crust; brighter low over the lava.
 	// [b135 L] More light than cover (x1.35 over 0.8 of the alpha): the glow lifts the lava under it towards yellow and lights the
 	// walls / crust seen through it, as heated air over lava does.

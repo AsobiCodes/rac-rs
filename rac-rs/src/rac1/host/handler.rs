@@ -336,7 +336,16 @@ impl App {
 			return;
 		}
 		// Held keys are tracked everywhere (the Sound page steps volume while Left/Right is held).
-		rac_engine::diag::key(k, event.state == ElementState::Pressed, event.repeat); self.key_change(k, event.state == ElementState::Pressed, event.repeat); // [PC] RAC_DIAG: F9 marks the moment (engine/diag.rs)
+		rac_engine::diag::key(k, event.state == ElementState::Pressed, event.repeat); self.key_change(k, event.state == ElementState::Pressed, event.repeat); // [PC] RAC_DIAG: Insert marks the moment (engine/diag.rs)
+		// [b157 B] Quick save F5 / quick load F9 (rac1/quick.rs; the engine's quicksave module, as R&C2): retail mode only.
+		if self.retail.is_some() && event.state == ElementState::Pressed && !event.repeat {
+			if k == KeyCode::F5 {
+				crate::quick::key_save();
+			} else if k == KeyCode::F9 && crate::quick::key_load() {
+				rac_engine::quit::request(); // the window loop polls it (window_event: quit_app)
+				return;
+			}
+		}
 		// Retail + modern camera: F7 toggles it (retail/modcam.rs).
 		if k == KeyCode::F7 && event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::modcam::enabled() {
 			crate::retail::modcam::ui_toggle();
@@ -345,11 +354,11 @@ impl App {
 		if k == KeyCode::F4 && event.state == ElementState::Pressed && !event.repeat && super::vegfx::cfg().env.is_some_and(|v| v > 0) {
 			super::vegfx::toggle();
 		}
-		// [PC] Frame smoothing test key (RAC_SMOOTH_KEY=1, test launchers only): F9 flips it for this session (interp.rs).
+		// [PC] Frame smoothing test key (RAC_SMOOTH_KEY=1, test launchers only): ScrollLock flips it for this session (interp.rs).
 		if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() {
 			super::interp::key(k, crate::retail::pcext::graphics().smoothing);
 		}
-		// Dev debug keys (RAC_DEBUG_KEYS=1, retail/debugkeys.rs): F5 immortality, F6 infinite ammo, F8 +10000 bolts.
+		// Dev debug keys (RAC_DEBUG_KEYS=1, retail/debugkeys.rs): F4 immortality, F6 infinite ammo, F8 +10000 bolts.
 		if event.state == ElementState::Pressed && !event.repeat && self.retail.is_some() && crate::retail::debugkeys::enabled() {
 			// [PC] F3: draw distance Low / the Graphics row's level (viewer/fardraw.rs), for before / after.
 			if k == KeyCode::F3 {

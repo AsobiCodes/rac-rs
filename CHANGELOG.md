@@ -1,15 +1,22 @@
 # Changelog
 
+## v0.7.1
+
+- A fix release for v0.7.0. Updating keeps your saves and settings.
+- Fixed: very low FPS or slow motion after v0.7.0 on some CPUs. The new AVX2 character-animation code is now off by default, so `SKINFF_AVX2=0` is no longer needed. RAC-RS Launcher 0.1.13 has a Settings checkbox "AVX2 skinning (experimental)" to turn it back on; leave it off unless you have tested it, it can cause extreme slowdown on some CPUs.
+- New: quick save and quick load, as in RAC-RS 2. F5 saves inside a level, F9 loads the newest quick save (the game restarts into it). The three newest quick saves are kept in the player folder. Loading your own quick save keeps achievements on; a session started from any other savestate has achievements off, as in RAC-RS 2.
+- Fixed: Aridia's mud no longer has a cracked dry crust at its edge; it keeps the mud's own texture.
+- Fixed: Gaspar's lava no longer shows inside sand and ash craters or on the sand near the lava, also when you look straight down; craters near the lava stay shallower. The lava and ground no longer flicker at a crater floor.
+- Fixed: the steam over Gaspar's lava no longer ends in a hard line or wall; it is a little taller and fades out at the top and at the sides.
+- Fixed: Batalia's Enhanced rain no longer bends into big white arcs near the camera.
+- Fixed: Hoven's frozen floor no longer draws a thin dark dotted line around Ratchet.
+- Known: Ratchet's helmet can still wobble at high frame rates with frame smoothing. Please send a quick save (F5) at a spot where you see it.
+
 ## v0.7.0
 
-Changes since v0.6.0
-
-- Weapon upgrades. In Modern menus, buying a Gold weapon now plays a 3D assembly animation with sound. The optional Arsenal Mastery mod also plays the animation on level-ups. The base game still has no weapon XP.
-- Arsenal Mastery. The two progression styles from v0.6.0 now share one mod. Switch between R&C3 damage bonuses and 2016 upgrade nodes without losing XP, shards or purchased nodes. The first import takes the higher XP value for each weapon from the old mods, once per save slot. Enable only Arsenal Mastery (Unified).
-- Graphics. Gaspar’s lava forms a moving crust. The Tesla Claw has new electrical arcs, and explosions leave temporary scorch marks. Choose Original or Enhanced separately for lava and weapon effects.
-- Veldin. The garage has 16 more supporter drawings. Enable Supporter drawings in Graphics to see all 34.
-- Aridia. The 4× enemy setting now skips the sandsharks and nests tied to Skid’s mission. If your save already contains duplicates, load a save from before the encounter.
-- Discs. Japanese disc SCPS-15037 v1.02 joins PAL and USA. Use Launcher v0.1.11 or later with your own disc image.
+- Adds support for Japanese discs, new upgrade animations and updated explosion and electrical effects.
+- Veldin has 16 new supporter drawings. Enable Supporter drawings in Graphics to see all 34. Gold purchases also play the new upgrade animation without a mod. With the optional unified mod, legacy progress is imported once per save slot. The 4× enemy setting excludes the sharks and nests tied to Skid’s mission. If a save already contains duplicates, reload a save from before that encounter.
+- Optional Arsenal Mastery now lets you switch between damage per level and node unlocks with shared XP. Enable only the unified version.
 
 ## v0.6.0
 

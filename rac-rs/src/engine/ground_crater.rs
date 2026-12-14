@@ -464,6 +464,86 @@ pub(crate) fn accept_reference(under: Under, c: Crater) -> Option<Crater> {
 	None
 }
 
+/// [b157 A] A crater keeps its floor this far (m) above a liquid ocean plane under it (a sand crater whose floor sank below Gaspar's
+/// lava ocean showed the ocean in the pit, from above fully: the owner's build 156 picture). The margin covers the rim-less bowl's
+/// uneven floor and the planes' wave amplitude.
+pub const LIQUID_MARGIN: f32 = 0.3;
+/// [b157 A] A crater shallower than this (m) after the liquid clamp is not dug at all.
+pub const LIQUID_MIN_DEPTH: f32 = 0.08;
+
+/// [b157 A] The liquid ocean boxes of the level in view (x0, y0, z0, x1, y1, z1; the renderer hands them over each frame:
+/// `Gpu::lava_oceans`; any pack's liquid ocean may be set the same way).
+static LIQUID: std::sync::Mutex<Vec<[f32; 6]>> = std::sync::Mutex::new(Vec::new());
+
+/// [b157 A] Publish this frame's liquid ocean boxes (empty = none). Cheap when nothing changed.
+pub fn set_liquid(boxes: &[[f32; 6]]) {
+	if let Ok(mut l) = LIQUID.lock() {
+		if l.as_slice() != boxes {
+			*l = boxes.to_vec();
+		}
+	}
+}
+
+/// [b157 A] The deepest a crater centred at `at` (z = the ground there) may be dug so its floor stays `LIQUID_MARGIN` over the highest
+/// liquid plane under it among `boxes`; None = no liquid under `at`.
+pub fn liquid_cap_in(boxes: &[[f32; 6]], at: [f32; 3]) -> Option<f32> {
+	boxes.iter().filter(|b| at[0] >= b[0] && at[0] <= b[3] && at[1] >= b[1] && at[1] <= b[4] && at[2] > b[5]).map(|b| at[2] - (b[5] + LIQUID_MARGIN)).reduce(f32::min)
+}
+
+/// [b157 A] `c` with its depth kept above the liquid under it (`boxes`); None when what is left is under `LIQUID_MIN_DEPTH` (no dent).
+pub fn limit_to_liquid_in(boxes: &[[f32; 6]], c: Crater) -> Option<Crater> {
+	let Some(cap) = liquid_cap_in(boxes, c.at) else { return Some(c) };
+	if c.d <= cap {
+		return Some(c);
+	}
+	(cap >= LIQUID_MIN_DEPTH).then(|| Crater::sized(c.at, c.r, cap)).flatten()
+}
+
+/// [b157] The bowl points the liquid clamp probes: rings at these parts of R, `LIQUID_SPOKES` points each (the tour of build 157 still
+/// showed the lava in craters on the slope down to Gaspar's shore: the centre's ground was high enough, the bowl's lower side was not).
+const LIQUID_RINGS: [f32; 4] = [0.3, 0.55, 0.75, 0.92];
+const LIQUID_SPOKES: usize = 16;
+
+/// [b157] `liquid_cap_in` over the whole bowl: the deepest the crater may be dug so that no bowl point whose ground (`ground(x, y)`)
+/// lies over the liquid plane sinks below plane + `LIQUID_MARGIN` (a point already within the margin is not lowered at all; ground
+/// already under the plane is hidden by the liquid either way). The bowl is linear in the depth (crater_shape.rs `parts`), so each
+/// point gives its own limit. None = no liquid under the centre.
+pub fn liquid_cap_bowl_in(boxes: &[[f32; 6]], c: &Crater, ground: &dyn Fn(f32, f32) -> Option<f32>) -> Option<f32> {
+	let at = c.at;
+	let top = boxes.iter().filter(|b| at[0] >= b[0] && at[0] <= b[3] && at[1] >= b[1] && at[1] <= b[4] && at[2] > b[5]).map(|b| b[5]).reduce(f32::max)?;
+	let floor = top + LIQUID_MARGIN;
+	let mut cap = at[2] - floor;
+	for (i, ring) in LIQUID_RINGS.iter().enumerate() {
+		for k in 0..LIQUID_SPOKES {
+			let a = (k as f32 + 0.5 * i as f32) * std::f32::consts::TAU / LIQUID_SPOKES as f32;
+			let (x, y) = (at[0] + ring * c.r * a.cos(), at[1] + ring * c.r * a.sin());
+			let f = crater_shape::parts(at[0], at[1], c.r, 1.0, x, y).0;
+			if f >= -1e-4 {
+				continue;
+			}
+			let Some(z) = ground(x, y).filter(|z| z.is_finite() && *z >= top) else { continue };
+			cap = cap.min((z - floor).max(0.0) / -f);
+		}
+	}
+	Some(cap)
+}
+
+/// [b157] `limit_to_liquid_in` with the bowl probed (`liquid_cap_bowl_in`).
+pub fn limit_to_liquid_bowl_in(boxes: &[[f32; 6]], c: Crater, ground: &dyn Fn(f32, f32) -> Option<f32>) -> Option<Crater> {
+	let Some(cap) = liquid_cap_bowl_in(boxes, &c, ground) else { return Some(c) };
+	if c.d <= cap {
+		return Some(c);
+	}
+	(cap >= LIQUID_MIN_DEPTH).then(|| Crater::sized(c.at, c.r, cap)).flatten()
+}
+
+/// [b157 A] The crater clamp over the published boxes, the bowl probed on the listed ground (`ground`). Decided once where a crater is
+/// made or deepened (`ground_src::dig_at`), so the picture (crater mesh) and the crater collision, which both follow that crater, agree.
+pub fn limit_to_liquid(c: Crater, ground: &dyn Fn(f32, f32) -> Option<f32>) -> Option<Crater> {
+	let l = LIQUID.lock().ok()?.clone();
+	limit_to_liquid_bowl_in(&l, c, ground)
+}
+
 /// The profile's constants the shaders read (`CRATER_MAX_DEPTH`, `CRATER_RIM_OUT`, `CRATER_SHADE_DEPTH`): ground.wgsl `crater_alpha`
 /// and layer.wgsl `fs_crater` ([b90] K7, review 89 A-n2: no shader carries the profile itself; the crater mesh's vertices are already
 /// moved by `dz`).
@@ -596,5 +676,66 @@ mod tests {
 		}
 		let m = naga::front::wgsl::parse_str(&w).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&w)));
 		naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).expect("validates");
+	}
+}
+
+#[cfg(test)]
+mod liquid_tests {
+	use super::*;
+
+	/// Gaspar's measured numbers (b156 handoff L): ground 26.02, ocean top 25.
+	const OCEAN: [[f32; 6]; 1] = [[-500.0, -500.0, 24.0, 500.0, 500.0, 25.0]];
+
+	#[test]
+	fn a_crater_keeps_its_floor_over_the_ocean() {
+		let c = Crater::sized([10.0, 10.0, 25.7], 1.2, 0.6).unwrap();
+		let k = limit_to_liquid_in(&OCEAN, c).unwrap();
+		assert!((k.d - 0.4).abs() < 1e-4 && k.r == c.r, "25.7 - 25.3 = 0.4 allowed, was {k:?}");
+		let shallow = Crater::sized([10.0, 10.0, 26.02], 1.2, 0.6).unwrap();
+		assert_eq!(limit_to_liquid_in(&OCEAN, shallow), Some(shallow), "0.72 allowed: untouched");
+	}
+
+	#[test]
+	fn a_deep_enough_cap_only_shortens() {
+		let c = Crater::sized([10.0, 10.0, 25.55], 1.6, 0.8).unwrap();
+		let k = limit_to_liquid_in(&OCEAN, c).unwrap();
+		assert!(k.d <= 0.25 + 1e-4 && k.d >= LIQUID_MIN_DEPTH, "floor {} stays over 25.3", 25.55 - k.d);
+	}
+
+	#[test]
+	fn too_shallow_is_no_crater_and_outside_the_box_nothing_changes() {
+		let c = Crater::sized([10.0, 10.0, 25.35], 1.2, 0.6).unwrap();
+		assert_eq!(limit_to_liquid_in(&OCEAN, c), None);
+		let out = Crater::sized([900.0, 10.0, 25.35], 1.2, 0.6).unwrap();
+		assert_eq!(limit_to_liquid_in(&OCEAN, out), Some(out));
+		assert_eq!(limit_to_liquid_in(&[], c), Some(c));
+		let below = Crater::sized([10.0, 10.0, 24.5], 1.2, 0.6).unwrap();
+		assert_eq!(limit_to_liquid_in(&OCEAN, below), Some(below), "ground under the plane is not dug by this rule");
+	}
+
+	/// [b157] The tour's case: the centre is high enough, the ground falls toward the shore (-x), so the bowl's low side would sink
+	/// under the plane. After the bowl clamp no bowl point over the plane goes below plane + margin.
+	#[test]
+	fn a_crater_on_a_slope_to_the_shore_keeps_its_low_side_over_the_ocean() {
+		let slope = |x: f32, _y: f32| Some(26.02 + 0.4 * (x - 10.0));
+		let c = Crater::sized([10.0, 10.0, 26.02], 1.6, 0.7).unwrap();
+		assert_eq!(limit_to_liquid_in(&OCEAN, c), Some(c), "the centre alone allows 0.72");
+		let k = limit_to_liquid_bowl_in(&OCEAN, c, &slope).unwrap();
+		assert!(k.d < c.d && k.r == c.r, "the low side limits the depth: {k:?}");
+		for i in 0..64 {
+			for j in 0..64 {
+				let (x, y) = (8.0 + 4.0 * i as f32 / 63.0, 8.0 + 4.0 * j as f32 / 63.0);
+				let g = slope(x, y).unwrap();
+				let z = g + k.bowl(x, y);
+				assert!(g < 25.0 + LIQUID_MARGIN || z >= 25.0 + LIQUID_MARGIN - 0.06, "({x}, {y}): ground {g} dug to {z}");
+			}
+		}
+		let flat = |_x: f32, _y: f32| Some(26.02);
+		assert_eq!(limit_to_liquid_bowl_in(&OCEAN, c, &flat), Some(c), "flat ground: the centre rule");
+		assert_eq!(limit_to_liquid_bowl_in(&[], c, &slope), Some(c), "no liquid: untouched");
+		let shore = |x: f32, _y: f32| Some(if x < 9.5 { 25.1 } else { 26.02 });
+		assert_eq!(limit_to_liquid_bowl_in(&OCEAN, c, &shore), None, "bowl over the margin band: no crater");
+		let sunk = |x: f32, _y: f32| Some(if x < 9.5 { 24.0 } else { 26.02 });
+		assert_eq!(limit_to_liquid_bowl_in(&OCEAN, c, &sunk), Some(c), "ground under the plane is hidden either way");
 	}
 }

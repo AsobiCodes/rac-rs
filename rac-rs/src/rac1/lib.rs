@@ -9,6 +9,7 @@
 extern crate self as ee_game;
 
 pub mod ambience;
+pub mod quick; // [b157 B] quick saves F5 / F9 (engine quicksave)
 #[path = "ground_src_rc1.rs"] // [b88 coord] own file name: the disc guard scan names files without the crate folder (engine\ground_src.rs)
 pub mod ground_src; // [b88 D3b]
 pub mod ja_ui; // [JP] Japanese for the PC words (engine ui::ja)

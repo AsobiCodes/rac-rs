@@ -14,7 +14,7 @@ impl WaterFx {
 			Some(5) => "return vec4<f32>(to_linear(textureSampleLevel(scene, lsamp, uv0, 0.0).rgb), 1.0);",
 			_ => "",
 		};
-		let src = SHADER.replace("//DBGHOOK", dbg) + fall_wgsl::FALL_WGSL + &skymap::wgsl(12, 13) + edge_calm::EDGE_WGSL + far_look::FAR_WGSL + steep_look::STEEP_WGSL + shore_fade::SHORE_FADE_WGSL + shore_map::SHORE_DIST_WGSL + hero_crest::HERO_CREST_WGSL + rim::RIM_WGSL + underside::UNDER_WGSL + dry_tiles::DRY_WGSL + grid_waves::GRID_WAVES_WGSL + far_lod::FAR_LOD_WGSL + nwater::NWATER_WGSL + bed_min::BED_MIN_WGSL + &skyvis_water::wgsl() + super::liquid_hq::LIQUID_WGSL;
+		let src = SHADER.replace("//DBGHOOK", dbg) + fall_wgsl::FALL_WGSL + &skymap::wgsl(12, 13) + edge_calm::EDGE_WGSL + far_look::FAR_WGSL + steep_look::STEEP_WGSL + shore_fade::SHORE_FADE_WGSL + shore_map::SHORE_DIST_WGSL + hero_crest::HERO_CREST_WGSL + rim::RIM_WGSL + underside::UNDER_WGSL + dry_tiles::DRY_WGSL + grid_waves::GRID_WAVES_WGSL + far_lod::FAR_LOD_WGSL + nwater::NWATER_WGSL + bed_min::BED_MIN_WGSL + &skyvis_water::wgsl() + super::liquid_hq::LIQUID_WGSL + super::pic_ok::PIC_OK_WGSL;
 		let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water fx"), source: wgpu::ShaderSource::Wgsl(crate::devtune::wgsl("water fx", src.into())) });
 		let tex = |binding: u32, sample_type: wgpu::TextureSampleType, multisampled: bool| wgpu::BindGroupLayoutEntry {
 			binding,

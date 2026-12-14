@@ -4,7 +4,7 @@
 //! nothing is written and the window title is unchanged, so retail stays bit-exact (the savestate smoke hashes do not move).
 //!
 //! Keys (in game, retail mode; F7 is the modern camera):
-//! - F5  immortality toggle: while on, Ratchet's health is topped up to his max (nanotech capacity) before every field.
+//! - F4  immortality (was F5 until build 157: F5 = quick save) toggle: while on, Ratchet's health is topped up to his max (nanotech capacity) before every field.
 //! - F6  infinite ammo toggle: while on, every owned weapon with an ammo capacity is topped up to it before every field.
 //! - F8  +10000 bolts (once per press, capped at the HUD counter's own 9999999).
 //!
@@ -13,7 +13,7 @@
 //! event ("GOD OFF", "+10000 BOLTS"). Addresses, limits and the retail code places that could do this cleanly:
 //! decomp/notes/debug_cheats.md.
 //!
-//! Tests without a keyboard: RAC_DEBUGKEYS_FEED=`FIELD:LETTERS;...` simulates presses at the worker's field number (g = F5,
+//! Tests without a keyboard: RAC_DEBUGKEYS_FEED=`FIELD:LETTERS;...` simulates presses at the worker's field number (g = F4,
 //! a = F6, r = Shift+F6, b = F8) plus two test pokes applied AFTER that field's top-up, so the next field's top-up shows: `hN` health = N,
 //! `lN` ammo of every owned ammo weapon = N. RAC_DEBUGKEYS_TRACE=1 (implied by the feed) logs each top-up on stderr.
 //! A run with the keys on is not reproducible from its pad recording (the pokes are not recorded).
@@ -92,7 +92,7 @@ fn trace() -> bool {
 pub fn ui_key(k: winit::keyboard::KeyCode) {
 	use winit::keyboard::KeyCode as K;
 	match k {
-		K::F5 => {
+		K::F4 => {
 			PENDING.fetch_or(P_GOD, Ordering::SeqCst);
 		}
 		K::F6 => {

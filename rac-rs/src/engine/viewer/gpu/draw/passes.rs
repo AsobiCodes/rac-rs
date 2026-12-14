@@ -6,6 +6,7 @@ use super::*;
 
 impl Gpu {
 	pub(super) fn draw_passes(&mut self, cam: &Camera, dc: &DrawFrame, dfx: &mut DrawFx, dt: &mut DrawTarget, db: &DrawBufs) -> Option<()> {
+		crate::ground_crater::set_liquid(&self.lava_oceans()); // [b157] review M2: the crater clamp's liquid planes every drawn frame whatever the lighting (was post frames only); none without a scene
 		let scene = self.scene.as_ref()?;
 		let sp_pre = super::profile::span("e_pre");
 		let fire_want = dfx.part_on && dc.post_on && !scene.warp_shown && self.post.scene().is_some() && self.post.glow().is_some();

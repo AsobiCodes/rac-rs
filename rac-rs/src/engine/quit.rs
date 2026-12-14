@@ -4,6 +4,7 @@
 //! can end the program, because the winit event loop (`ActiveEventLoop::exit`) exists only there. So the ask is a flag, and the
 //! window handler polls it (`take`, once per event and per redraw) and runs `quit_app`. The window's own close (the X button,
 //! Alt+F4) goes through the same `quit_app`, so every way out saves the same things in the same order:
+//! 0. `quicksave::wait_for_save`: a quick save in flight (F5, then close) is written to the end first;
 //! 1. `achievements::flush_now`: the unlock file is written NOW (the 10 s debounce of counters is skipped) and, if the worker is in
 //!    the middle of a write, waited for (bounded), so the process never ends inside that write;
 //! 2. `gscap_guard::quit`: a normal quit before the start was proven removes the start marker;
@@ -31,6 +32,8 @@ pub fn take() -> bool {
 
 /// The one quit path: flush the achievements, tell the capture guard, then `exit` the event loop.
 pub fn quit_app(exit: impl FnOnce()) {
+	// [b157 Q] A quick save still being written (F5, then close) is finished first; nothing in flight returns at once. Waits exactly once.
+	crate::quicksave::wait_for_save();
 	run_in_order(|| drop(crate::achievements::flush_now()), crate::gscap_guard::quit, exit);
 }
 

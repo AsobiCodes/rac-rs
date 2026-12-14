@@ -22,9 +22,10 @@
 //!   the eye, a lighter scum crust. The fumes are lavafx's toxic air pass (lavafx/fumes.rs), not wisps in this shader.
 //! - Mud (`lq_mud`): wet thick mud, lit like the retail picture round it (its local brightness, so Aridia's night stays night):
 //!   lumpy slow ooze carried by a two-phase flow with streaks along it, a wet broad sheen, standing puddles that mirror what stands
-//!   round them, slow bubbles that swell and pop into a crater ring, and drier cracked mud along the shore (where the bed under the
+//!   round them, slow bubbles that swell and pop into a crater ring, and a damp dark band along the shore (where the bed under the
 //!   mud comes near the surface, `bed_depth`; [b137 L3] or the bank is seen round the point, `lq_shore`: the bed is never in reach
-//!   under Aridia's mud) with a damp dark band between; [b137 L3] the 2 m lumps weigh less in the colour near (less blotchy).
+//!   under Aridia's mud); [b137 L3] the 2 m lumps weigh less in the colour near (less blotchy). [b157] No dry cracked plates on the
+//!   shore any more (R1-V07-MUD, owner: "delete the crust entirely"; retail and v0.6 draw plain mud there).
 //! Both fade every fine part to its mean before it gets finer than a few pixels (`fp`), and to the build 136 look far away.
 //! Split view: the water pass hangs on `DrawFx.water_on` = `splitview::fx` (waterfx.rs), so the Classic half shows the retail sludge / mud.
 
@@ -255,7 +256,7 @@ fn sl_ramp(h: f32) -> vec3<f32> {
 // Retail's sludge picture at world xy p + o on the surface plane (linear rgb; the pixel's own picture off the liquid).
 fn sl_pic(p: vec3<f32>, o: vec2<f32>, uv0: vec2<f32>) -> vec3<f32> {
 	var uv = project(p + vec3<f32>(o, 0.0)).xy;
-	if (wpos_at(vec2<i32>(uv * w.size.xy)).a < 0.5) { uv = uv0; }
+	if (!pic_ok(uv)) { uv = uv0; }
 	return to_linear(textureSampleLevel(scene, lsamp, uv, 0.0).rgb);
 }
 
@@ -423,8 +424,6 @@ fn lq_shore(p: vec3<f32>) -> f32 {
 const MD_FLOW: vec2<f32> = vec2<f32>(0.014, 0.009);
 const MD_WET: vec3<f32> = vec3<f32>(0.042, 0.025, 0.013);
 const MD_MID: vec3<f32> = vec3<f32>(0.13, 0.085, 0.048);
-const MD_DRY: vec3<f32> = vec3<f32>(0.2, 0.145, 0.09);
-const MD_CRACK: vec3<f32> = vec3<f32>(0.022, 0.014, 0.009);
 // Drift of the swell / puddle patterns in their own noise units over 3600 s (two phases, period a divisor of the 21600 s clock).
 const MD_DRIFT_PER: f32 = 1800.0;
 const MD_SH_BIG: vec2<f32> = vec2<f32>(5.0, 3.0);
@@ -433,6 +432,8 @@ const MD_DEEP: f32 = 4.0;
 const MD_DRY_DEPTH: f32 = 1.0;
 const MD_DAMP_DEPTH: f32 = 2.6;
 // The mean wet mud: the brightness the retail picture is matched to.
+// [b156 M] How strongly retail's mud texture shapes the colour (its brightness against the local mean; [b157] at its own contrast).
+const MD_PIC: f32 = 0.9;
 const MD_MEAN: vec3<f32> = vec3<f32>(0.075, 0.046, 0.025);
 
 fn lq_mud(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: f32, uv0: vec2<f32>) -> vec3<f32> {
@@ -443,16 +444,17 @@ fn lq_mud(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: 
 	let amb = lq_ambient(p, uv0, max(2.5, fp * 6.0));
 	let lv = clamp(luma(amb) / luma(MD_MEAN), 0.05, 4.0);
 	let tint = mix(vec3<f32>(1.0), amb / max(luma(amb), 1e-4) * luma(MD_MID) / MD_MID, 0.3);
-	// The shore: the bed comes near the surface; dry cracked mud, a damp band, then the wet mud.
+	// The shore: the bed comes near the surface; a damp dark band, then the wet mud. [b157] The band reaches the bank: build 137's
+	// dry cracked plates there are gone (R1-V07-MUD "delete the crust entirely"); `edge` only keeps bubbles and puddles off the bank.
 	// [b137 L3] Also the bank seen round the point (`lq_shore`): the bed depth is never in reach under Aridia's mud (b137 L3 debug
-	// run: `deep` everywhere), so round 2's dry edge never showed.
+	// run: `deep` everywhere).
 	let dep = lq_depth(p, uv0, MD_DEEP);
 	let sh = select(0.0, lq_shore(p), fp < 0.25);
-	let dry = max(1.0 - smoothstep(0.1, MD_DRY_DEPTH, dep), smoothstep(0.35, 0.85, sh));
-	let damp = max(1.0 - smoothstep(MD_DRY_DEPTH, MD_DAMP_DEPTH, dep), smoothstep(0.05, 0.4, sh)) * (1.0 - dry);
+	let edge = max(1.0 - smoothstep(0.1, MD_DRY_DEPTH, dep), smoothstep(0.35, 0.85, sh));
+	let damp = max(1.0 - smoothstep(0.1, MD_DAMP_DEPTH, dep), smoothstep(0.05, 0.4, sh));
 	// The ooze: lumps carried slowly in two phases, slow broad swells, streaks along the flow.
-	// [b138 LQ] ONE constant flow (a flow varying over the pool or with `dry` times the clock sheared the swell and puddles into
-	// bands and noise near the banks: review b137 B-M1); `dry` only masks the patterns.
+	// [b138 LQ] ONE constant flow (a flow varying over the pool or with the shore times the clock sheared the swell and puddles
+	// into bands and noise near the banks: review b137 B-M1); the shore only masks the patterns.
 	let dir = MD_FLOW;
 	let fl = lq_flow(p.xy, dir, t, 15.0);
 	let ha = lq_fbm(fl.a * 0.5, fp * 0.5, 4);
@@ -473,38 +475,33 @@ fn lq_mud(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: 
 	let st_a = lnoise(vec2<f32>(along.x * 0.3 - md0 * mdk * 108.0, along.y * 0.9));
 	let st_b = lnoise(vec2<f32>(along.x * 0.3 - md1 * mdk * 108.0 + 41.0, along.y * 0.9 + 13.0));
 	let streak = mix(st_b, st_a, mdw) * (1.0 - smoothstep(0.1, 0.4, fp * 0.9));
-	// Puddles: standing water in the low parts of the broad swell (not on the dry shore).
-	let pud = smoothstep(0.52, 0.6, mix(lnoise(p.xy * 0.07 - MD_SH_PUD * (md1 * mdk) + vec2<f32>(25.3, 14.1)), lnoise(p.xy * 0.07 - MD_SH_PUD * (md0 * mdk) + vec2<f32>(3.3, 9.1)), mdw) * 0.75 + (1.0 - big.x) * 0.35 - 0.12) * (1.0 - dry) * (1.0 - 0.6 * damp);
-	// Bubbles: slow domes (cells 4 units) that pop into a crater ring; none on the dry mud.
-	let bfade = (1.0 - smoothstep(0.06, 0.2, fp)) * (1.0 - dry);
+	// Puddles: standing water in the low parts of the broad swell (not right at the bank).
+	let pud = smoothstep(0.52, 0.6, mix(lnoise(p.xy * 0.07 - MD_SH_PUD * (md1 * mdk) + vec2<f32>(25.3, 14.1)), lnoise(p.xy * 0.07 - MD_SH_PUD * (md0 * mdk) + vec2<f32>(3.3, 9.1)), mdw) * 0.75 + (1.0 - big.x) * 0.35 - 0.12) * (1.0 - edge) * (1.0 - 0.6 * damp);
+	// Bubbles: slow domes (cells 4 units) that pop into a crater ring; none right at the bank.
+	let bfade = (1.0 - smoothstep(0.06, 0.2, fp)) * (1.0 - edge);
 	let bub = lq_bubble(p.xy + vec2<f32>(57.0, 23.0), t, 2.6, 0.38, 0.6, vec2<f32>(5.0, 9.0), vec2<i32>(421, 77)) * bfade;
 	let bub2 = lq_bubble(p.xy + vec2<f32>(3.0, 71.0), t, 1.2, 0.14, 0.5, vec2<f32>(3.0, 5.0), vec2<i32>(17, 333)) * bfade * (1.0 - smoothstep(0.03, 0.08, fp));
 	let fine = mix(lq_fbm(fl.b * 2.2, fp * 2.2, 2).yz, lq_fbm(fl.a * 2.2, fp * 2.2, 2).yz, fl.wa) * 2.2 * 0.5;
-	let s = (hs * 2.0 + fine * 0.35 + big.yz * 0.09 * 3.0) * (1.0 - 0.85 * pud) * (1.0 - 0.6 * dry) + (bub.xy + bub2.xy) * (1.0 - 0.5 * pud);
-	// Dry mud: static plates with cracks that open wider the drier it is; the plate edges curl up lighter.
-	let cq = p.xy * 1.3 + (vec2<f32>(lnoise(p.xy * 0.4), lnoise(p.xy * 0.4 + vec2<f32>(5.0, 1.0))) - 0.5) * 0.8;
-	let pl = lava_plates(cq, 0.0);
-	let caa = fp * 1.3 * 1.5;
-	let cfar = smoothstep(0.1, 0.4, caa);
-	let cw = 0.02 + 0.1 * dry;
-	let crack = (1.0 - smoothstep(cw, cw + max(caa, 0.02), pl.x)) * dry * (1.0 - cfar);
-	let curl = exp(-max(pl.x - cw, 0.0) / (0.07 + caa)) * dry * (1.0 - cfar);
-	let cn = vec2<f32>(lnoise(cq * 0.5 + vec2<f32>(pl.y * 40.0, 0.0)) - 0.5, lnoise(cq * 0.5 + vec2<f32>(0.0, pl.y * 40.0)) - 0.5) * 0.25 * dry * (1.0 - cfar);
+	let s = (hs * 2.0 + fine * 0.35 + big.yz * 0.09 * 3.0) * (1.0 - 0.85 * pud) + (bub.xy + bub2.xy) * (1.0 - 0.5 * pud);
 	let grit = lnoise_d(p.xy * 3.1 + vec2<f32>(9.0, 4.0)).yz * 0.12 * (1.0 - smoothstep(0.1, 0.35, fp * 3.1));
-	let n = normalize(vec3<f32>(-s - cn - grit * (0.4 + 0.6 * dry), 1.0));
-	// Colour: wet mud with lighter lumps and streaks, darker in puddles and the damp band, tan on the dry shore.
+	let n = normalize(vec3<f32>(-s - grit * 0.4, 1.0));
+	// Colour: wet mud with lighter lumps and streaks, darker in puddles and the damp band.
 	// (the 2 m lumps weigh less in the colour near: round 2 read blotchy close up)
 	var alb = mix(MD_WET * 0.85, MD_MID * 1.05, smoothstep(0.25, 0.75, mix(big.x, hh, mix(0.18, 0.35, smoothstep(3.0, 12.0, dist)))));
 	alb *= 0.9 + 0.2 * streak;
 	alb = mix(alb, MD_WET * 0.55, pud * 0.8);
 	alb = mix(alb, MD_WET * 0.8, damp * 0.6);
-	alb = mix(alb, MD_DRY * (0.85 + 0.3 * pl.y) * (1.0 + 0.25 * curl), dry);
-	alb = mix(alb, MD_CRACK, crack);
 	alb *= tint;
+	// [b156 M] Retail's own mud (its faint swirl, read from the retail picture under the surface) shapes the colour: its brightness
+	// against the local mean, clamped. [b157] At retail's own contrast (b156's power 2.5 made it a marbled pattern; the owner's 2:13
+	// report asked to drop the crust, R1-V07-MUD). Not on MSAA edge texels (`pic_ok`: their colour mixes in what stands in the mud;
+	// review m3: a bright fringe).
+	let pic = select(1.0, luma(to_linear(textureSampleLevel(scene, lsamp, uv0, 0.0).rgb)) / max(luma(amb), 1e-4), pic_ok(uv0));
+	alb *= mix(1.0, clamp(pic, 0.35, 2.2), MD_PIC);
 	let shade = max(1.0 + 1.0 * (dot(n, l) - l.z), 0.45);
 	var col = alb * lv * shade * 0.85;
-	// Wet: the reflection (sharp on the puddles, soft on the mud), a broad sheen of the key light; the dry mud is matte.
-	let wetk = (1.0 - dry) * (0.55 + 0.45 * damp) + pud;
+	// Wet: the reflection (sharp on the puddles, soft on the mud), a broad sheen of the key light.
+	let wetk = 0.55 + 0.45 * damp + pud;
 	let ndv = clamp(dot(n, view), 0.0, 1.0);
 	let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
 	let refl = lq_reflect(p, n, view, dist, jit, amb * 0.6, mix(0.012, 0.002, pud));
@@ -553,7 +550,7 @@ mod tests {
 	}
 
 	/// [b137 L3] The sludge and its veins read only gradient noise (value noise's slope is 0 along its lattice lines: long straight
-	/// streaks in the light), and the mud's dry edge also comes from the bank seen round it (`lq_shore`).
+	/// streaks in the light), and the mud's shore band also comes from the bank seen round it (`lq_shore`).
 	#[test]
 	fn sludge_uses_gradient_noise_and_mud_sees_its_bank() {
 		let s = super::LIQUID_WGSL;
@@ -563,6 +560,18 @@ mod tests {
 			assert!(!body.contains("lnoise") && !body.contains("lq_fbm("), "{f} reads value noise");
 		}
 		let a = s.find("fn lq_mud(").unwrap();
-		assert!(s[a..].contains("lq_shore(p)"), "the mud's dry edge ignores the bank");
+		assert!(s[a..].contains("lq_shore(p)"), "the mud's shore band ignores the bank");
+	}
+
+	/// [b157] R1-V07-MUD (owner on build 156: "delete the crust entirely"): no dry cracked plates on the mud's shore, and retail's own
+	/// texture at its own contrast (no power on `pic`).
+	#[test]
+	fn mud_has_no_cracked_crust() {
+		let s = super::LIQUID_WGSL;
+		let a = s.find("fn lq_mud(").unwrap();
+		let body = &s[a..a + s[a..].find("\n}\n").unwrap()];
+		for f in ["lava_plates(", "MD_DRY *", "MD_CRACK", "let crack", "pow(clamp(pic"] {
+			assert!(!body.contains(f), "{f} in lq_mud");
+		}
 	}
 }

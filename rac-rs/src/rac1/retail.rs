@@ -178,6 +178,7 @@ mod shop_snap;
 pub mod shop_view;
 pub(crate) mod wide_side;
 mod worker;
+pub(crate) use worker::stubs_path as worker_stubs_path; // [b157 B] quick saves copy R&C1's stubs.txt into a state dir
 pub(crate) mod tick;
 pub(crate) mod input;
 mod kbm_glue;

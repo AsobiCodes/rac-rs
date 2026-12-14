@@ -58,6 +58,9 @@ pub(super) struct LayerRes {
 	/// [b90] K2 / K3 (review 89 A-m1, A-m2): this frame's `crater_step` wrote `crows` into the terrain's hole rows, so this frame's
 	/// `draw_layer` draws the crater mesh (taken there: hole and bowl in the same frame, per split-view half).
 	cut: bool,
+	/// [b157] this frame's `draw_layer` took `cut` (the crater mesh drew `crows`): what the later lava pass reads (`drawn_craters`),
+	/// after `cut` is gone; cleared by the next `crater_step`.
+	drawn: bool,
 	/// [b128 X] the mask / restore pipelines of the blend replay over the layer (replay.rs), made at its first frame.
 	replay: Option<replay::Replay>,
 }
@@ -127,7 +130,7 @@ impl LayerRes {
 			alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
 		};
 		let cpipe = make("sand craters", "vs_crater", "fs_crater", Some(over));
-		LayerRes { key: (format, depth_format, samples), pipe, cpipe, layout, ubuf, sampler, bind: None, mesh: LayerBufs::default(), craters: LayerBufs::default(), cjob: None, crows: CraterU::ZERO, crows_next: None, cpending: None, cut: false, replay: None }
+		LayerRes { key: (format, depth_format, samples), pipe, cpipe, layout, ubuf, sampler, bind: None, mesh: LayerBufs::default(), craters: LayerBufs::default(), cjob: None, crows: CraterU::ZERO, crows_next: None, cpending: None, cut: false, drawn: false, replay: None }
 	}
 
 	/// No crater mesh: nothing drawn, nothing copied, no rows; answers in flight are dropped.
@@ -137,6 +140,7 @@ impl LayerRes {
 		self.crows_next = None;
 		self.cpending = None;
 		self.cut = false;
+		self.drawn = false;
 		if let Some(j) = self.cjob.as_mut() {
 			j.forget(sent);
 		}
@@ -191,6 +195,7 @@ impl GroundFx {
 		}
 		if let Some(r) = self.layer_gpu.as_mut() {
 			r.cut = false;
+			r.drawn = false;
 		}
 		if crate::snow_option::level() == 0 {
 			// A-n1: switched Off, the old mesh and rows go (switched on again, only a new answer is drawn).
@@ -259,6 +264,12 @@ impl GroundFx {
 		super::crater_mesh::craters_of(&self.shown_rows())
 	}
 
+	/// [b157] The craters this frame's `draw_layer` drew (the passes after the level pass: `shown_craters` is empty once `draw_layer`
+	/// took `cut`). The lava surface leaves them alone (lavafx.rs `with_craters`).
+	pub(in crate::viewer) fn drawn_craters(&self) -> Vec<crate::ground_crater::Crater> {
+		self.layer_gpu.as_ref().filter(|r| r.drawn).map_or_else(Vec::new, |r| super::crater_mesh::craters_of(&r.crows))
+	}
+
 	/// Draws the raised snow layer and the crater mesh (after the prints; the crater mesh only when this frame's `crater_step` cut
 	/// its holes). True = it changed the pass's bind groups 0 and 1.
 	pub(super) fn draw_layer(&mut self, pass: &mut wgpu::RenderPass<'_>, surf: &super::Surface, env: &GroundEnv<'_>, u: &Uniforms, tex: &LayerTex<'_>) -> bool {
@@ -268,6 +279,9 @@ impl GroundFx {
 		}
 		// [b90] K2: taken, so a frame whose step did not run (or did not cut) never draws the bowl over uncut terrain.
 		let cut = self.layer_gpu.as_mut().is_some_and(|r| std::mem::take(&mut r.cut));
+		if let Some(r) = self.layer_gpu.as_mut() {
+			r.drawn = cut; // [b157] for the lava pass after the level pass (`drawn_craters`)
+		}
 		let tune = crate::ground_tune::get();
 		let depth = tune.snow_depth_m();
 		let origin = self.clear_origin();

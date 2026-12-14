@@ -303,7 +303,9 @@ fn body_curtain(i: COut) -> FxOut {
 	let fa = gust_fall(g);
 	let tn = vec2<f32>(-sin(ang), cos(ang));
 	let lean = dot(fa.xy, tn) / max(-fa.z, 0.3);
-	let uu = ang * rad + lean * p.z;
+	// [b156 R] the lean offset from the EYE's height: with the absolute world z (~40 m) a gust-dependent lean moved the streak
+	// columns by metres across the panel and the pattern became wavy arcs hanging in the sky
+	let uu = ang * rad + lean * (p.z - ru.eye.z);
 	// (the pixel's width in u, before any branch: derivatives need uniform control flow; the atan2 seam is skipped)
 	let fwu = min(fwidth(uu), 0.5);
 	// vertical fades round the eye's height (looking up, the sheet fades: no lines converging overhead), hidden under the level's

@@ -25,7 +25,7 @@
 //! section change cancels a capture.
 //!
 //! Debug (the Controls page's 11th and last section, `SEC_DEBUG`): row 1 "Debug mode" Off / On (byte `DBGB`; `pcext::sync` hands it to
-//! `devtools::set_menu` and the options file, `debug=on`), rows 2..6 list the keys it switches on (F1, F2, F5, F6, F8); those five rows
+//! `devtools::set_menu` and the options file, `debug=on`), rows 2..6 list the keys it switches on (F1, F2, F4, F6, F8); those five rows
 //! only show text (their byte is reset like a blank row's). Their texts are the ids 0x7fa0..0x7faa in a pool of their own (`DBG_POOL`).
 //!
 //! Graphics: Picture, Effects, More effects (Fur, Fur style), Screen, Display, System and Gameplay sections. Effects includes Vegetation and
@@ -203,7 +203,7 @@ enum Target {
 	ResetPad,
 	/// The Debug mode row (byte `DBGB`).
 	DebugMode,
-	/// A row of the Debug section that only lists key `n` (F1, F2, F5, F6, F8).
+	/// A row of the Debug section that only lists key `n` (F1, F2, F4, F6, F8).
 	DebugKey(usize),
 	Blank,
 }
@@ -246,7 +246,7 @@ static PRESET: T5 = [b"Preset", b"Pr\x8cr\x8cglage", b"Voreinst.", b"Preajuste",
 static CUSTOM: T5 = [b"Custom", b"Perso.", b"Eigene", b"Personal", b"Person."];
 static ORIGINAL: T5 = [b"Original", b"Original", b"Original", b"Original", b"Originale"];
 static DBG_MODE: T5 = [b"Debug mode", b"Mode debug", b"Debug-Modus", b"Modo debug", b"Modo debug"];
-/// The key rows' labels (F1, F2, F5, F6, F8), no '+' or '%' (the font's glyphs are not known for '+').
+/// The key rows' labels (F1, F2, F4, F6, F8), no '+' or '%' (the font's glyphs are not known for '+').
 static DBG_KEYS: [T5; NDKEYS] = [
 	[b"Planet warp", b"Saut de niveau", b"Planeten-Warp", b"Salto de planeta", b"Salto a pianeta"],
 	[b"Free camera", b"Cam\x8cra libre", b"Freie Kamera", b"C\x84mara libre", b"Camera libera"],
@@ -255,7 +255,7 @@ static DBG_KEYS: [T5; NDKEYS] = [
 	[b"10000 more bolts", b"10000 boulons de plus", b"10000 Schrauben mehr", b"10000 tornillos m\x84s", b"Altri 10000 bulloni"],
 ];
 /// The key rows' values.
-static DBG_VALS: [&[u8]; NDKEYS] = [b"F1", b"F2", b"F5", b"F6", b"F8"];
+static DBG_VALS: [&[u8]; NDKEYS] = [b"F1", b"F2", b"F4", b"F6", b"F8"];
 /// The Controls sections' names (the stepper shows them between `<` and `>`).
 static SECTIONS: [T5; NSEC - kb::NSEC - pd::NSEC] = [
 	[b"Reset", b"R\x8cinitialiser", b"Zur\xa7cksetzen", b"Restablecer", b"Ripristina"],
@@ -1009,7 +1009,7 @@ mod tests {
 			}
 			assert_eq!(text(ID_SELC, lang, SEC_DEBUG, 0, false), b"< Debug >");
 		}
-		assert_eq!((text(ID_DBG0, 0, 10, 0, false), text(0x7fa2, 1, 10, 0, false), text(0x7fa4, 3, 10, 0, false), text(0x7fa8, 2, 10, 0, false)), (b"Debug mode".to_vec(), b"Cam\x8cra libre".to_vec(), b"Munici\x9cn infinita".to_vec(), b"F5".to_vec()));
+		assert_eq!((text(ID_DBG0, 0, 10, 0, false), text(0x7fa2, 1, 10, 0, false), text(0x7fa4, 3, 10, 0, false), text(0x7fa8, 2, 10, 0, false)), (b"Debug mode".to_vec(), b"Cam\x8cra libre".to_vec(), b"Munici\x9cn infinita".to_vec(), b"F4".to_vec()));
 		// The Debug section is the last one: the Page stepper wraps from Reset to it and from it to the first section.
 		assert_eq!(SEC_DEBUG, NSEC - 1);
 		let mut p = Pager { sec: 9, seen: 0 };

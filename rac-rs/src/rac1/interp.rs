@@ -64,7 +64,7 @@ struct State {
 	last_move: (f32, f32, f32),
 	/// The newest field is a cut: drawn as it is until the next field.
 	cut: bool,
-	/// F9 (test launchers with RAC_SMOOTH_KEY=1): this session's override of the menu row.
+	/// ScrollLock (test launchers with RAC_SMOOTH_KEY=1): this session's override of the menu row.
 	over: Option<bool>,
 	/// Fields seen, cuts (RAC_SMOOTH_LOG).
 	fields: u64,
@@ -98,21 +98,21 @@ thread_local! {
 	static ST: RefCell<State> = RefCell::new(State::default());
 }
 
-/// The F9 test key (only with RAC_SMOOTH_KEY=1, set by the test launcher): flips smoothing for this session.
+/// The ScrollLock test key (build 157: F9 = quick load, so the key moved; only with RAC_SMOOTH_KEY=1, set by the test launcher): flips smoothing for this session.
 pub(crate) fn key(k: winit::keyboard::KeyCode, menu: bool) {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	if k != winit::keyboard::KeyCode::F9 || !*ON.get_or_init(|| std::env::var("RAC_SMOOTH_KEY").is_ok_and(|v| v == "1")) {
+	if k != winit::keyboard::KeyCode::ScrollLock || !*ON.get_or_init(|| std::env::var("RAC_SMOOTH_KEY").is_ok_and(|v| v == "1")) {
 		return;
 	}
 	ST.with(|s| {
 		let mut s = s.borrow_mut();
 		let now = !s.over.unwrap_or(menu);
 		s.over = Some(now);
-		eprintln!("smooth: F9: frame smoothing {}", if now { "On" } else { "Off" });
+		eprintln!("smooth: ScrollLock: frame smoothing {}", if now { "On" } else { "Off" });
 	});
 }
 
-/// The player's choice: the menu row (`menu`) unless F9 flipped it this session.
+/// The player's choice: the menu row (`menu`) unless ScrollLock flipped it this session.
 pub(crate) fn wanted(menu: bool) -> bool {
 	ST.with(|s| s.borrow().over.unwrap_or(menu))
 }

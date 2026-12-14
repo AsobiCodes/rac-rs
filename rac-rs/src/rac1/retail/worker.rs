@@ -53,7 +53,7 @@ const UNWIND_FIELDS: u32 = 10;
 /// oracle/stubs.txt for the cold boot: the first one from the exe's folder upwards (an install, or a test build copied elsewhere,
 /// keeps working after it was moved or its build folder is gone), else the one of the source tree the exe was built from. The
 /// oracle skips a missing file silently, and a cold boot without it hangs on the title screen (seen 2026-10-15), so that is logged.
-fn stubs_path() -> String {
+pub(crate) fn stubs_path() -> String {
 	let exe = std::env::current_exe().ok();
 	let near = exe.as_deref().and_then(|e| e.parent()).and_then(|d| d.ancestors().map(|a| a.join("oracle").join("stubs.txt")).find(|p| p.is_file()));
 	if let Some(p) = near {

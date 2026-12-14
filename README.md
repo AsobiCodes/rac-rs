@@ -1,6 +1,6 @@
-# RAC-RS v0.7.0 · Ratchet & Clank
+# RAC-RS v0.7.1 · Ratchet & Clank
 
-[日本語](https://github.com/AsobiCodes/rac-rs-jp) · [Download v0.7.0](https://github.com/AsobiCodes/rac-rs/releases/download/v0.7.0/rac-rs-0.7.0.zip) · [Changelog](CHANGELOG.md)
+[日本語](https://github.com/AsobiCodes/rac-rs-jp) · [Download v0.7.1](https://github.com/AsobiCodes/rac-rs/releases/download/v0.7.1/rac-rs-0.7.1.zip) · [Changelog](CHANGELOG.md)
 
 An unofficial PC port of Ratchet & Clank. Bring an ISO made from your own supported PS2 disc. No game disc or extracted game content is included.
 

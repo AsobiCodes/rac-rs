@@ -45,6 +45,7 @@ pub mod posefix;
 pub mod prims;
 pub mod prop;
 pub mod quit;
+pub mod quicksave; // [b157 B] quick saves F5 / F9 shared by every pack (was rac2/states.rs)
 pub mod render;
 pub mod rtss_crash;
 pub mod rtss_layer;

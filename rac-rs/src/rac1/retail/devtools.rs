@@ -59,7 +59,7 @@ pub fn set_menu(on: bool, announce: bool) -> bool {
 	let mut u = ui();
 	if on {
 		u.notice = announce.then(Instant::now);
-		eprintln!("retail: devtools: Debug mode On (F1 planet list / warp, F2 free camera, F3 draw distance A/B, F5 immortality, F6 infinite ammo, Shift+F6 both / restore, F8 +10000 bolts, F10 split view, F11 hide HUD, F12 split labels)");
+		eprintln!("retail: devtools: Debug mode On (F1 planet list / warp, F2 free camera, F3 draw distance A/B, F4 immortality, F6 infinite ammo, Shift+F6 both / restore, F8 +10000 bolts, F10 split view, F11 hide HUD, F12 split labels)");
 	} else {
 		u.pick = None;
 		u.warp = None;
@@ -117,7 +117,7 @@ pub const NOTICE: [&str; 13] = [
 	"F1  PLANET LIST / WARP (ENTER GOES, ESC CLOSES)",
 	"F2  FREE CAMERA (WASD, MOUSE, P FREEZE, R RESET)",
 	"F3  DRAW DISTANCE: LOW / YOUR SETTING",
-	"F5  IMMORTALITY ON / OFF",
+	"F4  IMMORTALITY ON / OFF",
 	"F6  INFINITE AMMO ON / OFF",
 	"F8  +10000 BOLTS",
 	"F10 SPLIT VIEW CLASSIC | ENHANCED ([ ] MOVE, SHIFT FAST, HOME CENTRE, BACKSLASH AUTO WIPE)",

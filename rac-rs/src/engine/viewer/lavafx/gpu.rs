@@ -32,6 +32,8 @@ pub(crate) struct Input<'a> {
 	pub trusted: usize,
 	/// [b137 L3] The boxes are toxic sludge, not lava (fumes.rs): only the veil and the wisps, in the toxic kind.
 	pub toxic: bool,
+	/// [b157] The craters the Snow & sand crater mesh shows this frame (`LavaU::with_craters`).
+	pub craters: &'a [crate::ground_crater::Crater],
 }
 
 struct Pipes {
@@ -218,7 +220,7 @@ impl LavaFx {
 		// [b134 F1] RV133 A n2: no rock pipeline (broken "LRK1" data) = no rocks, so no ember rises off one (`rock_spawn`).
 		self.flip ^= 1;
 		let (cur, last) = (self.flip, self.flip ^ 1);
-		let mut u = uniform(&v, &p, inp.t, &inp.style, &inp.rocks);
+		let mut u = uniform(&v, &p, inp.t, &inp.style, &inp.rocks).with_craters(inp.craters);
 		if inp.toxic {
 			super::fumes::toxic(&mut u); // [b137 L3]
 		}

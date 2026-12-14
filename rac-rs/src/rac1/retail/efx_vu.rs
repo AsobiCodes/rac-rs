@@ -664,6 +664,9 @@ impl Picker {
 				while let Ok(j) = rx.recv() {
 					let t_busy = std::time::Instant::now();
 					let out = model.run(j.w);
+					if crate::quick::SNAP.wants(j.field as u64) {
+						crate::quick::SNAP.put_vu1(&model.vu); // [b157 B] the quick save's VU1 share (live model state after the field)
+					}
 					let t_bi = std::time::Instant::now();
 					let mut nq = (0usize, 0usize);
 					if let Some(r) = j.reply {

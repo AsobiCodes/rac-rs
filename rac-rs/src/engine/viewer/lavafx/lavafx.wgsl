@@ -28,6 +28,8 @@ struct U {
 	air2: vec4<f32>,
 	// per box: (min x, min y, max x, max y), (top, flicker phase, -, -)
 	boxes: array<vec4<f32>, 12>,
+	// [b157] the shown Snow & sand craters: row 0 = (count, rim reach in R, -, -), then (x, y, z, R) each (lavafx.rs `with_craters`)
+	crater: array<vec4<f32>, 33>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -59,11 +61,15 @@ const ROCK_FADE0: f32 = 55.0;
 const ROCK_FAR: f32 = 75.0;
 // The rocks' own depth is reversed: ndc z = ROCK_NEAR / view depth (compare Greater, clear 0).
 const ROCK_NEAR: f32 = 0.05;
-// [b134 F1] Height (m) over the lava plane a scene surface may stand and still show the plane (`shows_plane`).
+// [b134 F1] Height (m) over the lava plane a scene surface may stand and still show the plane (`shows_plane_hd`).
 const PLANE_TOL: f32 = 0.1;
 // [b134 LV4] Height (m) over the box top the retail lava itself may be drawn (Joba's geometry lava over its collision plane, a
 // sheet's wave crest): a pixel this high still shows the plane when its retail colour is lava (`lavaish`).
 const LAVA_TOL: f32 = 1.2;
+// [b156 L] Depth (m) under a trusted ocean's plane a scene surface may lie and still show the plane (`shows_plane_hd`). A trusted
+// ocean is the retail level ocean, a FLAT plane drawn at the box top: its own pixels sit on the plane (depth precision only, the
+// taps' footprint is added), while a Gaspar ash crater measured 1.25 m deep ends only 0.225 m under the plane (ground 26.02).
+const PIT_DEEP: f32 = 0.05;
 // [b134 LV4] The slabs' relief (times the tile size: 0.29 m at 9 m), the distance it flattens out by, the march's steps and the
 // most it may reach sideways (m) at a grazing view.
 const RELIEF: f32 = 0.032;
@@ -116,6 +122,24 @@ fn ray(px: vec2<f32>) -> vec3<f32> {
 	return u.fwd.xyz + u.rgt.xyz * (u.fwd.w * (uv.x * 2.0 - 1.0)) + u.up.xyz * (u.rgt.w * (1.0 - uv.y * 2.0));
 }
 
+// [b157] 1 where the scene point under pixel `px` (eye + ray x linear depth, the units `tap_plane` compares) lies inside a shown crater's
+// reach (to its rim), 0 from a little past it: there only the strict plane test may paint lava (`fs_surface`), so a crater floor that is
+// lit to a lava colour within LAVA_TOL of the plane stays sand while the real lava beside the crater keeps its Enhanced surface.
+fn in_crater(px: vec2<f32>) -> f32 {
+	let n = min(u32(u.crater[0].x), 32u);
+	if (n == 0u) {
+		return 0.0;
+	}
+	let p = u.eye.xyz + ray(px) * lin_at(vec2<i32>(floor(px * 0.5)));
+	var m = 0.0;
+	for (var k = 0u; k < n; k++) {
+		let c = u.crater[1u + k];
+		let q = length(p.xy - c.xy) / max(c.w, 1e-3);
+		m = max(m, 1.0 - smoothstep(u.crater[0].y, u.crater[0].y + 0.15, q));
+	}
+	return m;
+}
+
 fn lin_at(c: vec2<i32>) -> f32 {
 	let hs = vec2<i32>(textureDimensions(lin));
 	return textureLoad(lin, clamp(c, vec2<i32>(0), hs - vec2<i32>(1)), 0).r;
@@ -150,22 +174,27 @@ fn hit(d: vec3<f32>) -> vec2<f32> {
 // footprint of one pixel at this depth: the half-size, nearest-of-2 x 2 depth taps' own spread on the lava plane), so ground that
 // rises over the lava plane is not painted at grazing or steep views (the old tolerance alone allowed (0.3 + 1.2 % of the distance)
 // x sin(view angle) of height). `dz` = the ray's z (< 0).
-fn shows_plane(px: vec2<f32>, t: f32, len: f32, dz: f32) -> f32 {
-	return shows_plane_h(px, t, len, dz, PLANE_TOL);
-}
-
-// [b134 LV4] `shows_plane` with the height cap's base `ht` (m) instead of `PLANE_TOL`; the along-ray cap grows with it.
-fn shows_plane_h(px: vec2<f32>, t: f32, len: f32, dz: f32, ht: f32) -> f32 {
+// [b156 L] `shows_plane_hd`: the plane test with a DEPTH limit `deep` (m): a scene surface more than `deep` (+ the taps' footprint) BELOW the plane does
+// not show it. Over a trusted ocean (the pack's declared lava: its retail lava is drawn at the plane's height) a pit dug into the
+// ground below the plane (Snow & sand craters on Gaspar's ash) is not lava: the crust there came from the pit's lit sand passing
+// `lavaish`, and popped with every flash of an explosion. `deep` = 1e9: no limit (boxes whose retail lava writes no depth).
+fn shows_plane_hd(px: vec2<f32>, t: f32, len: f32, dz: f32, ht: f32, deep: f32) -> f32 {
 	let c = px * 0.5 - vec2<f32>(0.5);
 	let b = vec2<i32>(floor(c));
 	let f = fract(c);
 	let foot = t * (abs(u.up.z) * 2.0 * u.rgt.w * u.size.w + abs(u.rgt.z) * 2.0 * u.fwd.w * u.size.z);
 	let tol = min((0.3 + ht - PLANE_TOL + 0.012 * t * len) / len, (ht + 3.0 * foot) / max(-dz, 1e-5));
-	let v00 = select(0.0, 1.0, t <= lin_at(b) + tol);
-	let v10 = select(0.0, 1.0, t <= lin_at(b + vec2<i32>(1, 0)) + tol);
-	let v01 = select(0.0, 1.0, t <= lin_at(b + vec2<i32>(0, 1)) + tol);
-	let v11 = select(0.0, 1.0, t <= lin_at(b + vec2<i32>(1, 1)) + tol);
+	let low = (deep + 3.0 * foot) / max(-dz, 1e-5);
+	let v00 = tap_plane(t, lin_at(b), tol, low);
+	let v10 = tap_plane(t, lin_at(b + vec2<i32>(1, 0)), tol, low);
+	let v01 = tap_plane(t, lin_at(b + vec2<i32>(0, 1)), tol, low);
+	let v11 = tap_plane(t, lin_at(b + vec2<i32>(1, 1)), tol, low);
 	return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+// One depth tap: the scene `s` is not in front of the plane (`t` <= s + tol) and not more than `low` (view depth) behind it.
+fn tap_plane(t: f32, s: f32, tol: f32, low: f32) -> f32 {
+	return select(0.0, 1.0, t <= s + tol && s <= t + low);
 }
 
 // World xy -> tile coordinates, along the flow (`flow` whole tiles per period: seamless).
@@ -339,7 +368,11 @@ fn lava_colour(p: vec2<f32>, d: vec3<f32>, top: f32, dist: f32, gx: vec2<f32>, g
 	// pixel, up to `LAVA_TOL` over it a clearly lava-coloured one (lava drawn over its box top: Joba); platforms, rims and ground
 	// at the lava's height are not lava-coloured and stay as drawn.
 	let lv = lavaish(v.pos.xy);
-	let vis = max(shows_plane(v.pos.xy, h.y, len, d.z) * smoothstep(0.12, 0.4, lv), shows_plane_h(v.pos.xy, h.y, len, d.z, LAVA_TOL) * smoothstep(0.65, 0.9, lv));
+	// [b156 L] over a trusted ocean a surface more than PIT_DEEP below the plane (a crater) is not lava.
+	let deep = select(1e9, PIT_DEEP, u.boxes[2 * i32(h.x) + 1].w > 0.5);
+	// [b157] inside a shown crater only the strict test (`in_crater`); over a trusted ocean (`deep` < 1e8: its retail lava is drawn
+	// at the plane) only the strict test everywhere: the loose band painted Gaspar's orange sand ~1 m over the plane from steep views.
+	let vis = max(shows_plane_hd(v.pos.xy, h.y, len, d.z, PLANE_TOL, deep) * smoothstep(0.12, 0.4, lv), shows_plane_hd(v.pos.xy, h.y, len, d.z, LAVA_TOL, deep) * smoothstep(0.65, 0.9, lv) * (1.0 - max(in_crater(v.pos.xy), select(0.0, 1.0, deep < 1e8))));
 	let dist = h.y * len;
 	let vs = vscale_of(i32(h.x));
 	let a = vis * (1.0 - smoothstep(FADE_NEAR * vs, FAR * vs, dist)) * box_ok(i32(h.x));

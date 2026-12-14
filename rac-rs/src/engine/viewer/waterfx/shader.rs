@@ -88,12 +88,13 @@ struct PO { @builtin(position) pos: vec4<f32>, @location(0) world: vec3<f32>, @l
 }
 
 // The surface's world position (a = 1 + flow slot), unless the level's depth here is nearer (something stands in front of
-// the water).
+// the water); [b156] plus `EDGE_BIT` on MSAA edge texels (pic_ok.rs; `slope` taken before the discard: derivatives).
 @fragment fn fs_pos(v: PO) -> @location(0) vec4<f32> {
 	let zs = linear_depth(textureLoad(depth_ms, vec2<i32>(v.pos.xy), 0));
 	let zw = linear_depth(v.pos.z);
+	let slope = 0.5 * (abs(dpdx(zw)) + abs(dpdy(zw)));
 	if (zw > zs * 1.004 + 0.03) { discard; }
-	return vec4<f32>(v.world, 1.0 + f32(v.flow));
+	return vec4<f32>(v.world, 1.0 + f32(v.flow) + edge_flag(vec2<i32>(v.pos.xy), zw, slope));
 }
 
 struct VO { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
@@ -674,7 +675,6 @@ fn geo_gap(c: vec2<i32>) -> vec4<f32> {
 // texels the bilinear read blends: a crest by a dock's rim reads the picture displaced towards the rim (the flat point under a
 // raised point lies pixels away), and one rim texel in the blend made a stippled dark band along it (2026-10-24).
 fn wet(uv: vec2<f32>, geo: bool) -> bool {
-	let q = vec2<i32>(uv * w.size.xy);
 	if (geo) {
 		let dim = vec2<i32>(textureDimensions(seamask));
 		let q0 = vec2<i32>(floor(uv * w.size.xy - 0.5));
@@ -683,7 +683,7 @@ fn wet(uv: vec2<f32>, geo: bool) -> bool {
 		}
 		return true;
 	}
-	return wpos_at(q).a > 0.5;
+	return pic_ok(uv);
 }
 
 // [PC] Geometric sea: the linear depth of the plane z = m on the ray through screen point px (pixels).
@@ -955,7 +955,7 @@ fn lava(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: f3
 	// Heat shimmer: the picture under the skin moves a little with the swell and a slow flowing wobble (only from lava).
 	let wob = vec2<f32>(lnoise(p.xy * 0.35 + vec2<f32>(t * 0.25, 0.0)), lnoise(p.xy * 0.35 + vec2<f32>(7.1, 2.3 - t * 0.22))) - 0.5;
 	var uv = project(p + vec3<f32>(wob * 2.0 * LAVA_SHIMMER + s * 0.3, 0.0)).xy;
-	if (wpos_at(vec2<i32>(uv * w.size.xy)).a < 0.5) { uv = uv0; }
+	if (!pic_ok(uv)) { uv = uv0; }
 	let base = to_linear(textureSampleLevel(scene, lsamp, uv, 0.0).rgb);
 
 	// Molten: retail's colour, a slow heat pulse rolling across it, the swells lit (brighter facing the light, its mean kept).
@@ -1084,7 +1084,7 @@ fn mud(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, uv0: vec
 	// The ooze: the picture moves a little with a slow wobble and the swell (only from mud).
 	let wob = vec2<f32>(lnoise(p.xy * 0.2 + vec2<f32>(t * 0.04, 0.0)), lnoise(p.xy * 0.2 + vec2<f32>(5.3, 1.1 - t * 0.035))) - 0.5;
 	var uv = project(p + vec3<f32>(wob * 2.0 * MUD_OOZE + s * 0.2, 0.0)).xy;
-	if (wpos_at(vec2<i32>(uv * w.size.xy)).a < 0.5) { uv = uv0; }
+	if (!pic_ok(uv)) { uv = uv0; }
 	let base = to_linear(textureSampleLevel(scene, lsamp, uv, 0.0).rgb);
 	// Lit swells (the mean kept) and darker wet patches.
 	let wet = smoothstep(0.45, 0.75, lnoise((p.xy - MUD_FLOW * t * 2.0) * 0.08 + vec2<f32>(2.1, 7.7)));
@@ -1158,7 +1158,7 @@ fn sludge(c: vec2<i32>, p: vec3<f32>, view: vec3<f32>, dist: f32, fp: f32, jit: 
 	let n = normalize(vec3<f32>(-s, 1.0));
 	// The picture under the skin moves a little with the swell.
 	var uv = project(p + vec3<f32>(s * 0.25, 0.0)).xy;
-	if (wpos_at(vec2<i32>(uv * w.size.xy)).a < 0.5) { uv = uv0; }
+	if (!pic_ok(uv)) { uv = uv0; }
 	let base = to_linear(textureSampleLevel(scene, lsamp, uv, 0.0).rgb);
 	// The glow: broad veins drifting slowly through it with a slow pulse; away from them the goo is duller. The swells lit
 	// (darker troughs: retail's sludge is near white in places, so the light can only shape it by taking away).

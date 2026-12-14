@@ -58,7 +58,8 @@ impl Gpu {
 		// [PC] b133 LV1 Enhanced lava (lavafx.rs; Graphics -> Lava Enhanced): the surface and its light before the smoke and the fog,
 		// the embers and wisps after the fog. Original, under water or no lava in view: nothing gathered, nothing drawn.
 		let (lava_boxes, lava_trusted, lava_style, lava_toxic) = if !self.under.active() && super::lavafx::gpu::wanted() { self.lava_or_fume_boxes() } else { (Vec::new(), 0, self.lava_style(), false) }; // [b137 L3] else the sludge's fumes
-		let lava_in = super::lavafx::gpu::Input { boxes: &lava_boxes, style: lava_style, t: super::heathaze::clock(self.firefx.shown()), rocks: super::lavafx::RockIn { quality: gfx.particles_q, near: crate::viewer::projection::RETAIL_NEAR, far: wfar }, depth: &self.depth, trusted: lava_trusted, toxic: lava_toxic }; // [b133 LV3] rocks: quality, depth planes, full-size depth
+		let lava_craters = self.groundfx.borrow().drawn_craters(); // [b157] no lava painted inside a shown crater (lavafx.rs `with_craters`)
+		let lava_in = super::lavafx::gpu::Input { boxes: &lava_boxes, style: lava_style, t: super::heathaze::clock(self.firefx.shown()), rocks: super::lavafx::RockIn { quality: gfx.particles_q, near: crate::viewer::projection::RETAIL_NEAR, far: wfar }, depth: &self.depth, trusted: lava_trusted, toxic: lava_toxic, craters: &lava_craters }; // [b133 LV3] rocks: quality, depth planes, full-size depth
 		let mark = water && gi_level > 0 && self.post.water_bound(); // [PC] tb17: post.rs `gi_skip` reads the scene as the water pass left it (only while GI runs)
 		// [PC] volsmoke.rs runs before the fog, which covers it.
 		let (volfog, volsmoke, under, heathaze, device, queue, depth) = (&mut self.volfog, &mut self.volsmoke, &mut self.under, &mut self.firefx.haze, &self.device, &self.queue, &self.depth);

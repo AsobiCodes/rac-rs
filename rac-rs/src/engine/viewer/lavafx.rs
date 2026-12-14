@@ -209,6 +209,8 @@ pub(super) struct LavaU {
 	/// [b134 LV5] (wisp alpha gain, -, -, -)
 	air2: [f32; 4],
 	boxes: [[f32; 4]; 2 * MAX_BOX],
+	/// [b157] The shown Snow & sand craters (`with_craters`): row 0 = (count, rim reach in R, -, -), then (x, y, z, R) each.
+	crater: [[f32; 4]; 1 + crate::ground_crater::MAX_VISUAL],
 }
 
 /// [b134 LV5] The air's amounts for Particles quality `q` (embers and wisps thin out on Low / Medium) and the RAC_TUNE knobs:
@@ -228,6 +230,18 @@ pub(super) fn air(q: u8) -> ([f32; 4], [f32; 4]) {
 impl LavaU {
 	/// [b134 F1] RV133 A n2: the uniform with no rock window (side 0): `rock_spawn` finds no rock, so every ember rises off the lava
 	/// (for a frame whose rocks are not drawn: no rock pipeline).
+	/// [b157] The craters the crater mesh shows (groundfx `shown_craters`): inside one (to its rim, crater_shape `RIM_OUT` R) `fs_surface`
+	/// keeps only the strict plane test, so a crater floor that is lit to a lava colour is not painted as lava (owner on B156: "lava still
+	/// shows when u put the camera up and look down"; the floor sits within LAVA_TOL of Gaspar's ocean plane however shallow it is).
+	pub(super) fn with_craters(mut self, craters: &[crate::ground_crater::Crater]) -> LavaU {
+		let n = craters.len().min(crate::ground_crater::MAX_VISUAL);
+		self.crater[0] = [n as f32, crate::ground_crater::RIM_OUT, 0.0, 0.0];
+		for (k, c) in craters.iter().take(n).enumerate() {
+			self.crater[1 + k] = [c.at[0], c.at[1], c.at[2], c.r];
+		}
+		self
+	}
+
 	pub(super) fn without_rocks(mut self) -> LavaU {
 		self.rock2[0] = 0.0;
 		self
@@ -260,6 +274,7 @@ pub(super) fn uniform(v: &View, p: &Plan, secs: f32, st: &LavaStyle, rk: &RockIn
 		air: air(rk.quality).0,
 		air2: air(rk.quality).1,
 		boxes: [[0.0; 4]; 2 * MAX_BOX],
+		crater: [[0.0; 4]; 1 + crate::ground_crater::MAX_VISUAL],
 	};
 	for (k, b) in p.boxes.iter().take(MAX_BOX).enumerate() {
 		u.boxes[2 * k] = b[0];

@@ -56,7 +56,7 @@ fn the_uniform_carries_the_boxes_the_clock_and_a_seamless_flow() {
 	let st = LavaStyle::DEFAULT;
 	let p = plan(&view(), &[[-20.0, 5.0, 0.0, 20.0, 60.0, 1.5]], &st).expect("plan");
 	let u = uniform(&view(), &p, 100.0, &st, &ROCK_IN);
-	assert_eq!(std::mem::size_of::<LavaU>(), 16 * (11 + 2 * MAX_BOX));
+	assert_eq!(std::mem::size_of::<LavaU>(), 16 * (11 + 2 * MAX_BOX + 1 + crate::ground_crater::MAX_VISUAL)); // [b157] + the crater rows
 	assert_eq!((u.air, u.air2), air(ROCK_IN.quality), "[b134 LV5] the air's amounts");
 	assert_eq!((u.rock[0] * u.rock[1], u.rock2[0], u.rock2[3]), (9.0 * 5.0, rocks::window(3).0 as f32, 1000.0), "lattice drift = the tile flow, window, far");
 	assert_eq!((u.eye[3], u.up[3], u.boxes[1][0]), (100.0, 1.0, 1.5));
@@ -157,4 +157,22 @@ fn link_follows_a_moving_box_and_not_another() {
 	link(&prev, &mut p);
 	let slots: Vec<f32> = p.boxes.iter().map(|b| b[1][2]).collect();
 	assert_eq!(slots, vec![1.0, 0.0, -1.0, -1.0, -1.0]);
+}
+
+/// [b157] The shown craters reach the shader's rows: count and rim reach in row 0, then (x, y, z, R) each, at most MAX_VISUAL; the
+/// shader declares exactly that many rows (`crater: array<vec4<f32>, 33>`).
+#[test]
+fn the_shown_craters_fill_the_crater_rows_up_to_the_cap() {
+	use crate::ground_crater::{Crater, MAX_VISUAL, RIM_OUT};
+	let none = <LavaU as bytemuck::Zeroable>::zeroed().with_craters(&[]);
+	assert_eq!(none.crater[0][0], 0.0);
+	let c = Crater { at: [233.5, 304.3, 26.02], r: 1.5, d: 0.4 };
+	let one = <LavaU as bytemuck::Zeroable>::zeroed().with_craters(&[c]);
+	assert_eq!(one.crater[0], [1.0, RIM_OUT, 0.0, 0.0]);
+	assert_eq!(one.crater[1], [233.5, 304.3, 26.02, 1.5]);
+	let many = vec![c; MAX_VISUAL + 5];
+	let full = <LavaU as bytemuck::Zeroable>::zeroed().with_craters(&many);
+	assert_eq!(full.crater[0][0], MAX_VISUAL as f32);
+	assert_eq!(full.crater.len(), 1 + MAX_VISUAL);
+	assert!(SHADER.contains(&format!("crater: array<vec4<f32>, {}>", 1 + MAX_VISUAL)), "the shader's rows match the uniform");
 }

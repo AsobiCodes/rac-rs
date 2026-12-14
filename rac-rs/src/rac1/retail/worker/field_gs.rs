@@ -29,6 +29,7 @@ impl Worker {
 			// Cheating tools (Debug mode, debug keys, dev tools) on at any point = no unlocks for the session (latched, M2); with
 			// the debug keys on, F6 is theirs (m6).
 			crate::achievements::note_cheats(debugkeys::enabled() || devtools::enabled(), debugkeys::enabled());
+			crate::quick::note_state_start(); // [b157 Q] m4: a state start that is not the player's own quick save is no real play (engine helper, as R&C2)
 			crate::achievements::field(&m.cpu.mem.ram[..]);
 		}
 		let own = efx_own::field_end(&mut m.cpu);
@@ -61,6 +62,8 @@ impl Worker {
 	}
 
 	pub(super) fn field_capture_end(&mut self, turbo: bool) {
+		// [b157 B] Quick save (F5 / RAC_QSAVE_AT): after this field's jobs, before the capture's end marker.
+		crate::quick::at_field_end(&self.m, self.field as u64, self.cap.as_ref().and_then(|c| c.tx.as_ref()).filter(|_| self.gtx.is_none()), !self.front && !self.booting && !self.transit); // [b157 Q] nit 5: a level-to-level travel load (`transit`: the level word changed, the arrival not yet) is no level to save
 		let wperf = &mut self.wperf;
 		let mut marks = &mut self.marks;
 		let cap = &mut self.cap;

@@ -19,11 +19,11 @@ pub fn enable(dir: &str) -> Result<(), String> {
 	// RAC_RETAIL_REC / RAC_RETAIL_REPLAY: opened here so a bad path stops the start instead of running unrecorded.
 	rec::open_from_env()?;
 	rec::replay_from_env()?;
+	// [b157 Q] M1: the disc first (the state start of the player's own disc: Japan's level byte is not at the PAL address).
+	ee_oracle::ver::from_iso(&std::env::var("ORACLE_ISO").unwrap_or_else(|_| ee_oracle::DEFAULT_ISO.into()));
 	let at = |a: u32| ram.get(a as usize..a as usize + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
 	let level = ram[crate::retail::disc::va(LEVEL) as usize] as u32;
 	set_pools(count_pools(level, at, |a| at(a) as u16));
-	// The disc of the run (ORACLE_ISO, else the oracle's default PAL image) and its video mode (retail/disc.rs).
-	ee_oracle::ver::from_iso(&std::env::var("ORACLE_ISO").unwrap_or_else(|_| ee_oracle::DEFAULT_ISO.into()));
 	rac_engine::ui::input::set_circle_confirms(disc::jp()); // Japan: confirm leads show Circle
 	crate::ja_ui::register(disc::jp()); // [JP] PC words in Japanese
 	// Every recompiled-table build (a level load) voids the hook layer's cache and the code guard's spans, as on the cold boot.
@@ -84,6 +84,11 @@ pub fn gpu_capture_submit_lock() -> std::sync::MutexGuard<'static, ()> {
 
 pub fn active() -> bool {
 	STATE.get().is_some()
+}
+
+/// [b157 Q] The state dir a state start (`enable`) loaded; None for the cold boot and outside retail mode.
+pub fn state_dir() -> Option<String> {
+	STATE.get().filter(|s| !s.starts_with("cold:")).cloned()
 }
 
 /// Turns the GS-full display on for the next game start (`--gsfull`).
